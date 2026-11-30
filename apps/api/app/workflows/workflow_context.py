@@ -10,9 +10,11 @@ class WorkflowContext:
     current_state: WorkflowState = WorkflowState.IDEA
     idea_id: Optional[uuid.UUID] = None
     title: str = "Untitled Video"
+    description: str = ""
     topic: str = "General"
     target_audience: str = "General"
     platform: str = "Shorts"
+    enable_voice: bool = True
     pipeline_run_id: Optional[uuid.UUID] = None
     model_overrides: Dict[str, str] = field(default_factory=dict)
     strategy_dna: Dict[str, Any] = field(default_factory=dict)

@@ -57,8 +57,8 @@ def test_auto_reframe_saliency_and_crop():
 
         AutoReframeService.reframe_image(input_path, output_path, target_resolution=(1080, 1920))
         assert os.path.exists(output_path)
-        out_img = Image.open(output_path)
-        assert out_img.size == (1080, 1920)
+        with Image.open(output_path) as out_img:
+            assert out_img.size == (1080, 1920)
 
 
 def test_visual_dna_style_packs_and_locks():

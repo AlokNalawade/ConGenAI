@@ -10,6 +10,7 @@ from app.models.schemas import Asset
 from app.agents.video import VideoAgent
 from app.services.h3_service import H3MacService
 from app.services.higgsfield_service import HiggsfieldVideoService
+from app.services.wan_service import WanVideoService
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -182,6 +183,61 @@ async def generate_h3_video(request: H3GenerateRequest, db: AsyncSession = Depen
             "steps": request.steps,
             "audio": request.audio,
             "backend": "minimax-h3-stream-mac",
+        },
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+    return asset
+
+
+class WanGenerateRequest(BaseModel):
+    content_id: uuid.UUID
+    prompt: str = Field(min_length=1)
+    duration: float = Field(default=5.0, ge=1.0, le=10.0)
+    aspect_ratio: str = "9:16"
+    seed: int = 42
+
+
+@router.post("/wan/generate", response_model=Asset)
+async def generate_wan_video(request: WanGenerateRequest, db: AsyncSession = Depends(get_db)):
+    """Generate a local CUDA video clip using Wan2.2-TI2V-5B-Diffusers."""
+    content_result = await db.execute(
+        select(DBContent).filter(DBContent.id == request.content_id)
+    )
+    if not content_result.scalars().first():
+        raise HTTPException(status_code=404, detail="Content not found")
+
+    service = WanVideoService()
+    try:
+        result = await service.generate(
+            prompt=request.prompt,
+            duration=request.duration,
+            aspect_ratio=request.aspect_ratio,
+            seed=request.seed,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        service.unload()
+
+    asset = DBAsset(
+        content_id=request.content_id,
+        asset_type="video",
+        path=result["path"],
+        mime_type="video/mp4",
+        provider="wan-diffusers",
+        model=result["model"],
+        prompt=request.prompt,
+        duration=float(result["duration"]),
+        metadata_json={
+            "width": result["width"],
+            "height": result["height"],
+            "num_frames": result["num_frames"],
+            "fps": result["fps"],
+            "aspect_ratio": result["aspect_ratio"],
         },
     )
     db.add(asset)

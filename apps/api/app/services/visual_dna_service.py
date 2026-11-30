@@ -62,10 +62,86 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         color_palette=["#4f46e5", "#06b6d4", "#f8fafc"],
         default_seed=5000,
     ),
+    "cinematic_documentary": VisualStylePack(
+        name="cinematic_documentary",
+        display_name="Cinematic Documentary (Realistic)",
+        description="Rich natural film lighting, historical/real-world textures, atmospheric depth, smooth motion.",
+        prompt_prefix="cinematic live-action film shot, natural volumetric lighting, rich authentic textures,",
+        prompt_suffix="shallow depth of field, subtle film grain, natural motion, photorealistic",
+        negative_prompt="split-screen, collage, text overlay, watermark, vs badge, cartoon, plastic cgi, distorted faces, static frame, blurry",
+        color_palette=["#1c1917", "#d97706", "#fef3c7", "#44403c"],
+        default_seed=3042,
+    ),
+    "animated_explainer_2d": VisualStylePack(
+        name="animated_explainer_2d",
+        display_name="2D Animated Explainer",
+        description="Stylized colorful 2D educational motion graphics and animated visual diagrams.",
+        prompt_prefix="stylized 2D vector explainer animation, clean bold shapes, vibrant educational illustration, smooth animated diagram motion,",
+        prompt_suffix="crisp 2D animation keyframes, clean Kurzgesagt-inspired motion graphics aesthetic, fluid visual storytelling",
+        negative_prompt="photorealistic, live-action photograph, 35mm film grain, camera lens flare, raw real-world photo, split-screen, vs badge, watermark, blurry",
+        color_palette=["#0f172a", "#38bdf8", "#f59e0b", "#10b981"],
+        default_seed=4100,
+    ),
+    "animated_3d_pixar": VisualStylePack(
+        name="animated_3d_pixar",
+        display_name="3D Animated Cutaway",
+        description="Stylized 3D animated models, glowing mechanical cutaways, and smooth Pixar-inspired shading.",
+        prompt_prefix="stylized 3D animated explainer render, clean soft studio lighting, vivid educational 3D cutaway animation,",
+        prompt_suffix="smooth 3D CGI animation, rich stylized materials, fluid motion, crisp animated look",
+        negative_prompt="live-action film, raw camera photograph, 35mm film grain, gritty realism, split-screen, vs badge, watermark, blurry",
+        color_palette=["#1e1b4b", "#06b6d4", "#f97316", "#f8fafc"],
+        default_seed=4200,
+    ),
 }
 
 
+_ANIMATION_3D_PHRASES = (
+    "3d animation", "3d animated", "pixar", "blender animation", "3d cutaway", "cgi animation",
+)
+_ANIMATION_KEYWORDS = (
+    "animated", "animation", "2d", "cartoon", "anime", "illustration", "illustrated",
+    "motion graphics", "explainer video", "infographic", "diagram",
+)
+_REALISTIC_PHRASES = (
+    "live action", "live-action", "photorealistic", "documentary", "real life", "realistic video",
+)
+_TECH_KEYWORDS = (
+    "ai", "llm", "code", "coding", "software", "gpu", "nvidia", "server",
+    "cyber", "tech", "algorithm", "robot", "neural", "data", "cloud", "api",
+)
+_ANIMATED_PACKS = {"animated_explainer_2d", "animated_3d_pixar", "corporate_vector_25d"}
+
+
 class VisualDNAService:
+    @staticmethod
+    def is_animated_pack(pack_name: Optional[str]) -> bool:
+        return bool(pack_name and pack_name in _ANIMATED_PACKS)
+
+    @staticmethod
+    def choose_style_pack(
+        topic_or_prompt: str = "",
+        requested_pack: Optional[str] = None,
+        description: str = "",
+    ) -> str:
+        """Select a topic-and-brief-appropriate style pack when none is explicitly configured."""
+        if requested_pack and requested_pack in STYLE_PACKS:
+            return requested_pack
+        combined = f"{topic_or_prompt or ''} {description or ''}".lower()
+        tokens = combined.replace("?", " ").replace(",", " ").replace(".", " ").split()
+        if any(phrase in combined for phrase in _ANIMATION_3D_PHRASES):
+            return "animated_3d_pixar"
+        if any(phrase in combined for phrase in ("2d animation", "2d animated", "motion graphics", "explainer video")) or any(
+            kw in tokens for kw in _ANIMATION_KEYWORDS
+        ):
+            return "animated_explainer_2d"
+        if any(phrase in combined for phrase in _REALISTIC_PHRASES):
+            if any(kw in tokens for kw in _TECH_KEYWORDS):
+                return "dark_tech_cyberpunk"
+            return "cinematic_documentary"
+        if any(kw in tokens for kw in _TECH_KEYWORDS):
+            return "dark_tech_cyberpunk"
+        return "cinematic_documentary"
+
     @staticmethod
     def get_style_pack(pack_name: str) -> VisualStylePack:
         """Retrieve style pack by name, with fallback to dark_tech_cyberpunk."""

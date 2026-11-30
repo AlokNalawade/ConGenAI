@@ -230,26 +230,33 @@ async def execute_pipeline_job(
             agent="Worker",
         )
 
-    except Exception as e:
-        logger.error(f"Worker job {job_id} failed: {e}", exc_info=True)
+    except (Exception, asyncio.CancelledError) as e:
+        err_text = str(e).strip() or f"{type(e).__name__}: pipeline job cancelled or timed out"
+        logger.error(f"Worker job {job_id} failed: {err_text}", exc_info=not isinstance(e, asyncio.CancelledError))
 
-        async with AsyncSessionLocal() as db:
-            await db.execute(
-                update(PipelineJobDB)
-                .where(PipelineJobDB.id == job_id)
-                .values(
-                    status="failed",
-                    error=str(e)[:2000],
-                    completed_at=func.now(),
-                    last_heartbeat=func.now(),
+        try:
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(PipelineJobDB)
+                    .where(PipelineJobDB.id == job_id)
+                    .values(
+                        status="failed",
+                        error=err_text[:2000],
+                        completed_at=func.now(),
+                        last_heartbeat=func.now(),
+                    )
                 )
-            )
-            await db.commit()
+                await db.commit()
+        except Exception as db_err:
+            logger.warning(f"Failed to persist failure status for job {job_id}: {db_err}")
 
-        await log_manager.broadcast(
-            f"❌ [Worker] Pipeline job {job_id} failed: {e}",
-            agent="Worker",
-        )
+        try:
+            await log_manager.broadcast(
+                f"❌ [Worker] Pipeline job {job_id} failed: {err_text}",
+                agent="Worker",
+            )
+        except Exception:
+            pass
         raise
 
     finally:
@@ -392,7 +399,7 @@ class WorkerSettings:
     on_startup = on_worker_startup
     on_shutdown = on_worker_shutdown
     max_jobs = compute_config.max_concurrent_jobs
-    job_timeout = 1800  # 30 minutes max per pipeline job
+    job_timeout = 7200  # 2 hours max per pipeline job (multi-scene Wan 2.2)
     max_tries = 1       # Do not retry unrecoverable pipeline jobs infinitely
     redis_settings = RedisSettings(
         host=settings.REDIS_HOST,

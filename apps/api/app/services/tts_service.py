@@ -3,10 +3,11 @@ import uuid
 import asyncio
 import edge_tts
 from gtts import gTTS
+from app.core.config import settings
 
 class TTSService:
     def __init__(self):
-        self.output_dir = os.path.join("data", "assets", "audio")
+        self.output_dir = os.path.join(settings.ASSETS_DIR, "audio")
         os.makedirs(self.output_dir, exist_ok=True)
         self.default_voice = "en-US-ChristopherNeural"
 

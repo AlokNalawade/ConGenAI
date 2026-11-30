@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.db.database import get_db
-from app.db.models import Content as DBContent
+from app.db.models import Content as DBContent, PipelineRun as DBPipelineRun
 from app.workflows.worker import job_manager
 from app.services.pipeline_snapshot_service import PipelineSnapshotService
 
@@ -104,7 +104,21 @@ async def resume_content_pipeline(
     if not content:
         raise HTTPException(status_code=404, detail="Content not found")
 
-    job = await job_manager.create_job(content_id=str(content_id), resume=True)
+    run_res = await db.execute(
+        select(DBPipelineRun)
+        .filter(DBPipelineRun.content_id == content_id)
+        .order_by(DBPipelineRun.created_at.desc())
+    )
+    latest_run = run_res.scalars().first()
+    resume_run_id = str(latest_run.id) if (latest_run and latest_run.status != "completed") else None
+    resume_overrides = latest_run.model_overrides if (latest_run and latest_run.status != "completed") else None
+
+    job = await job_manager.create_job(
+        content_id=str(content_id),
+        model_overrides=resume_overrides,
+        resume=True,
+        pipeline_run_id=resume_run_id,
+    )
     return {
         "job_id": job.job_id,
         "content_id": str(content_id),

@@ -30,8 +30,13 @@ class FeedbackEvent(BaseModel):
 
 
 class EditorialTasteProfile(BaseModel):
-    preferred_hook_styles: List[str] = Field(default_factory=lambda: ["Contrarian", "Curiosity gap"])
-    banned_visual_tropes: List[str] = Field(default_factory=lambda: ["Generic stock office photos", "Cartoonish 3D figures"])
+    preferred_hook_styles: List[str] = Field(default_factory=lambda: ["Direct Visual Hook", "Curiosity gap"])
+    banned_visual_tropes: List[str] = Field(
+        default_factory=lambda: [
+            "Generic stock office photos",
+            "Gimmicky prop metaphors unrelated to the subject (hands waving, slamming books, tug-of-war ropes)",
+        ]
+    )
     voice_guidance: List[str] = Field(default_factory=lambda: ["Natural conversational tone", "Avoid robotic cadence"])
     banned_phrases: List[str] = Field(default_factory=lambda: ["game changer", "revolutionary", "in this video"])
     total_feedback_count: int = 0

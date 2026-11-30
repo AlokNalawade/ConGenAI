@@ -145,15 +145,18 @@ class QualityAgent:
         script: Optional[ScriptResult] = None,
         scene_plan: Optional[ScenePlan] = None,
         scene_assets: Optional[dict] = None,
-        final_video_path: Optional[str] = None
+        final_video_path: Optional[str] = None,
+        research: Optional[Any] = None,
+        description: Optional[str] = None,
+        require_audio: bool = True,
     ) -> QualityResult:
         feedback = []
         suggestions = []
 
-        # 1. Script Quality Evaluation
+        # 1. Script Quality, Grounding & Consistency Evaluation
         script_score = 0.0
         if script:
-            script_score = 40.0
+            script_score = 35.0
             if script.hook and len(script.hook.strip()) > 5:
                 script_score += 20.0
             else:
@@ -166,9 +169,30 @@ class QualityAgent:
                 feedback.append("Script body is too brief.")
 
             if script.cta and len(script.cta.strip()) > 3:
-                script_score += 20.0
+                script_score += 15.0
             else:
                 suggestions.append("Add a clearer Call to Action at the end.")
+
+            full_script = f"{script.hook or ''} {script.body or ''} {script.cta or ''}".strip()
+            script_words = len(full_script.split())
+            lower_script = full_script.lower()
+            cliches = [p for p in ("in this video", "game changer", "let's dive in") if p in lower_script]
+            if cliches:
+                suggestions.append(f"Avoid generic filler phrases: {', '.join(cliches)}")
+            else:
+                script_score += 10.0
+
+            # Check lossless narration alignment against planned scenes
+            if scene_plan and scene_plan.scenes and script_words >= 20:
+                scene_words = sum(len((s.narration or "").split()) for s in scene_plan.scenes)
+                if scene_words < int(0.55 * script_words):
+                    script_score = max(0.0, script_score - 20.0)
+                    feedback.append(
+                        f"Scene narration ({scene_words} words) dropped substantial parts of the script ({script_words} words)."
+                    )
+
+            if research is not None and not getattr(research, "sources", None):
+                suggestions.append("Research returned no external sources; verify numerical claims manually.")
         else:
             feedback.append("No script data found.")
 
@@ -176,12 +200,16 @@ class QualityAgent:
         audio_score = 0.0
         total_scenes = len(scene_plan.scenes) if scene_plan and scene_plan.scenes else 0
         audio_count = 0
+        expected_audio_duration = 0.0
 
-        if scene_assets and total_scenes > 0:
+        if not require_audio:
+            audio_score = 100.0
+        elif scene_assets and total_scenes > 0:
             for scene_num, assets in scene_assets.items():
                 audio_path = assets.get("audio_path")
                 if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
                     audio_count += 1
+                    expected_audio_duration += float(assets.get("duration") or 0.0)
             
             coverage = audio_count / total_scenes
             audio_score = round(coverage * 100.0, 1)
@@ -199,10 +227,17 @@ class QualityAgent:
                 video_score = 60.0
                 if tech_info.get("has_video"):
                     video_score += 20.0
-                if tech_info.get("has_audio"):
+                if tech_info.get("has_audio") or not require_audio:
                     video_score += 20.0
                 if tech_info.get("width", 0) > 0 and tech_info.get("height", 0) > 0:
                     video_score = min(100.0, video_score + 10.0)
+
+                rendered_dur = float(tech_info.get("duration") or 0.0)
+                if require_audio and rendered_dur > 0 and expected_audio_duration > 0 and rendered_dur + 2.0 < expected_audio_duration:
+                    video_score = max(0.0, video_score - 25.0)
+                    feedback.append(
+                        f"Rendered video ({rendered_dur:.1f}s) is shorter than total scene audio ({expected_audio_duration:.1f}s); narration may be truncated."
+                    )
             else:
                 feedback.append(f"Technical video validation failed: {tech_info.get('error', 'corrupt file')}")
                 suggestions.append("Re-render video using clean H.264 settings.")
@@ -211,7 +246,7 @@ class QualityAgent:
 
         # Fail-closed overall evaluation logic
         overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)
-        passed = (overall >= 60.0) and (video_score >= 60.0) and (audio_score >= 50.0)
+        passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0)
 
         return QualityResult(
             overall_score=overall,

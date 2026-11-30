@@ -76,12 +76,28 @@ class OllamaModelProvider:
     async def load(self, spec: ModelSpec) -> None:
         keep_alive = f"{spec.keep_alive_seconds}s" if spec.keep_alive_seconds > 0 else "10m"
         client = await self._get_client()
+        max_attempts = 1 if (self._client is not None or os.getenv("TESTING")) else 3
         try:
             logger.info("Preloading Ollama model %s (keep_alive=%s)", spec.name, keep_alive)
-            resp = await client.post(
-                f"{self.host}/api/generate",
-                json={"model": spec.name, "keep_alive": keep_alive},
-            )
+            resp = None
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    resp = await client.post(
+                        f"{self.host}/api/generate",
+                        json={"model": spec.name, "keep_alive": keep_alive},
+                    )
+                    break
+                except httpx.ConnectError as conn_err:
+                    if attempt < max_attempts:
+                        logger.warning(
+                            "Ollama at %s unreachable (attempt %d/%d); retrying in 2s...",
+                            self.host, attempt, max_attempts,
+                        )
+                        await asyncio.sleep(2)
+                        continue
+                    raise RuntimeError(
+                        f"Cannot connect to Ollama at {self.host}. Ensure Ollama is running ('ollama serve') and not mid-update."
+                    ) from conn_err
             if resp.status_code == 404:
                 err_detail = f"Model '{spec.name}' not found in Ollama."
                 try:
@@ -193,6 +209,30 @@ class ComfyUIModelProvider:
                 await client.aclose()
 
 
+async def unload_all_ollama_models(host: Optional[str] = None) -> List[str]:
+    """Unload any resident Ollama models from GPU VRAM (including models loaded externally)."""
+    if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
+        return []
+    base = (host or os.getenv("OLLAMA_HOST", "http://localhost:11434")).rstrip("/")
+    unloaded: List[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(f"{base}/api/ps")
+            if resp.status_code != 200:
+                return []
+            models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+            for name in models:
+                try:
+                    await client.post(f"{base}/api/generate", json={"model": name, "keep_alive": 0})
+                    unloaded.append(name)
+                    logger.info("Evicted resident Ollama model '%s' from GPU VRAM", name)
+                except Exception as exc:
+                    logger.warning("Failed to evict Ollama model '%s': %s", name, exc)
+    except Exception as exc:
+        logger.debug("Skipping Ollama VRAM check at %s: %s", base, exc)
+    return unloaded
+
+
 class TorchModelProvider:
     """
     Controls in-process PyTorch models (e.g. Kokoro TTS or diffusers).
@@ -200,10 +240,26 @@ class TorchModelProvider:
     """
 
     async def load(self, spec: ModelSpec) -> None:
+        if spec.name.startswith("wan"):
+            await unload_all_ollama_models()
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    torch.cuda.ipc_collect()
+            except ImportError:
+                pass
         logger.info("In-process Torch model %s ready", spec.name)
 
     async def unload(self, spec: ModelSpec) -> None:
         logger.info("Freeing in-process PyTorch VRAM for %s", spec.name)
+        if spec.name.startswith("wan"):
+            try:
+                from app.services.wan_service import unload_wan_pipeline
+                unload_wan_pipeline()
+            except Exception as exc:
+                logger.warning("Failed to unload Wan pipeline for %s: %s", spec.name, exc)
         gc.collect()
         try:
             import torch

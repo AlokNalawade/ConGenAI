@@ -21,7 +21,7 @@ def clean_text(text: str) -> str:
 
 class ImageService:
     def __init__(self):
-        self.output_dir = os.path.join("data", "assets", "images")
+        self.output_dir = os.path.join(settings.ASSETS_DIR, "images")
         os.makedirs(self.output_dir, exist_ok=True)
 
     async def generate_image(self, prompt: str, caption_text: str = None, width: int = 1080, height: int = 1920) -> str:

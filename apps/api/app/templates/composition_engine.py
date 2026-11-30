@@ -23,6 +23,7 @@ from app.templates.schema import (
     TEMPLATE_PRESETS,
 )
 from app.services.subtitle_service import SubtitleService
+from app.services.video_service import resolve_ffmpeg_exe
 from app.core.config import settings
 
 
@@ -30,7 +31,7 @@ class CompositionEngine:
     def __init__(self, output_dir: Optional[str] = None):
         self.output_dir = output_dir or os.path.join(settings.ASSETS_DIR, "compositions")
         os.makedirs(self.output_dir, exist_ok=True)
-        self.ffmpeg_cmd = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+        self.ffmpeg_cmd = resolve_ffmpeg_exe()
 
     @staticmethod
     def build_audio_ducking_filter(music_volume: float = 0.15, ducking_ratio: float = 6.0) -> str:

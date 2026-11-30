@@ -425,6 +425,23 @@
                             </select>
                         </div>
                     </div>
+                    <div class="form-group">
+                        <label>Visual Style</label>
+                        <select id="ideaVisualStyle">
+                            <option value="">Auto-detect from Title &amp; Description (Animated / Realistic)</option>
+                            <option value="animated_explainer_2d">2D Animated Explainer (Diagrams &amp; Motion Graphics)</option>
+                            <option value="animated_3d_pixar">3D Animated Cutaway (Stylized 3D Models)</option>
+                            <option value="corporate_vector_25d">2.5D Vector Infographics</option>
+                            <option value="cinematic_documentary">Realistic Cinematic Documentary</option>
+                            <option value="dark_tech_cyberpunk">Realistic Dark Tech / Cyberpunk</option>
+                            <option value="retro_analog_35mm">Realistic Retro Analog 35mm</option>
+                            <option value="minimal_monochrome">Realistic Minimalist Monochrome</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-top: 4px;">
+                        <input type="checkbox" id="ideaEnableVoice" checked style="width: 16px; height: 16px; accent-color: #00b894; cursor: pointer;">
+                        <label for="ideaEnableVoice" style="margin: 0; cursor: pointer; font-size: 13px;">Include Voice Narration (TTS)</label>
+                    </div>
 
                     <!-- Model Selection per Task -->
                     <div style="margin-top: 16px; padding: 16px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;">

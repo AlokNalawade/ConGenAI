@@ -34,8 +34,8 @@ def test_3way_thumbnail_candidate_generation():
 
         for cand in candidates:
             assert os.path.exists(cand.image_path)
-            cand_img = Image.open(cand.image_path)
-            assert cand_img.size == (1080, 1920)
+            with Image.open(cand.image_path) as cand_img:
+                assert cand_img.size == (1080, 1920)
             assert cand.headline_text == "Why AI Pipelines Crash"
             assert cand.badge_text is not None
 
@@ -57,8 +57,8 @@ def test_thumbnail_evidence_integrity_and_platform_resolutions():
         )
         for c in candidates_unverified:
             assert c.badge_text != "90% FAIL"
-            cand_img = Image.open(c.image_path)
-            assert cand_img.size == (1280, 720)
+            with Image.open(c.image_path) as cand_img:
+                assert cand_img.size == (1280, 720)
 
         # Case B: Verified statistic provided from research -> should accurately display it
         candidates_verified = generator.generate_3way_thumbnails(

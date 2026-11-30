@@ -19,6 +19,7 @@ class Residency:
     model: str
     loaded_at: float
     last_used_at: float
+    last_used_seq: int = 0
 
 class VRAMManager:
     def __init__(self, capacity_gb: float = 32.0, safety_margin_gb: float = 2.0):
@@ -63,7 +64,12 @@ class ModelManager:
         self.vram = vram or VRAMManager()
         self.providers = providers if providers is not None else _default_providers()
         self._resident = {}
+        self._lru_seq = 0
         self._lock = asyncio.Lock()
+
+    def _next_seq(self) -> int:
+        self._lru_seq += 1
+        return self._lru_seq
 
     def provider_for(self, spec: ModelSpec) -> ModelProvider:
         return self.providers.get(spec.provider, NoopProvider())
@@ -74,6 +80,7 @@ class ModelManager:
             now = time.monotonic()
             if model in self._resident:
                 self._resident[model].last_used_at = now
+                self._resident[model].last_used_seq = self._next_seq()
                 return spec
             if not self.vram.can_reserve(spec.vram_gb):
                 await self._evict_until_fit(spec.vram_gb)
@@ -83,7 +90,7 @@ class ModelManager:
             except Exception:
                 self.vram.release(spec.vram_gb)
                 raise
-            self._resident[model] = Residency(model, now, now)
+            self._resident[model] = Residency(model, now, now, self._next_seq())
             return spec
 
     async def release(self, model: str) -> None:
@@ -104,7 +111,7 @@ class ModelManager:
         while not self.vram.can_reserve(required_gb):
             if not self._resident:
                 raise RuntimeError(f"No resident model can be evicted to fit {required_gb:.1f} GB")
-            oldest = min(self._resident.values(), key=lambda r: r.last_used_at)
+            oldest = min(self._resident.values(), key=lambda r: (r.last_used_at, r.last_used_seq))
             await self._release_unlocked(oldest.model)
 
     async def release_idle(self, idle_seconds: int = 0) -> list[str]:

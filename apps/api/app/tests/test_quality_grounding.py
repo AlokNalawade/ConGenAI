@@ -1,0 +1,347 @@
+import os
+import subprocess
+from unittest.mock import AsyncMock, patch
+import pytest
+
+from app.agents.research import ResearchAgent
+from app.agents.script import ScriptAgent
+from app.models.ai_contracts import Scene, ScenePlan, ScriptResult
+from app.quality.evaluator import QualityAgent
+from app.services.research_collector import extract_search_queries
+from app.services.video_service import VideoService, probe_media_duration, resolve_ffmpeg_exe
+
+
+def test_extract_search_queries_splits_comparison_topic():
+    queries = extract_search_queries("Oxford vs The Aztecs")
+    assert "Oxford" in queries
+    assert "Aztecs" in queries
+    assert "Oxford vs The Aztecs" in queries
+
+
+def test_probe_media_duration_handles_mp3_and_wav(tmp_path):
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    mp3_path = tmp_path / "sample.mp3"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-y",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+            "-t", "2.5",
+            "-acodec", "libmp3lame",
+            str(mp3_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    dur = probe_media_duration(str(mp3_path))
+    assert 2.2 <= dur <= 2.8
+
+
+@pytest.mark.asyncio
+async def test_research_and_script_agents_receive_full_context():
+    research_agent = ResearchAgent(model="qwen3.8:27b")
+    mock_research = {
+        "summary": "Oxford started teaching in 1096; Tenochtitlan was founded in 1325.",
+        "key_points": ["229-year gap"],
+        "statistics": ["1096", "1325"],
+        "sources": ["https://en.wikipedia.org/wiki/University_of_Oxford"],
+        "competitor_analysis": ["Timeline shock hook"],
+        "hooks": ["Oxford is older than the Aztecs."],
+        "warnings": [],
+    }
+    with patch.object(research_agent, "run", new_callable=AsyncMock, return_value=mock_research) as mock_run:
+        await research_agent.research_topic(
+            topic="Oxford vs The Aztecs",
+            description="Teaching started at Oxford in 1096; Tenochtitlan in 1325.",
+            grounded_sources=[{"title": "University of Oxford", "url": "https://en.wikipedia.org/wiki/University_of_Oxford", "extract": "Teaching existed in 1096."}],
+        )
+    sys_p, usr_p = mock_run.call_args.args[:2]
+    assert "NEVER fabricate" in sys_p
+    assert "1096" in usr_p
+    assert "University of Oxford" in usr_p
+
+    script_agent = ScriptAgent(model="qwen3.8:27b")
+    mock_script = {
+        "hook": "Oxford was teaching students 229 years before Tenochtitlan existed.",
+        "body": "Teaching at Oxford began in 1096, while Tenochtitlan was founded in 1325.",
+        "cta": "Follow for more timeline shocks.",
+        "estimated_duration": 45,
+        "word_count": 22,
+    }
+    with patch.object(script_agent, "run", new_callable=AsyncMock, return_value=mock_script) as mock_run_s:
+        await script_agent.generate_script(
+            research_data=mock_research,
+            platform="Shorts",
+            topic="Oxford vs The Aztecs",
+            description="Teaching started at Oxford in 1096.",
+            strategy_data={"content_angle": "Timeline paradox"},
+            editorial_guidelines="Avoid cliches",
+            critique_feedback=["Make hook sharper"],
+        )
+    _, usr_s = mock_run_s.call_args.args[:2]
+    assert "Timeline paradox" in usr_s
+    assert "Avoid cliches" in usr_s
+    assert "Make hook sharper" in usr_s
+
+
+@pytest.mark.asyncio
+async def test_quality_agent_detects_narration_drop_and_truncation(tmp_path):
+    qa = QualityAgent()
+    script = ScriptResult(
+        hook="Oxford started teaching in 1096 before Tenochtitlan existed.",
+        body="When Aztec builders founded Tenochtitlan in 1325 on Lake Texcoco, Oxford had already been teaching scholars for over two centuries across multiple colleges.",
+        cta="Follow for more surprising history timelines every single day.",
+        estimated_duration=45,
+        word_count=35,
+    )
+    # Truncated scene narration (<55% of script words)
+    plan = ScenePlan(
+        scenes=[
+            Scene(
+                scene_number=1,
+                duration=4.0,
+                narration="Oxford started.",
+                visual_description="Oxford quad",
+                visual_prompt="Slow push-in on Oxford quad",
+            )
+        ]
+    )
+    vid_path = tmp_path / "short.mp4"
+    vid_path.write_bytes(b"FAKE")
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True, "duration": 2.0, "width": 1080, "height": 1920},
+    ):
+        res = await qa.evaluate(
+            script=script,
+            scene_plan=plan,
+            scene_assets={1: {"audio_path": str(vid_path), "duration": 8.0}},
+            final_video_path=str(vid_path),
+        )
+    assert any("dropped substantial parts" in f for f in res.feedback)
+    assert any("shorter than total scene audio" in f for f in res.feedback)
+
+
+@pytest.mark.asyncio
+async def test_visual_only_video_without_narration_passes_qa(tmp_path):
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    in_mp4 = tmp_path / "wan_clip.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-y",
+            "-f", "lavfi", "-i", "color=c=navy:s=704x1280:d=2",
+            "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+            str(in_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    svc = VideoService()
+    svc.output_dir = str(tmp_path)
+    out_mp4 = svc.mux_audio(str(in_mp4), audio_path=None, duration=3.0, text="Visual Only", target_size=(1080, 1920))
+    assert os.path.exists(out_mp4)
+
+    qa = QualityAgent()
+    script = ScriptResult(
+        hook="Watch this silent cinematic visual loop.",
+        body="Pure visual storytelling rendered cleanly at 1080x1920 without voice narration.",
+        cta="Save this visual.",
+        estimated_duration=3,
+        word_count=15,
+    )
+    plan = ScenePlan(
+        scenes=[
+            Scene(
+                scene_number=1,
+                duration=3.0,
+                narration="Watch this silent cinematic visual loop. Pure visual storytelling rendered cleanly at 1080x1920 without voice narration. Save this visual.",
+                visual_description="Navy abstract motion",
+                visual_prompt="Smooth camera push-in on deep navy waves",
+                onscreen_text="Visual Only",
+            )
+        ]
+    )
+    res = await qa.evaluate(
+        script=script,
+        scene_plan=plan,
+        scene_assets={1: {"audio_path": None, "duration": 3.0}},
+        final_video_path=out_mp4,
+        require_audio=False,
+    )
+    assert res.passed is True
+    assert res.audio_score == 100.0
+    assert res.video_score == 100.0
+
+
+@pytest.mark.asyncio
+async def test_log_manager_broadcast_includes_media_preview_url():
+    import json
+    from app.core.config import settings
+    from app.core.logging import LogManager, asset_url_for_path
+
+    sample_path = os.path.join(settings.ASSETS_DIR, "images", "sample_scene.jpg")
+    assert asset_url_for_path(sample_path) == "/assets/images/sample_scene.jpg"
+    assert asset_url_for_path("C:\\outside\\file.jpg") is None
+
+    captured = []
+    fake_ws = AsyncMock()
+    fake_ws.send_text = AsyncMock(side_effect=lambda payload: captured.append(json.loads(payload)))
+
+    lm = LogManager()
+    lm.active_connections.append(fake_ws)
+    await lm.broadcast(
+        "Scene 1 image GENERATED",
+        agent="ImageAgent",
+        media_url="/assets/images/sample_scene.jpg",
+        media_type="image",
+    )
+
+    assert len(captured) == 1
+    assert captured[0]["media_url"] == "/assets/images/sample_scene.jpg"
+    assert captured[0]["media_type"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_streams_stage_prompts_only_outside_production():
+    import uuid
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+    from app.models.ai_contracts import QualityResult, ResearchResult, StrategyResult
+    from app.workflows.content_pipeline import ContentPipeline
+    from app.workflows.workflow_context import WorkflowContext
+
+    @asynccontextmanager
+    async def _noop_tracker(*args, **kwargs):
+        yield
+
+    class _NoopSem:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    sems = SimpleNamespace(
+        research=_NoopSem(),
+        llm=_NoopSem(),
+        image_gpu=_NoopSem(),
+        tts=_NoopSem(),
+        ffmpeg=_NoopSem(),
+        qa=_NoopSem(),
+    )
+    mm = SimpleNamespace(ensure_loaded=AsyncMock())
+    mr = SimpleNamespace(route=MagicMock(return_value="qwen3.8:27b"))
+    pipeline = ContentPipeline(model_manager=mm, model_router=mr, semaphores=sems)
+
+    db = MagicMock()
+    db.add = MagicMock()
+    db.commit = AsyncMock()
+    db.refresh = AsyncMock()
+
+    ctx = WorkflowContext(
+        content_id=uuid.uuid4(),
+        pipeline_run_id=uuid.uuid4(),
+        title="Oxford vs The Aztecs",
+        platform="Shorts",
+        target_audience="History fans",
+        description="Oxford founded 1096",
+        enable_voice=True,
+    )
+
+    research_res = ResearchResult(
+        summary="Oxford teaching dates to 1096; Tenochtitlan was founded in 1325.",
+        key_points=["229-year overlap"],
+        statistics=["1096", "1325"],
+        sources=["https://en.wikipedia.org/wiki/University_of_Oxford"],
+        competitor_analysis=[],
+        hooks=["Older than the Aztecs"],
+        warnings=[],
+    )
+    strategy_res = StrategyResult(
+        content_angle="Timeline shock comparison",
+        target_audience_analysis="Curious Shorts viewers",
+        hook_strategy="Open with the 229-year gap",
+        format_guidelines=["Keep pacing under 45s"],
+    )
+    script_res = ScriptResult(
+        hook="Oxford existed 229 years before the Aztec capital.",
+        body="Teaching at Oxford started in 1096 while Tenochtitlan began in 1325.",
+        cta="Follow for more timeline shocks.",
+        estimated_duration=45,
+        word_count=20,
+    )
+    scene_plan = ScenePlan(
+        scenes=[
+            Scene(
+                scene_number=1,
+                duration=45.0,
+                narration=f"{script_res.hook} {script_res.body} {script_res.cta}",
+                visual_description="Ancient Oxford stone quad beside Aztec temple stonework",
+                visual_prompt="Slow cinematic push-in across weathered Oxford quadrangle stones into misty dawn light",
+                onscreen_text="1096 vs 1325",
+            )
+        ]
+    )
+    qa_res = QualityResult(
+        overall_score=96.0,
+        script_score=95.0,
+        audio_score=100.0,
+        video_score=94.0,
+        passed=True,
+        feedback=[],
+        suggestions=["Keep contrast crisp"],
+    )
+
+    broadcast_calls = []
+
+    async def _capture_broadcast(message, agent="System", **kwargs):
+        broadcast_calls.append((agent, message))
+
+    orig_env = settings.ENV
+    try:
+        with (
+            patch("app.workflows.content_pipeline.update_workflow_state", new_callable=AsyncMock),
+            patch("app.workflows.content_pipeline.AgentTracker", side_effect=_noop_tracker),
+            patch("app.workflows.content_pipeline.log_manager.broadcast", side_effect=_capture_broadcast),
+            patch(
+                "app.services.research_collector.collect_grounded_facts",
+                new_callable=AsyncMock,
+                return_value=[{"title": "University of Oxford", "url": "https://en.wikipedia.org/wiki/University_of_Oxford", "extract": "Teaching existed in 1096."}],
+            ),
+            patch("app.workflows.content_pipeline.ResearchAgent.research_topic", new_callable=AsyncMock, return_value=research_res),
+            patch("app.workflows.content_pipeline.StrategyAgent.develop_strategy", new_callable=AsyncMock, return_value=strategy_res),
+            patch("app.workflows.content_pipeline.ScriptAgent.generate_script", new_callable=AsyncMock, return_value=script_res),
+            patch("app.workflows.content_pipeline.SceneAgent.plan_scenes", new_callable=AsyncMock, return_value=scene_plan),
+            patch.object(pipeline.quality_agent, "evaluate", new_callable=AsyncMock, return_value=qa_res),
+        ):
+            settings.ENV = "development"
+            broadcast_calls.clear()
+            await pipeline._run_research_step(ctx, db)
+            await pipeline._run_strategy_step(ctx, db)
+            await pipeline._run_script_step(ctx, db)
+            await pipeline._run_scenes_step(ctx, db)
+            ctx.scene_assets = {1: {"duration": 45.0, "audio_path": "a.mp3"}}
+            ctx.final_video_path = "final.mp4"
+            await pipeline._run_quality_step(ctx, db)
+
+            dev_joined = "\n".join(f"[{a}] {m}" for a, m in broadcast_calls)
+            assert "University of Oxford" in dev_joined
+            assert "Timeline shock comparison" in dev_joined
+            assert "Oxford existed 229 years before the Aztec capital." in dev_joined
+            assert "Slow cinematic push-in across weathered Oxford quadrangle stones into misty dawn light" in dev_joined
+            assert "Keep contrast crisp" in dev_joined
+
+            settings.ENV = "production"
+            broadcast_calls.clear()
+            await pipeline._run_research_step(ctx, db)
+            await pipeline._run_strategy_step(ctx, db)
+            await pipeline._run_script_step(ctx, db)
+            await pipeline._run_scenes_step(ctx, db)
+            await pipeline._run_quality_step(ctx, db)
+            assert broadcast_calls == []
+    finally:
+        settings.ENV = orig_env

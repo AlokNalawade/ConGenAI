@@ -143,5 +143,5 @@ async def test_thumbnail_generator_verified_evidence_and_resolutions():
         )
         stat_c = next(c for c in yt_candidates if c.style == ThumbnailStyle.STATISTIC_PROOF)
         assert stat_c.badge_text == "4.2x HIGHER THROUGHPUT"
-        img = Image.open(stat_c.image_path)
-        assert img.size == (1280, 720)
+        with Image.open(stat_c.image_path) as img:
+            assert img.size == (1280, 720)

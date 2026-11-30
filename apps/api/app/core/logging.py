@@ -16,13 +16,29 @@ import json
 import logging
 import os
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
 from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
 
 REDIS_CHANNEL = "pipeline:logs"
+
+
+def asset_url_for_path(file_path: Optional[str]) -> Optional[str]:
+    """Convert a local file path inside settings.ASSETS_DIR into a /assets/... URL."""
+    if not file_path:
+        return None
+    try:
+        from app.core.config import settings
+        assets_root = os.path.abspath(settings.ASSETS_DIR)
+        abs_file = os.path.abspath(file_path)
+        rel = os.path.relpath(abs_file, assets_root)
+        if rel.startswith(".."):
+            return None
+        return "/assets/" + rel.replace("\\", "/")
+    except Exception:
+        return None
 
 
 class LogManager:
@@ -37,7 +53,13 @@ class LogManager:
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
 
-    async def broadcast(self, message: str, agent: str = "System"):
+    async def broadcast(
+        self,
+        message: str,
+        agent: str = "System",
+        media_url: Optional[str] = None,
+        media_type: Optional[str] = None,
+    ):
         """
         Publish a log message.
 
@@ -52,7 +74,11 @@ class LogManager:
         formatted = f"[{timestamp}] [{agent}] {message}"
         print(formatted)
 
-        payload = json.dumps({"agent": agent, "message": message, "time": timestamp})
+        payload_dict = {"agent": agent, "message": message, "time": timestamp}
+        if media_url:
+            payload_dict["media_url"] = media_url
+            payload_dict["media_type"] = media_type or "image"
+        payload = json.dumps(payload_dict)
 
         # Try Redis pub/sub first (cross-process broadcast)
         if not os.getenv("TESTING"):

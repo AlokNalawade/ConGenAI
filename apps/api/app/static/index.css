@@ -255,6 +255,22 @@ select option { background: var(--bg-dark); }
     box-shadow: 0 0 8px #00b894;
 }
 
+.terminal-media {
+    margin: 6px 0 8px 14px;
+}
+
+.terminal-media img,
+.terminal-media video {
+    max-width: 180px;
+    max-height: 240px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: block;
+    background: #000;
+    object-fit: cover;
+    cursor: pointer;
+}
+
 .terminal-controls {
     display: flex;
     gap: 6px;

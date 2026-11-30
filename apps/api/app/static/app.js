@@ -532,6 +532,12 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
     const desc = document.getElementById('ideaDesc').value;
     const platform = document.getElementById('ideaPlatform').value;
     const type = document.getElementById('ideaType').value;
+    const visualStyleEl = document.getElementById('ideaVisualStyle');
+    const visualStyle = visualStyleEl ? visualStyleEl.value : '';
+    const enableVoiceEl = document.getElementById('ideaEnableVoice');
+    const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
+    const metadataJson = { enable_voice: enableVoice };
+    if (visualStyle) metadataJson.visual_style_pack = visualStyle;
     
     try {
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
@@ -544,7 +550,14 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
         await fetch(`${API_BASE}/content/`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({idea_id: idea.id, title: idea.title, description: idea.description, platform: idea.platform})
+            body: JSON.stringify({
+                idea_id: idea.id,
+                title: idea.title,
+                description: idea.description,
+                platform: idea.platform,
+                content_type: type,
+                metadata_json: metadataJson
+            })
         });
         
         toggleModal('ideaModal');
@@ -560,6 +573,12 @@ async function submitEndToEnd() {
     const desc = document.getElementById('ideaDesc').value;
     const platform = document.getElementById('ideaPlatform').value;
     const type = document.getElementById('ideaType').value;
+    const visualStyleEl = document.getElementById('ideaVisualStyle');
+    const visualStyle = visualStyleEl ? visualStyleEl.value : '';
+    const enableVoiceEl = document.getElementById('ideaEnableVoice');
+    const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
+    const metadataJson = { enable_voice: enableVoice };
+    if (visualStyle) metadataJson.visual_style_pack = visualStyle;
     
     if (!title) {
         document.getElementById('ideaTitle').focus();
@@ -587,7 +606,14 @@ async function submitEndToEnd() {
         const contentRes = await fetch(`${API_BASE}/content/`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({idea_id: idea.id, title: idea.title, description: idea.description, platform: idea.platform})
+            body: JSON.stringify({
+                idea_id: idea.id,
+                title: idea.title,
+                description: idea.description,
+                platform: idea.platform,
+                content_type: type,
+                metadata_json: metadataJson
+            })
         });
         if (!contentRes.ok) throw new Error("Failed to create content");
         const content = await contentRes.json();
@@ -630,44 +656,77 @@ function onSearchInput(query) {
     });
 }
 
-// WebSocket for Terminal
+// WebSocket for Terminal (auto-reconnects if the server restarts)
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-const ws = new WebSocket(`${wsProtocol}//${window.location.host}/api/ws/logs`);
+const wsUrl = `${wsProtocol}//${window.location.host}/api/ws/logs`;
+let ws = null;
+let wsReconnectDelayMs = 1000;
 
 let unreadLogCount = 0;
 let isTerminalMinimized = false;
 
-ws.onmessage = function(event) {
+function appendTerminalLine(agent, message, timeStr, mediaUrl = null, mediaType = null) {
     const logs = document.getElementById('terminal-logs');
-    try {
-        const data = JSON.parse(event.data);
-        const line = document.createElement('div');
-        line.className = 'log-line';
-        if (data.agent === 'System') line.classList.add('system');
-        if (data.agent === 'Worker' || data.agent === 'JobWorker') line.classList.add('llm');
-        
-        line.innerHTML = `<span class="time">[${data.time || new Date().toLocaleTimeString()}]</span> <span class="agent">[${data.agent || 'System'}]</span> <span class="text">${escapeHtml(data.message)}</span>`;
-        
-        if (logs) {
-            logs.appendChild(line);
-            logs.scrollTop = logs.scrollHeight;
+    if (!logs) return;
+    const line = document.createElement('div');
+    line.className = 'log-line';
+    if (agent === 'System') line.classList.add('system');
+    if (agent === 'Worker' || agent === 'JobWorker') line.classList.add('llm');
+    let html = `<span class="time">[${timeStr || new Date().toLocaleTimeString()}]</span> <span class="agent">[${escapeHtml(agent || 'System')}]</span> <span class="text">${escapeHtml(message)}</span>`;
+    if (mediaUrl) {
+        const safeUrl = escapeHtml(mediaUrl);
+        if (mediaType === 'video') {
+            html += `<div class="terminal-media"><video src="${safeUrl}" controls muted playsinline preload="metadata"></video></div>`;
+        } else {
+            html += `<div class="terminal-media"><a href="${safeUrl}" target="_blank" rel="noopener"><img src="${safeUrl}" alt="${escapeHtml(message)}" loading="lazy" /></a></div>`;
         }
-
-        if (isTerminalMinimized) {
-            unreadLogCount++;
-            const unreadBadge = document.getElementById('terminal-unread-badge');
-            if (unreadBadge) {
-                unreadBadge.innerText = unreadLogCount;
-                unreadBadge.style.display = 'inline-block';
-            }
-        }
-        
-        // Auto-refresh pipeline view on any incoming agent log event
-        fetchPipeline();
-    } catch (e) {
-        console.error("Failed to parse log message:", event.data);
     }
-};
+    line.innerHTML = html;
+    logs.appendChild(line);
+    logs.scrollTop = logs.scrollHeight;
+}
+
+function connectLogsWebSocket() {
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = function() {
+        wsReconnectDelayMs = 1000;
+    };
+
+    ws.onmessage = function(event) {
+        try {
+            const data = JSON.parse(event.data);
+            appendTerminalLine(
+                data.agent || 'System',
+                data.message,
+                data.time,
+                data.media_url || null,
+                data.media_type || null
+            );
+
+            if (isTerminalMinimized) {
+                unreadLogCount++;
+                const unreadBadge = document.getElementById('terminal-unread-badge');
+                if (unreadBadge) {
+                    unreadBadge.innerText = unreadLogCount;
+                    unreadBadge.style.display = 'inline-block';
+                }
+            }
+
+            // Auto-refresh pipeline view on any incoming agent log event
+            fetchPipeline();
+        } catch (e) {
+            console.error("Failed to parse log message:", event.data);
+        }
+    };
+
+    ws.onclose = function() {
+        setTimeout(connectLogsWebSocket, wsReconnectDelayMs);
+        wsReconnectDelayMs = Math.min(wsReconnectDelayMs * 2, 10000);
+    };
+}
+
+connectLogsWebSocket();
 
 // Polling interval every 3 seconds to keep dashboard & cards 100% in sync
 setInterval(fetchPipeline, 3000);

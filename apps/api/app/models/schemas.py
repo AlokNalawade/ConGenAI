@@ -40,6 +40,7 @@ class ContentBase(BaseModel):
     target_duration: Optional[int] = None
     status: Optional[str] = "planning"
     quality_score: Optional[float] = None
+    metadata_json: Optional[Dict[str, Any]] = None
 
 class ContentCreate(ContentBase):
     pass

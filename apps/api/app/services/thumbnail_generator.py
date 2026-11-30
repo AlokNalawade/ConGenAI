@@ -109,45 +109,45 @@ class ThumbnailGeneratorService:
         target_resolution: tuple[int, int] = (1080, 1920),
     ) -> List[ThumbnailCandidate]:
         """Produce 3 distinct high-CTR thumbnail candidates using verified evidence and platform resolution."""
-        img = Image.open(base_image_path)
-        candidates = []
+        with Image.open(base_image_path) as img:
+            candidates = []
 
-        # 1. Curiosity Hook
-        c1_path = self.generate_candidate(img, ThumbnailStyle.CURIOSITY_HOOK, headline, badge="WATCH FIRST", target_resolution=target_resolution)
-        candidates.append(
-            ThumbnailCandidate(
-                id=f"c_{uuid.uuid4().hex[:6]}",
-                style=ThumbnailStyle.CURIOSITY_HOOK,
-                image_path=c1_path,
-                headline_text=headline,
-                badge_text="WATCH FIRST",
+            # 1. Curiosity Hook
+            c1_path = self.generate_candidate(img, ThumbnailStyle.CURIOSITY_HOOK, headline, badge="WATCH FIRST", target_resolution=target_resolution)
+            candidates.append(
+                ThumbnailCandidate(
+                    id=f"c_{uuid.uuid4().hex[:6]}",
+                    style=ThumbnailStyle.CURIOSITY_HOOK,
+                    image_path=c1_path,
+                    headline_text=headline,
+                    badge_text="WATCH FIRST",
+                )
             )
-        )
 
-        # 2. Warning Alert
-        badge2 = stat_or_warning or "⚠️ CRITICAL ALERT"
-        c2_path = self.generate_candidate(img, ThumbnailStyle.WARNING_ALERT, headline, badge=badge2, target_resolution=target_resolution)
-        candidates.append(
-            ThumbnailCandidate(
-                id=f"c_{uuid.uuid4().hex[:6]}",
-                style=ThumbnailStyle.WARNING_ALERT,
-                image_path=c2_path,
-                headline_text=headline,
-                badge_text=badge2,
+            # 2. Warning Alert
+            badge2 = stat_or_warning or "⚠️ CRITICAL ALERT"
+            c2_path = self.generate_candidate(img, ThumbnailStyle.WARNING_ALERT, headline, badge=badge2, target_resolution=target_resolution)
+            candidates.append(
+                ThumbnailCandidate(
+                    id=f"c_{uuid.uuid4().hex[:6]}",
+                    style=ThumbnailStyle.WARNING_ALERT,
+                    image_path=c2_path,
+                    headline_text=headline,
+                    badge_text=badge2,
+                )
             )
-        )
 
-        # 3. Statistic Proof (only verified statistics from research/strategy or verified blueprint)
-        badge3 = verified_statistic or (stat_or_warning if (stat_or_warning and any(c.isdigit() for c in stat_or_warning)) else "VERIFIED DATA")
-        c3_path = self.generate_candidate(img, ThumbnailStyle.STATISTIC_PROOF, headline, badge=badge3, target_resolution=target_resolution)
-        candidates.append(
-            ThumbnailCandidate(
-                id=f"c_{uuid.uuid4().hex[:6]}",
-                style=ThumbnailStyle.STATISTIC_PROOF,
-                image_path=c3_path,
-                headline_text=headline,
-                badge_text=badge3,
+            # 3. Statistic Proof (only verified statistics from research/strategy or verified blueprint)
+            badge3 = verified_statistic or (stat_or_warning if (stat_or_warning and any(c.isdigit() for c in stat_or_warning)) else "VERIFIED DATA")
+            c3_path = self.generate_candidate(img, ThumbnailStyle.STATISTIC_PROOF, headline, badge=badge3, target_resolution=target_resolution)
+            candidates.append(
+                ThumbnailCandidate(
+                    id=f"c_{uuid.uuid4().hex[:6]}",
+                    style=ThumbnailStyle.STATISTIC_PROOF,
+                    image_path=c3_path,
+                    headline_text=headline,
+                    badge_text=badge3,
+                )
             )
-        )
 
-        return candidates
+            return candidates

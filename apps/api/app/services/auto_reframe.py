@@ -68,13 +68,14 @@ class AutoReframeService:
         target_aspect_ratio: float = 9.0 / 16.0,  # 0.5625 for 9:16 vertical
     ) -> CropCoordinates:
         """Calculate optimal crop window centered on visual focal point."""
-        if isinstance(image_path_or_img, str):
-            img = Image.open(image_path_or_img)
-        else:
-            img = image_path_or_img
-
-        w, h = img.size
-        focal_x, focal_y = cls.find_focal_point(img)
+        owns_image = isinstance(image_path_or_img, str)
+        img = Image.open(image_path_or_img) if owns_image else image_path_or_img
+        try:
+            w, h = img.size
+            focal_x, focal_y = cls.find_focal_point(img)
+        finally:
+            if owns_image:
+                img.close()
 
         current_ratio = w / h
 
@@ -118,9 +119,9 @@ class AutoReframeService:
         target_resolution: Tuple[int, int] = (1080, 1920),
     ) -> str:
         """Crop and resize image to exact target vertical resolution centered on focal point."""
-        img = Image.open(input_image_path)
-        crop = cls.calculate_vertical_crop(img, target_aspect_ratio=target_resolution[0] / target_resolution[1])
-        cropped = img.crop((crop.left, crop.top, crop.right, crop.bottom))
-        resized = cropped.resize(target_resolution, Image.Resampling.LANCZOS)
-        resized.save(output_image_path)
+        with Image.open(input_image_path) as img:
+            crop = cls.calculate_vertical_crop(img, target_aspect_ratio=target_resolution[0] / target_resolution[1])
+            cropped = img.crop((crop.left, crop.top, crop.right, crop.bottom))
+            resized = cropped.resize(target_resolution, Image.Resampling.LANCZOS)
+            resized.save(output_image_path)
         return output_image_path
