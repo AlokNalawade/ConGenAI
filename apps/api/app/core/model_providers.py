@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Protocol, Set
 import httpx
 
 from app.core.model_registry import ModelSpec
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ class OllamaModelProvider:
     """
 
     def __init__(self, host: Optional[str] = None, client: Optional[httpx.AsyncClient] = None):
-        self.host = (host or os.getenv("OLLAMA_HOST", "http://localhost:11434")).rstrip("/")
+        self.host = (host or settings.OLLAMA_HOST).rstrip("/")
         self._client = client
 
     async def _get_client(self) -> httpx.AsyncClient:
