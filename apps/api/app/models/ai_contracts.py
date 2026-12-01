@@ -2,6 +2,8 @@ from pydantic import BaseModel, Field, ValidationError
 from typing import List, Optional, Any, Type, TypeVar
 import json
 import logging
+import re
+from difflib import SequenceMatcher
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,33 @@ class ScenePlan(BaseModel):
                     f"Scene plan duration ({total_duration:.1f}s) deviates from target script duration ({target_duration:.1f}s) by more than allowed threshold ({allowed_diff:.1f}s)."
                 )
         return True
+
+    def validate_script_coverage(self, script_data: dict, minimum_ratio: float = 0.78) -> float:
+        """Reject scene plans that omit or substantially rewrite the supplied narration."""
+        def tokens(value: Any) -> list[str]:
+            return re.findall(r"\\b[\\w']+\\b", str(value or "").lower())
+
+        source = tokens(" ".join(str(script_data.get(k) or "") for k in ("hook", "body", "cta")))
+        narrated = tokens(" ".join(
+            scene.narration for scene in sorted(self.scenes, key=lambda item: item.scene_number)
+        ))
+        if not source:
+            raise ValueError("Cannot validate scene narration: source script is empty.")
+        if not narrated:
+            raise ValueError("Scene plan contains no narration.")
+        ratio = SequenceMatcher(a=source, b=narrated, autojunk=False).ratio()
+        if ratio < minimum_ratio:
+            raise ValueError(
+                f"Scene narration does not preserve the script (sequence similarity {ratio:.0%}; "
+                f"minimum {minimum_ratio:.0%}). Regenerate scene plan."
+            )
+        missing_visuals = [
+            scene.scene_number for scene in self.scenes
+            if not (scene.visual_prompt or "").strip()
+        ]
+        if missing_visuals:
+            raise ValueError(f"Missing visual prompts for scenes: {missing_visuals}")
+        return round(ratio, 3)
 
 
 class AssetSpec(BaseModel):
