@@ -8,8 +8,8 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 class OllamaProvider(BaseLLMProvider):
-    def __init__(self, host: str = "http://localhost:11434"):
-        self.host = host
+    def __init__(self, host: Optional[str] = None):
+        self.host = (host or settings.OLLAMA_HOST).rstrip("/")
 
     async def generate(
         self,
