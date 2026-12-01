@@ -39,6 +39,7 @@ class ModelRegistry:
         return cls({
             "qwen2.5:14b": ModelSpec("qwen2.5:14b", "ollama", "text", 10.0, unload_after_use=False),
             "qwen3.8:27b": ModelSpec("qwen3.8:27b", "ollama", "text", 18.0, unload_after_use=False),
+            "qwen3.5:27b": ModelSpec("qwen3.5:27b", "ollama", "text", 20.0, unload_after_use=False),
             "qwen3:35b": ModelSpec("qwen3:35b", "ollama", "text", 24.0, unload_after_use=False),
             "deepseek-r1": ModelSpec("deepseek-r1", "ollama", "text", 24.0, unload_after_use=False),
             "flux": ModelSpec("flux", "comfyui", "image", 18.0, unload_after_use=False),
