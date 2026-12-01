@@ -81,7 +81,7 @@ class ScenePlan(BaseModel):
     def validate_script_coverage(self, script_data: dict, minimum_ratio: float = 0.78) -> float:
         """Reject scene plans that omit or substantially rewrite the supplied narration."""
         def tokens(value: Any) -> list[str]:
-            return re.findall(r"\\b[\\w']+\\b", str(value or "").lower())
+            return re.findall(r"\b[\w']+\b", str(value or "").lower())
 
         source = tokens(" ".join(str(script_data.get(k) or "") for k in ("hook", "body", "cta")))
         narrated = tokens(" ".join(
@@ -118,6 +118,8 @@ class QualityResult(BaseModel):
     script_score: float = Field(default=0.0, ge=0.0, le=100.0)
     audio_score: float = Field(default=0.0, ge=0.0, le=100.0)
     video_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    visual_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    visual_qa_enabled: bool = Field(default=False)
     passed: bool = Field(default=False)  # Fail closed by default
     feedback: List[str] = Field(default_factory=list)
     suggestions: List[str] = Field(default_factory=list)
