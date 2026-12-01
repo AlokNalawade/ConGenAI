@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     # Local/OpenAI-compatible LLM configuration.
     LLM_BASE_URL: str = "http://localhost:11434/v1"
     LLM_API_KEY: str = "ollama"
-    DEFAULT_MODEL: str = "qwen3.5:27b"
+    DEFAULT_MODEL: str = "qwen3.8:27b"
     LLM_DEFAULT_MODEL: str = "qwen3:35b"
 
     # Optional provider credentials. Keep real values in the local .env only.
