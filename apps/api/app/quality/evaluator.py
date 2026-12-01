@@ -77,6 +77,11 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
             result = json.loads(match.group(0))
             relevance = max(0.0, min(100.0, float(result["relevance_score"])))
             clarity = max(0.0, min(100.0, float(result["clarity_score"])))
+            if relevance < 50.0:
+                raise RuntimeError(
+                    f"Scene {scene_number} visual relevance is below the publish threshold "
+                    f"({relevance:.0f}/100): {result.get('reason', 'weak visual match')}"
+                )
             scores.append(0.85 * relevance + 0.15 * clarity)
             notes.append(
                 f"Scene {scene_number}: relevance {relevance:.0f}/100, clarity {clarity:.0f}/100 — "
