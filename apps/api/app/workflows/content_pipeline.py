@@ -181,6 +181,9 @@ class ContentPipeline:
                     "image_path": img_a.path if img_a else None,
                     "audio_path": aud_a.path if aud_a else None,
                     "video_path": vid_a.path if vid_a else None,
+                    "video_prompt": vid_a.prompt if vid_a else None,
+                    "video_provider": vid_a.provider if vid_a else None,
+                    "video_model": vid_a.model if vid_a else None,
                 }
 
     async def _find_artifact(self, db, model_cls, content_id, run_id, status):
@@ -1107,15 +1110,6 @@ class ContentPipeline:
                     async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider="wan-diffusers", model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
                         for sc_num in sorted_scenes:
                             data = ctx.scene_assets[sc_num]
-                            existing_scene_vid = data.get("video_path")
-                            if existing_scene_vid and os.path.exists(existing_scene_vid) and os.path.getsize(existing_scene_vid) > 1000:
-                                await log_manager.broadcast(
-                                    f"⏩ Scene {sc_num}: reusing existing Wan 2.2 scene clip ({os.path.basename(existing_scene_vid)})",
-                                    agent="WanVideoAgent",
-                                )
-                                scene_video_paths.append(existing_scene_vid)
-                                continue
-
                             raw_prompt = data.get("visual_prompt") or data.get("narration") or ctx.title
                             dna = VisualDNAService.decorate_prompt(raw_prompt, style_pack_name=style_pack.name)
                             duration = max(1.0, float(data.get("duration") or 5.0))
@@ -1123,6 +1117,29 @@ class ContentPipeline:
                             display_text = data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
                             sanitized_prompt = sanitize_video_prompt(dna["positive_prompt"], aspect_ratio=aspect_ratio)
                             neg_prompt = dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT
+
+                            # Reuse only when the saved prompt and renderer provenance match this scene.
+                            existing_scene_vid = data.get("video_path")
+                            reusable = (
+                                existing_scene_vid
+                                and os.path.isfile(existing_scene_vid)
+                                and os.path.getsize(existing_scene_vid) > 1000
+                                and data.get("video_prompt") == sanitized_prompt
+                                and data.get("video_provider") == "wan-diffusers"
+                                and data.get("video_model") == service.model_id
+                            )
+                            if reusable:
+                                await log_manager.broadcast(
+                                    f"⏩ Scene {sc_num}: reusing verified Wan 2.2 clip (prompt/model match)",
+                                    agent="WanVideoAgent",
+                                )
+                                scene_video_paths.append(existing_scene_vid)
+                                continue
+                            if existing_scene_vid:
+                                await log_manager.broadcast(
+                                    f"♻️ Scene {sc_num}: cached clip is stale or lacks provenance; regenerating.",
+                                    agent="WanVideoAgent",
+                                )
                             if _is_verbose_dev_logs():
                                 await log_manager.broadcast(
                                     f"🎞️ Scene {sc_num}: Wan 2.2 render starting (style={style_pack.name}, seed={scene_seed}, {aspect_ratio}, dur={min(duration, 5.0):.1f}s)\n"
@@ -1172,6 +1189,9 @@ class ContentPipeline:
                                 target_size,
                             )
                             data["video_path"] = scene_vid
+                            data["video_prompt"] = sanitized_prompt
+                            data["video_provider"] = "wan-diffusers"
+                            data["video_model"] = service.model_id
                             scene_video_paths.append(scene_vid)
 
                             if data.get("scene_id"):
@@ -1287,7 +1307,7 @@ class ContentPipeline:
             status_word = "PASSED" if quality_res.passed else "FAILED"
             await log_manager.broadcast(
                 f"🛡️ QualityAgent {status_word} — overall={quality_res.overall_score} "
-                f"(script={quality_res.script_score}, audio={quality_res.audio_score}, video={quality_res.video_score})\n"
+                f"(script={quality_res.script_score}, audio={quality_res.audio_score}, video={quality_res.video_score}, visual={quality_res.visual_score})\n"
                 f"Feedback:\n{_format_bullets(quality_res.feedback)}\n"
                 f"Suggestions:\n{_format_bullets(quality_res.suggestions)}",
                 agent="QualityAgent",
