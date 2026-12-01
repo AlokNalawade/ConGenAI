@@ -67,7 +67,7 @@ class ComputeConfig(BaseModel):
 
 
 def load_compute_config() -> ComputeConfig:
-    profile = os.getenv("PROFILE", "").lower()
+    profile = os.getenv("PROFILE", "5090").lower()
     is_dev = os.getenv("DEV_MODE", "true").lower() in ("true", "1", "yes")
     allow_ephemeral = os.getenv("ALLOW_EPHEMERAL_JOBS", "false").lower() in ("true", "1", "yes")
     img_conc = int(os.getenv("IMAGE_CONCURRENCY", "2"))
@@ -89,7 +89,7 @@ def load_compute_config() -> ComputeConfig:
             tts_concurrency_cap=2,
             ffmpeg_concurrency=2,
             research_concurrency=4,
-            llm=ProviderConfig(provider=os.getenv("GPU_LLM_PROVIDER", "ollama"), model=os.getenv("GPU_LLM_MODEL", "qwen2.5:14b"), device="cuda"),
+            llm=ProviderConfig(provider=os.getenv("GPU_LLM_PROVIDER", "ollama"), model=os.getenv("GPU_LLM_MODEL", "qwen3.5:27b"), device="cuda"),
             image=ProviderConfig(provider=os.getenv("GPU_IMAGE_PROVIDER", "comfyui"), model=os.getenv("GPU_IMAGE_MODEL", "flux"), device="cuda"),
             tts=ProviderConfig(provider=os.getenv("GPU_TTS_PROVIDER", "kokoro"), model=os.getenv("GPU_TTS_MODEL", "kokoro-v1.0"), device="cuda"),
             video=ProviderConfig(provider="ffmpeg", model="default", device="cpu")
