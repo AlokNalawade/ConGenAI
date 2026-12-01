@@ -13,7 +13,7 @@ class ModelRouter:
         "script": "qwen3:35b",
         "scene": "qwen3:35b",
         "image": "flux",
-        "video": "ltx-2.3",
+        "video": "wan-2.2",
         "voice": "kokoro-v1.0",
     }
 
