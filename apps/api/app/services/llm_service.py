@@ -1,103 +1,105 @@
 import json
-from openai import AsyncOpenAI
+import httpx
+
 from app.core.config import settings
 from app.core.logging import log_manager
 
 
 class LLMService:
+    """Native Ollama client. Uses Ollama's /api endpoints; no OpenAI SDK or API."""
+
     def __init__(self):
-        # Default to local Ollama/OpenAI-compatible inference.
-        self.client = AsyncOpenAI(
-            base_url=settings.LLM_BASE_URL,
-            api_key=settings.LLM_API_KEY,
-        )
+        self.host = settings.OLLAMA_HOST.rstrip("/")
         self.default_model = settings.DEFAULT_MODEL or settings.LLM_DEFAULT_MODEL
+        self.timeout = httpx.Timeout(180.0, connect=10.0)
+
+    async def _get_tags(self) -> list[str]:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(f"{self.host}/api/tags")
+            response.raise_for_status()
+            payload = response.json()
+        return [
+            item.get("name") or item.get("model")
+            for item in payload.get("models", [])
+            if item.get("name") or item.get("model")
+        ]
 
     async def _resolve_model(self, model: str) -> str:
+        # Keep the requested model exact. Never silently substitute a different model.
         target = model or self.default_model
         try:
-            models_page = await self.client.models.list()
-            available = [m.id for m in models_page.data]
-            if not available:
-                return target
-            if target in available:
-                return target
-            for m in available:
-                if "llama3" in m.lower():
-                    return m
-            for m in available:
-                if "llama" in m.lower():
-                    return m
-            return available[0]
-        except Exception:
-            return target
+            available = await self._get_tags()
+            if available and target not in available:
+                logger_message = (
+                    f"Requested Ollama model '{target}' is not installed. "
+                    f"Available models: {', '.join(available)}"
+                )
+                raise RuntimeError(logger_message)
+        except httpx.HTTPError:
+            # Let the actual generation request report the connection/server error.
+            pass
+        return target
 
     async def get_available_models(self) -> list[str]:
         try:
-            models_page = await self.client.models.list()
-            models = [m.id for m in models_page.data]
-            if models:
-                return models
-        except Exception as e:
-            print(f"Error fetching models list: {e}")
-        return ["llama3:latest", "llama3.1", "mistral", "gemma2", "phi3", "deepseek-r1"]
+            return await self._get_tags()
+        except Exception as exc:
+            print(f"Error fetching Ollama models: {exc}")
+            return []
 
-    async def generate(self, system_prompt: str, user_prompt: str, model: str = None, json_mode: bool = False):
-        requested_model = model or self.default_model
-        model_to_use = await self._resolve_model(requested_model)
-
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        model: str = None,
+        json_mode: bool = False,
+    ):
+        model_to_use = await self._resolve_model(model or self.default_model)
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
+        payload = {
+            "model": model_to_use,
+            "messages": messages,
+            "stream": False,
+        }
+        if json_mode:
+            payload["format"] = "json"
 
-        # Do not expose full prompts through an unauthenticated log stream.
-        # Keep operational metadata only; detailed prompt logging belongs in an
-        # authenticated/admin diagnostics path.
         await log_manager.broadcast(
-            f"🦙 [LLM REQUEST] model={model_to_use}",
+            f"🦙 [OLLAMA REQUEST] model={model_to_use}",
             agent="LLMService",
         )
-
-        kwargs = {}
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-
         try:
-            response = await self.client.chat.completions.create(
-                model=model_to_use,
-                messages=messages,
-                **kwargs,
-            )
-            content = response.choices[0].message.content
-
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(f"{self.host}/api/chat", json=payload)
+                response.raise_for_status()
+                result = response.json()
+            content = (result.get("message") or {}).get("content", "")
+            if not content:
+                raise RuntimeError("Ollama returned an empty message.")
             await log_manager.broadcast(
-                f"🦙 [LLM RESPONSE] model={model_to_use} chars={len(content or '')}",
+                f"🦙 [OLLAMA RESPONSE] model={model_to_use} chars={len(content)}",
                 agent="LLMService",
             )
-
-            if json_mode:
-                return json.loads(content)
-            return content
-        except Exception as e:
-            # Keep provider errors out of the websocket payload by default.
-            enable_mock = settings.ALLOW_QA_FALLBACK
-            if not enable_mock:
+            return json.loads(content) if json_mode else content
+        except Exception as exc:
+            if not settings.ALLOW_QA_FALLBACK:
                 raise RuntimeError(
-                    f"LLM generation failed for model {model_to_use}"
-                ) from e
-
+                    f"Ollama generation failed for model {model_to_use} at {self.host}"
+                ) from exc
             mock_res = self._get_mock_response(system_prompt, json_mode)
             mock_str = json.dumps(mock_res, indent=2) if isinstance(mock_res, dict) else str(mock_res)
             await log_manager.broadcast(
-                f"⚠️ LLM request failed; using QA fallback output ({len(mock_str)} chars)",
+                f"⚠️ Ollama request failed; using QA fallback output ({len(mock_str)} chars)",
                 agent="LLMService",
             )
             return mock_res
 
     def _get_mock_response(self, system_prompt: str, json_mode: bool):
         if not json_mode:
-            return "This is a mocked response because the LLM failed."
+            return "This is a mocked response because the local Ollama request failed."
 
         if "Research" in system_prompt:
             return {
