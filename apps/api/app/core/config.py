@@ -9,13 +9,13 @@ class Settings(BaseSettings):
     BACKEND_CORS_ORIGINS: List[AnyHttpUrl] = []
 
     ENV: str = "development"
-    PROFILE: str = "mac"
+    PROFILE: str = "5090"
 
     # Local/OpenAI-compatible LLM configuration.
     LLM_BASE_URL: str = "http://localhost:11434/v1"
     LLM_API_KEY: str = "ollama"
-    DEFAULT_MODEL: str = "llama3:latest"
-    LLM_DEFAULT_MODEL: str = "llama3:latest"
+    DEFAULT_MODEL: str = "qwen3:35b"
+    LLM_DEFAULT_MODEL: str = "qwen3:35b"
 
     # Optional provider credentials. Keep real values in the local .env only.
     OPENAI_API_KEY: str = ""
