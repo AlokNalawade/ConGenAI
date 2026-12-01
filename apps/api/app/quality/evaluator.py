@@ -6,7 +6,7 @@ import shutil
 import re
 import base64
 import tempfile
-from openai import AsyncOpenAI
+import httpx
 from typing import Optional, Dict, Any
 from app.models.ai_contracts import QualityResult, ScriptResult, ScenePlan
 
@@ -24,11 +24,6 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
     if not scene_assets:
         raise RuntimeError("Visual QA has no rendered scene assets to inspect.")
 
-    client = AsyncOpenAI(
-        base_url=settings.LLM_BASE_URL,
-        api_key=settings.LLM_API_KEY,
-        timeout=float(settings.VISION_QA_TIMEOUT_SECONDS),
-    )
     from app.services.video_service import extract_video_frame
     scores: list[float] = []
     notes: list[str] = []
@@ -62,15 +57,28 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
                 "Return ONLY JSON: {relevance_score, clarity_score, reason}.\n"
                 f"Scene narration: {narration}\nVisual direction: {visual_brief}"
             )
-            response = await client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
-                ]}],
-                max_tokens=220,
-            )
-            raw = response.choices[0].message.content or ""
+            try:
+                async with httpx.AsyncClient(timeout=float(settings.VISION_QA_TIMEOUT_SECONDS)) as client:
+                    response = await client.post(
+                        f"{settings.OLLAMA_HOST.rstrip('/')}/api/chat",
+                        json={
+                            "model": model,
+                            "stream": False,
+                            "format": "json",
+                            "messages": [{
+                                "role": "user",
+                                "content": prompt,
+                                "images": [encoded],
+                            }],
+                        },
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    f"Local Ollama vision request failed for scene {scene_number} at {settings.OLLAMA_HOST}"
+                ) from exc
+            raw = (payload.get("message") or {}).get("content", "")
             match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
             if not match:
                 raise RuntimeError(f"Vision QA returned non-JSON output for scene {scene_number}.")
