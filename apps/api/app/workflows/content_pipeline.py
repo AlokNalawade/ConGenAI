@@ -1138,7 +1138,7 @@ class ContentPipeline:
                                     agent="WanVideoAgent",
                                 )
                             result = await service.generate(
-                                prompt=dna["positive_prompt"],
+                                prompt=sanitized_prompt,
                                 duration=min(duration, 5.0),
                                 aspect_ratio=aspect_ratio,
                                 seed=scene_seed,
