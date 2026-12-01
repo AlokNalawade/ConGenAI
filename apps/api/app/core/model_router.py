@@ -8,10 +8,10 @@ class ModelRouter:
     """Selects the model for each pipeline stage without hard-coding providers."""
 
     DEFAULTS = {
-        "research": "qwen3:35b",
-        "strategy": "qwen3:35b",
-        "script": "qwen3:35b",
-        "scene": "qwen3:35b",
+        "research": "qwen3.5:27b",
+        "strategy": "qwen3.5:27b",
+        "script": "qwen3.5:27b",
+        "scene": "qwen3.5:27b",
         "image": "flux",
         "video": "wan-2.2",
         "voice": "kokoro-v1.0",
