@@ -72,6 +72,7 @@ Return ONLY valid JSON with this structure:
         user_prompt = "\n".join(context_lines)
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScenePlan)
-        await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully.", agent="SceneAgent")
+        coverage = validated.validate_script_coverage(script_data)
+        await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully; narration sequence coverage {coverage:.0%}.", agent="SceneAgent")
         return validated
 
