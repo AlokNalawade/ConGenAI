@@ -4,10 +4,89 @@ import asyncio
 import logging
 import shutil
 import re
+import base64
+import tempfile
+from openai import AsyncOpenAI
 from typing import Optional, Dict, Any
 from app.models.ai_contracts import QualityResult, ScriptResult, ScenePlan
 
 logger = logging.getLogger(__name__)
+
+
+async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[ScenePlan]) -> tuple[float, list[str]]:
+    """Score rendered scene frames against their narration using a local vision model."""
+    from app.core.config import settings
+
+    model = (settings.VISION_QA_MODEL or "").strip()
+    if not model:
+        raise RuntimeError("ENABLE_VISUAL_QA is true but VISION_QA_MODEL is empty.")
+    scenes = {s.scene_number: s for s in (scene_plan.scenes if scene_plan else [])}
+    if not scene_assets:
+        raise RuntimeError("Visual QA has no rendered scene assets to inspect.")
+
+    client = AsyncOpenAI(
+        base_url=settings.LLM_BASE_URL,
+        api_key=settings.LLM_API_KEY,
+        timeout=float(settings.VISION_QA_TIMEOUT_SECONDS),
+    )
+    from app.services.video_service import extract_video_frame
+    scores: list[float] = []
+    notes: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="congenai-visual-qa-") as temp_dir:
+        for scene_number, assets in sorted(scene_assets.items()):
+            video_path = assets.get("video_path")
+            scene = scenes.get(int(scene_number))
+            narration = (assets.get("narration") or (scene.narration if scene else "") or "").strip()
+            visual_brief = ((scene.visual_description if scene else "") or assets.get("visual_prompt") or "").strip()
+            if not video_path or not os.path.isfile(video_path):
+                raise RuntimeError(f"Visual QA missing rendered video for scene {scene_number}.")
+            if not narration and not visual_brief:
+                raise RuntimeError(f"Visual QA has no narration or visual brief for scene {scene_number}.")
+
+            frame_path = os.path.join(temp_dir, f"scene_{scene_number}.jpg")
+            duration = float(assets.get("duration") or 1.0)
+            frame_path = await asyncio.to_thread(
+                extract_video_frame, video_path, frame_path, max(0.1, min(1.5, duration / 2.0))
+            )
+            if not frame_path:
+                raise RuntimeError(f"Visual QA could not extract a frame for scene {scene_number}.")
+            with open(frame_path, "rb") as image_file:
+                encoded = base64.b64encode(image_file.read()).decode("ascii")
+
+            prompt = (
+                "You are a strict video editor performing visual-to-narration quality control. "
+                "Judge only what is visible. Score relevance 0-100: 90-100 directly depicts the narration; "
+                "60-89 relevant but generic; 30-59 weak/ambiguous; 0-29 unrelated. Score clarity 0-100. "
+                "If this is merely generic atmosphere rather than the stated subject/action, relevance must be below 50. "
+                "Return ONLY JSON: {relevance_score, clarity_score, reason}.\n"
+                f"Scene narration: {narration}\nVisual direction: {visual_brief}"
+            )
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
+                ]}],
+                max_tokens=220,
+            )
+            raw = response.choices[0].message.content or ""
+            match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+            if not match:
+                raise RuntimeError(f"Vision QA returned non-JSON output for scene {scene_number}.")
+            result = json.loads(match.group(0))
+            relevance = max(0.0, min(100.0, float(result["relevance_score"])))
+            clarity = max(0.0, min(100.0, float(result["clarity_score"])))
+            scores.append(0.85 * relevance + 0.15 * clarity)
+            notes.append(
+                f"Scene {scene_number}: relevance {relevance:.0f}/100, clarity {clarity:.0f}/100 — "
+                f"{str(result.get('reason', 'No explanation'))[:240]}"
+            )
+    if not scores:
+        raise RuntimeError("Visual QA did not evaluate any scenes.")
+    return round(sum(scores) / len(scores), 1), notes
+
+
 
 async def run_ffprobe_inspection(file_path: str, allow_fallback: Optional[bool] = None) -> Dict[str, Any]:
     """
@@ -152,6 +231,18 @@ class QualityAgent:
     ) -> QualityResult:
         feedback = []
         suggestions = []
+        from app.core.config import settings
+        visual_qa_enabled = bool(settings.ENABLE_VISUAL_QA)
+        visual_score = 0.0
+        if visual_qa_enabled:
+            try:
+                visual_score, visual_notes = await _evaluate_visual_semantics(scene_assets or {}, scene_plan)
+                feedback.extend(visual_notes)
+            except Exception as visual_error:
+                feedback.append(f"Visual semantic QA failed closed: {visual_error}")
+                suggestions.append("Check the local vision model, Ollama endpoint, and rendered scene assets; do not publish until visual QA passes.")
+        else:
+            suggestions.append("Visual semantic QA is disabled; this run checks technical validity, not whether frames match narration. Enable it with a local vision model before publishing.")
 
         # 1. Script Quality, Grounding & Consistency Evaluation
         script_score = 0.0
@@ -245,14 +336,20 @@ class QualityAgent:
             feedback.append("Final video file missing or non-existent.")
 
         # Fail-closed overall evaluation logic
-        overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)
-        passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0)
+        if visual_qa_enabled:
+            overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (visual_score * 0.25), 1)
+            passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and ((not require_audio) or audio_score >= 50.0)
+        else:
+            overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)
+            passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0)
 
         return QualityResult(
             overall_score=overall,
             script_score=script_score,
             audio_score=audio_score,
             video_score=video_score,
+            visual_score=visual_score,
+            visual_qa_enabled=visual_qa_enabled,
             passed=passed,
             feedback=feedback,
             suggestions=suggestions
