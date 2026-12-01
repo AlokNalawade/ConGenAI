@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "http://localhost:11434/v1"
     LLM_API_KEY: str = "ollama"
     DEFAULT_MODEL: str = "qwen3.8:27b"
-    LLM_DEFAULT_MODEL: str = "qwen3:35b"
+    LLM_DEFAULT_MODEL: str = "qwen3.8:27b"
 
     # Optional provider credentials. Keep real values in the local .env only.
     OPENAI_API_KEY: str = ""
@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
+
+    # Local-only semantic video inspection; opt in with a vision-capable Ollama model.
+    ENABLE_VISUAL_QA: bool = False
+    VISION_QA_MODEL: str = ""
+    VISION_QA_TIMEOUT_SECONDS: int = 60
 
     ALLOW_QA_FALLBACK: bool = False
     ALLOW_EXTERNAL_GENERATION: bool = False
