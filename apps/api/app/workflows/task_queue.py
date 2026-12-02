@@ -25,11 +25,20 @@ from app.db.database import AsyncSessionLocal
 from app.db.models import PipelineJobDB, PipelineRun as DBPipelineRun, Content as DBContent
 from app.workflows.content_pipeline import ContentPipeline
 from app.workflows.workflow_state import WorkflowState
+from app.workflows.cancellation import (
+    CANCEL_CHANNEL,
+    PipelineCancelledError,
+    ensure_not_cancelled,
+    mark_local_cancelled,
+    register_running_task,
+    unregister_running_task,
+)
 
 logger = logging.getLogger(__name__)
 
 # --- Worker-level shared resource semaphores ---
 _worker_semaphores: Optional[ResourceSemaphores] = None
+_cancel_listener_task: Optional[asyncio.Task] = None
 
 
 def get_worker_semaphores() -> ResourceSemaphores:
@@ -168,6 +177,9 @@ async def execute_pipeline_job(
             await db.commit()
             return
 
+    # Guard: check if cancellation was already requested before claim
+    await ensure_not_cancelled(content_id)
+
     # Mark job as running + set started_at (atomic claim prevents duplicate execution)
     async with AsyncSessionLocal() as db:
         claim_res = await db.execute(
@@ -188,6 +200,8 @@ async def execute_pipeline_job(
                 f"[Worker] Skipping job {job_id}: already running or claimed by another worker. Averting duplicate execution."
             )
             return
+
+    register_running_task(content_id)
 
     # Start heartbeat loop
     heartbeat_task = asyncio.create_task(
@@ -230,9 +244,44 @@ async def execute_pipeline_job(
             agent="Worker",
         )
 
-    except (Exception, asyncio.CancelledError) as e:
-        err_text = str(e).strip() or f"{type(e).__name__}: pipeline job cancelled or timed out"
-        logger.error(f"Worker job {job_id} failed: {err_text}", exc_info=not isinstance(e, asyncio.CancelledError))
+    except (PipelineCancelledError, asyncio.CancelledError) as cancel_exc:
+        cancel_msg = str(cancel_exc).strip() or "Stopped by user"
+        logger.info(f"Worker job {job_id} stopped/cancelled: {cancel_msg}")
+
+        try:
+            from app.services.wan_service import unload_wan_pipeline
+            unload_wan_pipeline()
+        except Exception:
+            pass
+
+        try:
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(PipelineJobDB)
+                    .where(PipelineJobDB.id == job_id)
+                    .values(
+                        status="cancelled",
+                        error=cancel_msg[:2000],
+                        completed_at=func.now(),
+                        last_heartbeat=func.now(),
+                    )
+                )
+                await db.commit()
+        except Exception as db_err:
+            logger.warning(f"Failed to persist cancelled status for job {job_id}: {db_err}")
+
+        try:
+            await log_manager.broadcast(
+                f"🛑 [Worker] Pipeline job {job_id} stopped ({cancel_msg})",
+                agent="Worker",
+            )
+        except Exception:
+            pass
+        raise
+
+    except Exception as e:
+        err_text = str(e).strip() or f"{type(e).__name__}: pipeline job failed"
+        logger.error(f"Worker job {job_id} failed: {err_text}", exc_info=True)
 
         try:
             async with AsyncSessionLocal() as db:
@@ -260,6 +309,7 @@ async def execute_pipeline_job(
         raise
 
     finally:
+        unregister_running_task(content_id)
         heartbeat_task.cancel()
         try:
             await heartbeat_task
@@ -373,21 +423,72 @@ async def recover_queued_jobs():
                 await db.commit()
 
 
+async def _cancel_pubsub_listener() -> None:
+    """Subscribe to Redis cancellation channel to immediately cancel local worker tasks."""
+    import redis.asyncio as aioredis
+
+    while True:
+        client = None
+        pubsub = None
+        try:
+            client = aioredis.Redis(
+                host=settings.REDIS_HOST,
+                port=settings.REDIS_PORT,
+                db=settings.REDIS_DB,
+                decode_responses=True,
+            )
+            pubsub = client.pubsub()
+            await pubsub.subscribe(CANCEL_CHANNEL)
+            async for message in pubsub.listen():
+                if not isinstance(message, dict) or message.get("type") != "message":
+                    continue
+                cid = str(message.get("data") or "").strip()
+                if cid:
+                    cancelled = mark_local_cancelled(cid)
+                    logger.info(f"Received cancel signal for content {cid} (cancelled_tasks={cancelled})")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(f"Cancel listener reconnecting: {exc}")
+            await asyncio.sleep(1.0)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.close()
+                except Exception:
+                    pass
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+
+
 # --- Startup hook ---
 
 async def on_worker_startup(ctx: dict):
     """Called once when the arq worker process starts."""
+    global _cancel_listener_task
     logger.info("arq worker starting — running startup recovery...")
     from app.db.init_db import init_db
     await init_db()
     await recover_stale_jobs()   # handles crashed mid-run jobs
     await recover_queued_jobs()  # handles jobs queued while Redis was down
+    _cancel_listener_task = asyncio.create_task(_cancel_pubsub_listener())
     logger.info("arq worker ready.")
 
 
 async def on_worker_shutdown(ctx: dict):
     """Called when the arq worker process stops."""
+    global _cancel_listener_task
     logger.info("arq worker shutting down...")
+    if _cancel_listener_task is not None:
+        _cancel_listener_task.cancel()
+        try:
+            await _cancel_listener_task
+        except asyncio.CancelledError:
+            pass
+        _cancel_listener_task = None
     await close_redis_pool()
 
 

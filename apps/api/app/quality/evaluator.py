@@ -267,7 +267,9 @@ class QualityAgent:
                 feedback.append("Script hook is weak or missing.")
                 suggestions.append("Ensure the hook grabs attention in the first 3 seconds.")
 
-            if script.body and len(script.body.strip()) > 20:
+            is_short_reel = bool(getattr(script, "estimated_duration", None) and script.estimated_duration <= 12)
+            body_len = len((script.body or "").strip())
+            if (script.body and body_len > 20) or (is_short_reel and (body_len > 3 or len((script.hook or "").strip()) > 12)):
                 script_score += 20.0
             else:
                 feedback.append("Script body is too brief.")

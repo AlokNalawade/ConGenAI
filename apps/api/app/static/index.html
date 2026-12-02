@@ -82,6 +82,9 @@
                     <div id="pipeline-status-banner" style="display: none; align-items: center; gap: 10px; padding: 8px 18px; background: rgba(108, 92, 231, 0.15); border: 1px solid rgba(162, 155, 254, 0.4); border-radius: 100px; color: #a29bfe; font-size: 13px; font-weight: 600; box-shadow: 0 4px 15px rgba(108, 92, 231, 0.2);">
                         <i class="ri-loader-4-line spin" style="font-size: 16px; color: #00b894;"></i>
                         <span id="pipeline-status-text">Processing E2E video generation...</span>
+                        <button id="pipeline-banner-kill-btn" type="button" onclick="killActivePipeline()" style="display: none; margin-left: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 118, 117, 0.5); background: rgba(214, 48, 49, 0.25); color: #ff7675; font-size: 11px; font-weight: 700; cursor: pointer; align-items: center; gap: 4px;" title="Stop running pipeline">
+                            <i class="ri-stop-circle-fill"></i> Kill
+                        </button>
                     </div>
                 </div>
                 
@@ -418,29 +421,56 @@
                         </div>
                         <div class="form-group">
                             <label>Content Type</label>
-                            <select id="ideaType">
+                            <select id="ideaType" onchange="onIdeaTypeChange(this.value)">
                                 <option value="Educational">Educational</option>
                                 <option value="Entertainment">Entertainment</option>
+                                <option value="Quote Reel">Dark Quote Reel (5-8s Minimal)</option>
                                 <option value="Vlog">Vlog</option>
                             </select>
                         </div>
                     </div>
-                    <div class="form-group">
-                        <label>Visual Style</label>
-                        <select id="ideaVisualStyle">
-                            <option value="">Auto-detect from Title &amp; Description (Animated / Realistic)</option>
-                            <option value="animated_explainer_2d">2D Animated Explainer (Diagrams &amp; Motion Graphics)</option>
-                            <option value="animated_3d_pixar">3D Animated Cutaway (Stylized 3D Models)</option>
-                            <option value="corporate_vector_25d">2.5D Vector Infographics</option>
-                            <option value="cinematic_documentary">Realistic Cinematic Documentary</option>
-                            <option value="dark_tech_cyberpunk">Realistic Dark Tech / Cyberpunk</option>
-                            <option value="retro_analog_35mm">Realistic Retro Analog 35mm</option>
-                            <option value="minimal_monochrome">Realistic Minimalist Monochrome</option>
-                        </select>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Visual Style</label>
+                            <select id="ideaVisualStyle">
+                                <option value="">Auto-detect from Title &amp; Description (Animated / Realistic)</option>
+                                <option value="dark_monochrome_epic">Dark Monochrome Epic (Quote / Knight Style)</option>
+                                <option value="animated_explainer_2d">2D Animated Explainer (Diagrams &amp; Motion Graphics)</option>
+                                <option value="animated_3d_pixar">3D Animated Cutaway (Stylized 3D Models)</option>
+                                <option value="corporate_vector_25d">2.5D Vector Infographics</option>
+                                <option value="cinematic_documentary">Realistic Cinematic Documentary</option>
+                                <option value="dark_tech_cyberpunk">Realistic Dark Tech / Cyberpunk</option>
+                                <option value="retro_analog_35mm">Realistic Retro Analog 35mm</option>
+                                <option value="minimal_monochrome">Realistic Minimalist Monochrome</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Brand Watermark / Handle</label>
+                            <input type="text" id="ideaBrandHandle" placeholder="Optional e.g. EIGHTFOLDSAGE">
+                        </div>
                     </div>
-                    <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-top: 4px;">
-                        <input type="checkbox" id="ideaEnableVoice" checked style="width: 16px; height: 16px; accent-color: #00b894; cursor: pointer;">
-                        <label for="ideaEnableVoice" style="margin: 0; cursor: pointer; font-size: 13px;">Include Voice Narration (TTS)</label>
+                    <div class="form-row" style="align-items: end;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label>Reel Duration</label>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <select id="ideaDuration" onchange="onIdeaDurationChange(this.value)" style="flex: 1;">
+                                    <option value="">Auto (Standard ~40-45s)</option>
+                                    <option value="5">5 sec Reel (1 clip)</option>
+                                    <option value="10">10 sec Reel (2 clips)</option>
+                                    <option value="15">15 sec Reel (3 clips)</option>
+                                    <option value="20">20 sec Reel (4 clips)</option>
+                                    <option value="30">30 sec Reel (6 clips)</option>
+                                    <option value="45">45 sec Reel (9 clips)</option>
+                                    <option value="60">60 sec Reel (12 clips)</option>
+                                    <option value="custom">Custom (seconds)...</option>
+                                </select>
+                                <input type="number" id="ideaCustomDuration" min="3" max="120" step="1" placeholder="sec" style="display: none; width: 88px;" />
+                            </div>
+                        </div>
+                        <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+                            <input type="checkbox" id="ideaEnableVoice" checked style="width: 16px; height: 16px; accent-color: #00b894; cursor: pointer;">
+                            <label for="ideaEnableVoice" style="margin: 0; cursor: pointer; font-size: 13px;">Include Voice Narration (TTS)</label>
+                        </div>
                     </div>
 
                     <!-- Model Selection per Task -->
@@ -542,12 +572,13 @@
                         </div>
                     </div>
 
-                    <!-- Right: Tabbed Details (Script, Scenes, Telemetry) -->
+                    <!-- Right: Tabbed Details (Script, Scenes, Telemetry, AI Coach) -->
                     <div>
-                        <div style="display: flex; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px;">
+                        <div style="display: flex; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; flex-wrap: wrap;">
                             <button class="term-icon-btn active" id="hitlTabScriptBtn" onclick="switchHitlTab('script')"><i class="ri-file-text-line"></i> Script</button>
                             <button class="term-icon-btn" id="hitlTabScenesBtn" onclick="switchHitlTab('scenes')"><i class="ri-film-line"></i> Scenes</button>
                             <button class="term-icon-btn" id="hitlTabTelemetryBtn" onclick="switchHitlTab('telemetry')"><i class="ri-dashboard-3-line"></i> Telemetry</button>
+                            <button class="term-icon-btn" id="hitlTabAssistantBtn" onclick="switchHitlTab('assistant')"><i class="ri-sparkling-2-fill" style="color: #00cec9;"></i> AI Quality Coach</button>
                         </div>
 
                         <!-- Script Content -->
@@ -579,6 +610,11 @@
                             <div id="hitlTelemetryList" style="font-family: monospace; font-size: 12px; background: #0d0e15; padding: 12px; border-radius: 10px; max-height: 300px; overflow-y: auto;">
                                 <!-- Dynamically populated via JS -->
                             </div>
+                        </div>
+
+                        <!-- Interactive AI Quality Coach Content -->
+                        <div id="hitlTabAssistant" class="hitl-tab-content" style="display: none;">
+                            <div id="hitlAssistantMount"></div>
                         </div>
                     </div>
                 </div>
@@ -626,6 +662,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.0.0"></script>
+    <script src="app.js?v=2.2.0"></script>
 </body>
 </html>

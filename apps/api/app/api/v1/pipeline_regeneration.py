@@ -4,6 +4,7 @@ Pipeline regeneration and stage-level rerun endpoints.
 Implements concurrency guards against racing jobs (409 Conflict)
 and full lineage tracking (parent_run_id, run_type, reason).
 """
+import os
 import uuid
 from typing import Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import delete, update, or_, and_
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.db.database import get_db
 from app.db.models import (
@@ -27,13 +29,43 @@ from app.workflows.worker import job_manager
 
 router = APIRouter()
 
+
+async def _delete_assets_and_files(db: AsyncSession, *where_clauses) -> None:
+    """Delete matching DBAsset rows and remove their underlying files safely."""
+    rows = (await db.execute(select(DBAsset).where(*where_clauses))).scalars().all()
+    for asset in rows:
+        if asset.path and os.path.isfile(asset.path):
+            try:
+                os.remove(asset.path)
+            except OSError:
+                pass
+    await db.execute(delete(DBAsset).where(*where_clauses))
+
+
+def _bump_seed_offset(content: DBContent, scene_number: Optional[int] = None) -> int:
+    """Advance diffusion seed offset so visual regeneration renders a fresh variation."""
+    meta = dict(content.metadata_json or {})
+    if scene_number is not None:
+        sc_map = dict(meta.get("scene_seed_offsets") or {})
+        key = str(int(scene_number))
+        next_val = int(sc_map.get(key) or 0) + 1000
+        sc_map[key] = next_val
+        meta["scene_seed_offsets"] = sc_map
+    else:
+        next_val = int(meta.get("seed_offset") or 0) + 1000
+        meta["seed_offset"] = next_val
+    content.metadata_json = meta
+    flag_modified(content, "metadata_json")
+    return next_val
+
+
 _STAGE_CLEAR_MAP = {
     "research": ["research", "strategy", "script", "scenes", "assets"],
     "strategy": ["strategy", "script", "scenes", "assets"],
     "script": ["script", "scenes", "assets"],
     "scenes": ["scenes", "assets"],
-    "media": ["assets_media"],  # image, audio, video, subtitle
-    "render": ["assets_video"],  # final video only
+    "media": ["assets_media"],  # image, audio, video, scene_video, subtitle
+    "render": ["assets_video"],  # scene_video + final composite video
 }
 
 _STAGE_TO_WORKFLOW_STATE = {
@@ -135,16 +167,16 @@ async def regenerate_content(
             )
 
         # Delete only assets for this specific scene, plus any unattached final composite video
-        await db.execute(
-            delete(DBAsset).where(
-                DBAsset.content_id == content_id,
-                DBAsset.pipeline_run_id == run_id,
-                or_(
-                    DBAsset.scene_id == target_scene.id,
-                    and_(DBAsset.asset_type == "video", DBAsset.scene_id.is_(None)),
-                ),
-            )
+        await _delete_assets_and_files(
+            db,
+            DBAsset.content_id == content_id,
+            DBAsset.pipeline_run_id == run_id,
+            or_(
+                DBAsset.scene_id == target_scene.id,
+                and_(DBAsset.asset_type == "video", DBAsset.scene_id.is_(None)),
+            ),
         )
+        _bump_seed_offset(content, scene_number=scene_number)
 
         latest_run.status = "queued"
         latest_run.current_stage = f"RESUMING_SCENE_{scene_number}"
@@ -183,14 +215,14 @@ async def regenerate_content(
 
         run_id = latest_run.id
 
-        # Delete only media assets for this run
-        await db.execute(
-            delete(DBAsset).where(
-                DBAsset.content_id == content_id,
-                DBAsset.pipeline_run_id == run_id,
-                DBAsset.asset_type.in_(["image", "audio", "video", "subtitle"]),
-            )
+        # Delete media + per-scene Wan clips + final composite video for this run
+        await _delete_assets_and_files(
+            db,
+            DBAsset.content_id == content_id,
+            DBAsset.pipeline_run_id == run_id,
+            DBAsset.asset_type.in_(["image", "audio", "video", "scene_video", "subtitle"]),
         )
+        _bump_seed_offset(content)
 
         # Update run status and lineage
         latest_run.status = "queued"
@@ -245,6 +277,7 @@ async def regenerate_content(
             .where(DBPipelineRun.content_id == content_id, DBPipelineRun.id != new_run_id)
             .values(is_current=False)
         )
+        _bump_seed_offset(content)
         await update_workflow_state(db, content_id, WorkflowState.RESEARCH)
         await db.commit()
 
@@ -344,29 +377,27 @@ async def rerun_from_stage(
             )
         )
     if "assets" in what_to_clear:
-        await db.execute(
-            delete(DBAsset).where(
-                DBAsset.content_id == content_id,
-                DBAsset.pipeline_run_id == run_id,
-            )
+        await _delete_assets_and_files(
+            db,
+            DBAsset.content_id == content_id,
+            DBAsset.pipeline_run_id == run_id,
         )
     elif "assets_media" in what_to_clear:
-        await db.execute(
-            delete(DBAsset).where(
-                DBAsset.content_id == content_id,
-                DBAsset.pipeline_run_id == run_id,
-                DBAsset.asset_type.in_(["image", "audio", "video", "subtitle"]),
-            )
+        await _delete_assets_and_files(
+            db,
+            DBAsset.content_id == content_id,
+            DBAsset.pipeline_run_id == run_id,
+            DBAsset.asset_type.in_(["image", "audio", "video", "scene_video", "subtitle"]),
         )
     elif "assets_video" in what_to_clear:
-        await db.execute(
-            delete(DBAsset).where(
-                DBAsset.content_id == content_id,
-                DBAsset.pipeline_run_id == run_id,
-                DBAsset.asset_type == "video",
-                DBAsset.scene_id.is_(None),
-            )
+        await _delete_assets_and_files(
+            db,
+            DBAsset.content_id == content_id,
+            DBAsset.pipeline_run_id == run_id,
+            DBAsset.asset_type.in_(["scene_video", "video"]),
         )
+
+    _bump_seed_offset(content)
 
     pipeline_run.status = "queued"
     pipeline_run.current_stage = f"RERUN_FROM_{stage.upper()}"

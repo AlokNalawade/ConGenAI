@@ -15,6 +15,11 @@ import httpx
 logger = logging.getLogger(__name__)
 
 _STOP_SPLIT_RE = re.compile(r"\b(?:vs\.?|versus|and|or|in|on|the|for|of|to|with|a|an)\b", re.IGNORECASE)
+_GENERIC_QUERY_WORDS = {
+    "video", "videos", "short", "shorts", "reel", "reels", "tiktok", "youtube",
+    "motivational", "inspirational", "explainer", "explain", "animated", "animation",
+    "realistic", "documentary", "story", "create", "make", "about", "using",
+}
 
 
 def extract_search_queries(topic: str, description: str = "") -> List[str]:
@@ -24,16 +29,30 @@ def extract_search_queries(topic: str, description: str = "") -> List[str]:
     if clean_topic:
         # Split "Oxford vs The Aztecs" into ["Oxford", "Aztecs", "Oxford vs The Aztecs"]
         parts = [p.strip(" ,.!?:;\"'") for p in _STOP_SPLIT_RE.split(clean_topic) if p.strip(" ,.!?:;\"'")]
-        for part in parts:
+        cleaned_parts = []
+        for p in parts:
+            words = [w for w in p.split() if w.lower() not in _GENERIC_QUERY_WORDS]
+            phrase = " ".join(words).strip()
+            if phrase:
+                cleaned_parts.append(phrase)
+        if len(cleaned_parts) >= 2:
+            joined = " ".join(cleaned_parts[:4])
+            if joined.lower() not in {q.lower() for q in queries}:
+                queries.append(joined)
+        for part in cleaned_parts:
             if len(part) >= 3 and part.lower() not in {q.lower() for q in queries}:
                 queries.append(part)
-        if clean_topic.lower() not in {q.lower() for q in queries}:
+        if clean_topic.lower() not in {q.lower() for q in queries} and all(
+            w.lower() not in _GENERIC_QUERY_WORDS for w in clean_topic.split()
+        ):
             queries.append(clean_topic)
 
     # Also pull capitalized entity names from description (e.g. "Tenochtitlan")
     if description:
         for match in re.findall(r"\b[A-Z][a-zA-Z]{3,}\b", description):
-            if match.lower() not in {q.lower() for q in queries} and match.lower() not in {"when", "then", "there", "these", "those", "this", "what", "which", "teaching", "empire", "caption", "visual", "prompt"}:
+            if match.lower() not in {q.lower() for q in queries} and match.lower() not in (
+                _GENERIC_QUERY_WORDS | {"when", "then", "there", "these", "those", "this", "what", "which", "teaching", "empire", "caption", "visual", "prompt", "same"}
+            ):
                 queries.append(match)
                 if len(queries) >= 5:
                     break

@@ -17,6 +17,8 @@ def retry_async(max_attempts: int = 3, delay: float = 1.0, backoff: float = 2.0,
             for attempt in range(1, max_attempts + 1):
                 try:
                     return await func(*args, **kwargs)
+                except asyncio.CancelledError:
+                    raise
                 except exceptions as e:
                     last_exception = e
                     logger.warning(

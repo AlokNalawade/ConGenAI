@@ -27,20 +27,39 @@ _MOTION_CUES = (
 _PIPELINE_LOCK = threading.Lock()
 _CACHED_PIPE: Any = None
 _CACHED_SOURCE: Optional[str] = None
+_CACHED_CPU_OFFLOAD: Optional[bool] = None
 
 
-def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16") -> str:
-    """Clean static-image / layout artifacts and ensure motion & framing cues for Wan 2.2."""
+def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16", is_animated: Optional[bool] = None) -> str:
+    """Clean static-image / layout / contradictory style artifacts and ensure motion & framing cues for Wan 2.2."""
     cleaned = (prompt or "").strip()
     # Strip aspect-ratio tags, split-screen / UI badge instructions, and image-only buzzwords
     patterns = [
+        r"\b(?:hard|jump|match)\s+cut\s+to\s+",
         r"\b(?:16:9|9:16|4:3|1:1)\b",
         r"\bcinematic\s+split[- ]screen(?:\s+comparison)?\b",
         r"\bsplit[- ]screen(?:\s+comparison)?\b",
         r"\bvs\.?\s*badge(?:\s+between\s+them)?\b",
         r"\b(?:8k|4k)\s+resolution\b",
         r"\boctane\s+render\b",
+        r"\bsingle\s+static\s+frame\b",
+        r"\bstatic\s+hold\b",
     ]
+    if is_animated is False:
+        patterns.extend([
+            r"\bno\s+photorealism\b",
+            r"\bminimal\s+2d\s+flat[- ]design(?:\s+animated)?(?:\s+illustration)?\b",
+            r"\bclean\s+2d\s+(?:flat[- ]design\s+)?(?:animated\s+)?(?:vector\s+)?illustration(?:\s+style)?\b",
+            r"\b2d\s+flat[- ]design\b",
+            r"\bflat[- ]design\b",
+            r"\bclean\s+vector\s+shapes\b",
+        ])
+    elif is_animated is True:
+        patterns.extend([
+            r"\bphotorealistic\b",
+            r"\blive[- ]action\s+film(?:\s+shot)?\b",
+            r"\b35mm\s+film(?:\s+grain|\s+texture|\s+look)?\b",
+        ])
     for pat in patterns:
         cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE)
 
@@ -48,9 +67,17 @@ def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16") -> str:
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
 
+    # Keep diffusion prompts focused (~<= 65 words) so leading visual subjects keep strong attention
+    words = cleaned.split()
+    if len(words) > 65:
+        truncated = " ".join(words[:65])
+        if "," in truncated and len(truncated.rsplit(",", 1)[0].split()) >= 28:
+            truncated = truncated.rsplit(",", 1)[0]
+        cleaned = truncated.strip(" ,.-")
+
     lowered = cleaned.lower()
     if not any(cue in lowered for cue in _MOTION_CUES):
-        cleaned = f"{cleaned}, smooth slow cinematic camera push-in, subtle natural atmospheric motion"
+        cleaned = f"{cleaned}, smooth slow cinematic camera push-in, subtle atmospheric motion"
 
     if aspect_ratio == "9:16" and "vertical" not in lowered and "portrait" not in lowered:
         cleaned = f"{cleaned}, centered vertical framing"
@@ -100,22 +127,39 @@ def _evict_ollama_vram_sync() -> None:
         logger.debug("Ollama VRAM eviction check skipped: %s", exc)
 
 
+def _is_cuda_oom_error(exc: BaseException) -> bool:
+    """Return True when an exception indicates a CUDA out-of-memory failure."""
+    msg = str(exc).lower()
+    return exc.__class__.__name__ == "OutOfMemoryError" or "out of memory" in msg
+
+
 def unload_wan_pipeline() -> None:
     """Release the cached Wan Diffusers pipeline and free CUDA VRAM."""
-    global _CACHED_PIPE, _CACHED_SOURCE
+    global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD
     with _PIPELINE_LOCK:
         if _CACHED_PIPE is not None:
+            try:
+                if hasattr(_CACHED_PIPE, "maybe_free_model_hooks"):
+                    _CACHED_PIPE.maybe_free_model_hooks()
+            except Exception:
+                pass
             try:
                 _CACHED_PIPE.to("cpu")
             except Exception:
                 pass
             _CACHED_PIPE = None
             _CACHED_SOURCE = None
+            _CACHED_CPU_OFFLOAD = None
+    gc.collect()
     gc.collect()
     try:
         import torch
 
         if torch.cuda.is_available():
+            try:
+                torch.cuda.synchronize()
+            except Exception:
+                pass
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
     except ImportError:
@@ -134,8 +178,16 @@ class WanVideoService:
         self.guidance_scale = float(os.getenv("WAN_GUIDANCE_SCALE", "5.0"))
         self.fps = int(os.getenv("WAN_FPS", "16"))
         self.max_frames = int(os.getenv("WAN_MAX_FRAMES", "81"))
-        self.cpu_offload = os.getenv("WAN_CPU_OFFLOAD", "false").lower() in ("true", "1", "yes")
         self.high_res = os.getenv("WAN_HIGH_RES", "false").lower() in ("true", "1", "yes")
+        cpu_offload_raw = os.getenv("WAN_CPU_OFFLOAD", "auto").strip().lower()
+        if cpu_offload_raw in ("true", "1", "yes"):
+            self.cpu_offload = True
+        elif cpu_offload_raw in ("false", "0", "no"):
+            self.cpu_offload = False
+        else:
+            # 704x1280 x 81 frames + T5-XXL + VAE decode can exceed 32 GB without model CPU offload
+            self.cpu_offload = self.high_res
+        self.scene_cooldown_seconds = max(0.0, float(os.getenv("WAN_SCENE_COOLDOWN_SECONDS", "0") or 0))
 
     def _resolve_model_source(self) -> tuple[str, bool]:
         if self.model_path and os.path.isdir(self.model_path):
@@ -143,7 +195,7 @@ class WanVideoService:
         return self.model_id, False
 
     def _get_or_load_pipeline(self):
-        global _CACHED_PIPE, _CACHED_SOURCE
+        global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD
         import torch
         from diffusers import WanPipeline
 
@@ -152,12 +204,27 @@ class WanVideoService:
 
         source, local_only = self._resolve_model_source()
         with _PIPELINE_LOCK:
-            if _CACHED_PIPE is not None and _CACHED_SOURCE == source:
+            if (
+                _CACHED_PIPE is not None
+                and _CACHED_SOURCE == source
+                and _CACHED_CPU_OFFLOAD == self.cpu_offload
+            ):
                 return _CACHED_PIPE
 
             if _CACHED_PIPE is not None:
+                try:
+                    if hasattr(_CACHED_PIPE, "maybe_free_model_hooks"):
+                        _CACHED_PIPE.maybe_free_model_hooks()
+                except Exception:
+                    pass
+                try:
+                    _CACHED_PIPE.to("cpu")
+                except Exception:
+                    pass
                 _CACHED_PIPE = None
                 _CACHED_SOURCE = None
+                _CACHED_CPU_OFFLOAD = None
+                gc.collect()
                 gc.collect()
                 torch.cuda.empty_cache()
 
@@ -167,11 +234,14 @@ class WanVideoService:
             try:
                 free_b, total_b = torch.cuda.mem_get_info()
                 logger.info(
-                    "Loading local Wan2.2 pipeline from %s (local_only=%s, free_vram=%.2f/%.2f GB)",
-                    source, local_only, free_b / (1024 ** 3), total_b / (1024 ** 3),
+                    "Loading local Wan2.2 pipeline from %s (local_only=%s, cpu_offload=%s, free_vram=%.2f/%.2f GB)",
+                    source, local_only, self.cpu_offload, free_b / (1024 ** 3), total_b / (1024 ** 3),
                 )
             except Exception:
-                logger.info("Loading local Wan2.2 pipeline from %s (local_only=%s)", source, local_only)
+                logger.info(
+                    "Loading local Wan2.2 pipeline from %s (local_only=%s, cpu_offload=%s)",
+                    source, local_only, self.cpu_offload,
+                )
             pipe = WanPipeline.from_pretrained(
                 source,
                 torch_dtype=torch.bfloat16,
@@ -187,7 +257,20 @@ class WanVideoService:
 
             _CACHED_PIPE = pipe
             _CACHED_SOURCE = source
+            _CACHED_CPU_OFFLOAD = self.cpu_offload
             return _CACHED_PIPE
+
+    def _should_stop(self) -> bool:
+        ev = getattr(self, "_cancel_event", None)
+        if ev is not None and ev.is_set():
+            return True
+        chk = getattr(self, "_cancel_check", None)
+        if chk is not None:
+            try:
+                return bool(chk())
+            except Exception:
+                return False
+        return False
 
     def _generate_sync(
         self,
@@ -199,26 +282,94 @@ class WanVideoService:
         negative_prompt: str,
         output_path: Path,
     ) -> Path:
+        import inspect
         import torch
         from diffusers.utils import export_to_video
+        from app.workflows.cancellation import PipelineCancelledError
 
-        pipe = self._get_or_load_pipeline()
-        generator = torch.Generator(device="cuda").manual_seed(seed)
+        attempts = 2 if not self.cpu_offload else 1
+        last_exc: Optional[Exception] = None
+        for attempt in range(attempts):
+            if self._should_stop():
+                raise PipelineCancelledError("Pipeline stopped by user before Wan2.2 render.")
 
-        with torch.inference_mode():
-            result = pipe(
-                prompt=prompt,
-                negative_prompt=negative_prompt,
-                width=width,
-                height=height,
-                num_frames=num_frames,
-                num_inference_steps=self.steps,
-                guidance_scale=self.guidance_scale,
-                generator=generator,
-            )
+            pipe = None
+            generator = None
+            result = None
+            try:
+                pipe = self._get_or_load_pipeline()
+                if self._should_stop():
+                    raise PipelineCancelledError("Pipeline stopped by user before Wan2.2 inference.")
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                generator = torch.Generator(device="cuda").manual_seed(seed)
 
-        frames = result.frames[0]
-        export_to_video(frames, str(output_path), fps=self.fps)
+                call_kwargs: dict[str, Any] = {
+                    "prompt": prompt,
+                    "negative_prompt": negative_prompt,
+                    "width": width,
+                    "height": height,
+                    "num_frames": num_frames,
+                    "num_inference_steps": self.steps,
+                    "guidance_scale": self.guidance_scale,
+                    "generator": generator,
+                }
+                try:
+                    sig = inspect.signature(pipe.__call__)
+                    if "callback_on_step_end" in sig.parameters:
+                        def _on_step_end(pipe_obj, step_idx, timestep, callback_kwargs):
+                            if self._should_stop():
+                                try:
+                                    pipe_obj._interrupt = True
+                                except Exception:
+                                    pass
+                                raise PipelineCancelledError("Pipeline stopped by user during Wan2.2 render.")
+                            return callback_kwargs
+
+                        call_kwargs["callback_on_step_end"] = _on_step_end
+                except Exception:
+                    pass
+
+                with torch.inference_mode():
+                    result = pipe(**call_kwargs)
+
+                if self._should_stop():
+                    raise PipelineCancelledError("Pipeline stopped by user after Wan2.2 inference.")
+
+                frames = result.frames[0]
+                del result
+                result = None
+                del generator
+                generator = None
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                export_to_video(frames, str(output_path), fps=self.fps)
+                return output_path
+            except BaseException as exc:
+                del result
+                del generator
+                del pipe
+                unload_wan_pipeline()
+                if isinstance(exc, (PipelineCancelledError, asyncio.CancelledError)):
+                    raise
+                if not isinstance(exc, Exception):
+                    raise
+                last_exc = exc
+                if _is_cuda_oom_error(exc) and not self.cpu_offload and attempt + 1 < attempts:
+                    logger.warning(
+                        "CUDA OOM during Wan2.2 generation (%dx%d, %d frames); "
+                        "unloading pipeline and retrying with model CPU offload enabled.",
+                        width,
+                        height,
+                        num_frames,
+                    )
+                    self.cpu_offload = True
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc
         return output_path
 
     async def generate(
@@ -228,6 +379,7 @@ class WanVideoService:
         aspect_ratio: str = "9:16",
         seed: int = 42,
         negative_prompt: Optional[str] = None,
+        cancel_check: Optional[Any] = None,
     ) -> dict:
         if not prompt or not prompt.strip():
             raise ValueError("Wan video prompt must not be empty")
@@ -238,7 +390,11 @@ class WanVideoService:
         neg = negative_prompt or DEFAULT_NEGATIVE_PROMPT
         output_path = self.output_dir / f"wan_{uuid.uuid4().hex}.mp4"
 
-        await asyncio.to_thread(
+        self._cancel_event = threading.Event()
+        self._cancel_check = cancel_check
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            None,
             self._generate_sync,
             cleaned_prompt,
             width,
@@ -248,6 +404,18 @@ class WanVideoService:
             neg,
             output_path,
         )
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            self._cancel_event.set()
+            try:
+                await asyncio.wait_for(future, timeout=15.0)
+            except BaseException:
+                pass
+            raise
+        finally:
+            self._cancel_event = None
+            self._cancel_check = None
 
         if not output_path.exists() or output_path.stat().st_size == 0:
             raise RuntimeError("Wan2.2 pipeline completed without producing an MP4")

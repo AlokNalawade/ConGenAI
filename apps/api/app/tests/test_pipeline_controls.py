@@ -1,0 +1,227 @@
+import asyncio
+import sys
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete
+
+from app.agents.scene import SceneAgent
+from app.agents.script import ScriptAgent
+from app.core.model_manager import ModelManager
+from app.core.model_router import ModelRouter
+from app.db.database import AsyncSessionLocal
+from app.db.init_db import init_db
+from app.db.models import (
+    AgentRun,
+    Content as DBContent,
+    PipelineJobDB,
+    PipelineRun as DBPipelineRun,
+    Research as DBResearch,
+)
+from app.main import app
+from app.models.ai_contracts import ResearchResult
+from app.services.wan_service import WanVideoService
+from app.workflows.cancellation import (
+    PipelineCancelledError,
+    clear_cancellation,
+    request_pipeline_cancellation,
+)
+from app.workflows.content_pipeline import ContentPipeline
+from app.workflows.workflow_state import WorkflowState
+
+
+@pytest.mark.asyncio
+async def test_cancel_endpoint_halts_pipeline_mid_stage():
+    await init_db()
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Cancellable Pipeline Job",
+            description="Test immediate stop mid-pipeline",
+            content_type="Educational",
+            platform="Shorts",
+            target_duration=10,
+            status=WorkflowState.IDEA.value,
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        content_id = content.id
+
+        run_id = uuid.uuid4()
+        db_run = DBPipelineRun(
+            id=run_id,
+            content_id=content_id,
+            status="queued",
+            current_stage="INIT",
+            is_current=True,
+        )
+        db.add(db_run)
+        await db.flush()
+
+        job_id = f"job_{uuid.uuid4().hex[:8]}"
+        db_job = PipelineJobDB(
+            id=job_id,
+            content_id=content_id,
+            status="running",
+            current_stage="RESEARCH",
+            pipeline_run_id=run_id,
+        )
+        db.add(db_job)
+        await db.commit()
+
+        pipeline = ContentPipeline(
+            model_manager=ModelManager.for_profile("5090"),
+            model_router=ModelRouter.for_profile("5090"),
+        )
+
+        async def _research_and_trigger_kill(ctx, session):
+            ctx.research = ResearchResult(summary="Facts", key_points=["A"])
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.post(f"/api/v1/content/{content_id}/cancel")
+                assert resp.status_code == 200
+                payload = resp.json()
+                assert payload["status"] == "cancelled"
+                assert job_id in payload["cancelled_jobs"]
+
+        try:
+            with (
+                patch.object(pipeline, "_run_research_step", side_effect=_research_and_trigger_kill),
+                patch.object(pipeline, "_run_strategy_step", new_callable=AsyncMock) as mock_strategy,
+            ):
+                with pytest.raises(PipelineCancelledError):
+                    await pipeline.run(
+                        content_id=content_id,
+                        db=db,
+                        resume=False,
+                        pipeline_run_id=run_id,
+                        raise_on_failure=True,
+                    )
+                mock_strategy.assert_not_awaited()
+
+            await db.refresh(content)
+            await db.refresh(db_job)
+            await db.refresh(db_run)
+            assert content.status == WorkflowState.CANCELLED.value
+            assert db_job.status == "cancelled"
+            assert db_run.status == "cancelled"
+        finally:
+            await clear_cancellation(str(content_id))
+            await db.execute(delete(AgentRun).where(AgentRun.content_id == content_id))
+            await db.execute(delete(DBResearch).where(DBResearch.content_id == content_id))
+            await db.execute(delete(PipelineJobDB).where(PipelineJobDB.content_id == content_id))
+            await db.execute(delete(DBPipelineRun).where(DBPipelineRun.content_id == content_id))
+            await db.execute(delete(DBContent).where(DBContent.id == content_id))
+            await db.commit()
+
+
+def test_wan_step_callback_interrupts_and_unloads(monkeypatch, tmp_path):
+    svc = WanVideoService()
+    unload_calls = []
+
+    class FakeInterruptPipe:
+        def __init__(self):
+            self._interrupt = False
+
+        def __call__(
+            self,
+            prompt=None,
+            negative_prompt=None,
+            width=480,
+            height=832,
+            num_frames=81,
+            num_inference_steps=20,
+            guidance_scale=5.0,
+            generator=None,
+            callback_on_step_end=None,
+        ):
+            assert callback_on_step_end is not None
+            callback_on_step_end(self, 0, None, {})
+            return SimpleNamespace(frames=[["frame0"]])
+
+    fake_pipe = FakeInterruptPipe()
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "diffusers.utils", SimpleNamespace(export_to_video=lambda *a, **k: None))
+    monkeypatch.setattr(svc, "_get_or_load_pipeline", lambda: fake_pipe)
+    monkeypatch.setattr("app.services.wan_service.unload_wan_pipeline", lambda: unload_calls.append(True))
+
+    checks = [False, False, True]
+    svc._cancel_check = lambda: checks.pop(0) if checks else True
+    svc._cancel_event = None
+
+    with patch("torch.Generator") as mock_gen, patch("torch.cuda.empty_cache"):
+        mock_gen.return_value.manual_seed.return_value = MagicMock()
+        with pytest.raises(PipelineCancelledError):
+            svc._generate_sync(
+                prompt="Armored warrior in mist",
+                width=480,
+                height=832,
+                num_frames=81,
+                seed=42,
+                negative_prompt="blurry",
+                output_path=tmp_path / "aborted.mp4",
+            )
+
+    assert fake_pipe._interrupt is True
+    assert len(unload_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_target_duration_5s_and_10s_planning_and_normalization():
+    script_agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        script_agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "Discipline beats motivation every single morning.",
+            "body": "Keep showing up.",
+            "cta": "Follow.",
+            "estimated_duration": 30,
+        },
+    ) as mock_script_run:
+        script_5s = await script_agent.generate_script(
+            research_data={"summary": "Habit consistency"},
+            platform="Reels",
+            topic="Discipline",
+            target_duration=5,
+        )
+    assert script_5s.estimated_duration == 5
+    _, usr_prompt_5s = mock_script_run.call_args.args[:2]
+    assert "STRICT TARGET DURATION OVERRIDE: 5 SECONDS" in usr_prompt_5s
+
+    # Even if LLM proposes 4 scenes totaling 16s for a 5s reel, normalizer merges down to 1 scene x 5.0s cleanly
+    scene_agent = SceneAgent(model="qwen3.8:27b")
+    oversized_scenes = {
+        "scenes": [
+            {"scene_number": 1, "duration": 4.0, "narration": "Discipline beats", "visual_description": "A", "visual_prompt": "Slow dolly-in on warrior", "onscreen_text": "Discipline"},
+            {"scene_number": 2, "duration": 4.0, "narration": "motivation", "visual_description": "B", "visual_prompt": "Misty battlefield dawn", "onscreen_text": ""},
+            {"scene_number": 3, "duration": 4.0, "narration": "every single morning.", "visual_description": "C", "visual_prompt": "Steel helmet close-up", "onscreen_text": ""},
+            {"scene_number": 4, "duration": 4.0, "narration": "Keep showing up. Follow.", "visual_description": "D", "visual_prompt": "Banner waving in fog", "onscreen_text": ""},
+        ]
+    }
+    script_dict = script_5s.model_dump()
+    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=oversized_scenes):
+        plan_5s = await scene_agent.plan_scenes(
+            script_data=script_dict,
+            platform="Reels",
+            visual_style="dark_monochrome_epic",
+            topic="Discipline",
+            target_duration=5,
+        )
+    assert len(plan_5s.scenes) == 1
+    assert plan_5s.scenes[0].duration == 5.0
+
+    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=oversized_scenes):
+        plan_10s = await scene_agent.plan_scenes(
+            script_data=script_dict,
+            platform="Reels",
+            visual_style="dark_monochrome_epic",
+            topic="Discipline",
+            target_duration=10,
+        )
+    assert len(plan_10s.scenes) == 2
+    assert round(sum(s.duration for s in plan_10s.scenes), 1) == 10.0
+    assert all(s.duration <= 5.0 for s in plan_10s.scenes)

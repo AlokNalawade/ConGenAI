@@ -6,6 +6,7 @@ Enforces visual coherence across an entire video batch:
 - Seed mode coordination so scenes in the same story share identical aesthetic DNA
 """
 
+import re
 from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,16 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         negative_prompt="cluttered, vibrant color, neon, messy, low quality, artifacting, blur",
         color_palette=["#000000", "#ffffff", "#718096"],
         default_seed=2026,
+    ),
+    "dark_monochrome_epic": VisualStylePack(
+        name="dark_monochrome_epic",
+        display_name="Dark Monochrome Epic",
+        description="Moody desaturated charcoal monochrome, atmospheric mist, subtle slow motion for visual quote reels.",
+        prompt_prefix="moody desaturated dark monochrome cinematography, dramatic overcast mist and drifting dust, high-contrast chiaroscuro rim lighting,",
+        prompt_suffix="slow motion, subtle wind and atmospheric motion, rich dark charcoal shadows, shallow depth of field, cinematic film still",
+        negative_prompt="bright neon colors, oversaturated rainbow, cartoon, anime, text overlay, subtitles, watermark, split-screen, static frame, blurry, modern smartphone",
+        color_palette=["#09090b", "#18181b", "#d4d4d8", "#71717a"],
+        default_seed=2029,
     ),
     "retro_analog_35mm": VisualStylePack(
         name="retro_analog_35mm",
@@ -114,6 +125,19 @@ _ANIMATED_PACKS = {"animated_explainer_2d", "animated_3d_pixar", "corporate_vect
 
 class VisualDNAService:
     @staticmethod
+    def is_visual_scene_request(title: str, description: str = "") -> bool:
+        """Return True when the prompt describes a direct visual depiction rather than an explainer Q&A."""
+        combined = f"{title or ''} {description or ''}".strip().lower()
+        if not combined:
+            return False
+        if "?" in combined or re.search(
+            r"\b(?:how|why|what|when|where|who|explain|tutorial|guide|history\s+of|facts\s+about|myth|debunk|vs\.?|versus|top\s+\d+)\b",
+            combined,
+        ):
+            return False
+        return True
+
+    @staticmethod
     def is_animated_pack(pack_name: Optional[str]) -> bool:
         return bool(pack_name and pack_name in _ANIMATED_PACKS)
 
@@ -122,6 +146,7 @@ class VisualDNAService:
         topic_or_prompt: str = "",
         requested_pack: Optional[str] = None,
         description: str = "",
+        reel_format: str = "standard",
     ) -> str:
         """Select a topic-and-brief-appropriate style pack when none is explicitly configured."""
         if requested_pack and requested_pack in STYLE_PACKS:
@@ -134,6 +159,10 @@ class VisualDNAService:
             kw in tokens for kw in _ANIMATION_KEYWORDS
         ):
             return "animated_explainer_2d"
+        if reel_format == "quote_reel" or "quote reel" in combined:
+            if any(kw in tokens for kw in _TECH_KEYWORDS):
+                return "dark_tech_cyberpunk"
+            return "dark_monochrome_epic"
         if any(phrase in combined for phrase in _REALISTIC_PHRASES):
             if any(kw in tokens for kw in _TECH_KEYWORDS):
                 return "dark_tech_cyberpunk"
@@ -154,9 +183,13 @@ class VisualDNAService:
         style_pack_name: str = "dark_tech_cyberpunk",
         custom_negative: Optional[str] = None,
     ) -> Dict[str, str]:
-        """Wrap base scene prompt with style pack prefixes and negative prompt locks."""
+        """Put core visual subject first, followed by style pack descriptors and negative prompt locks."""
         pack = cls.get_style_pack(style_pack_name)
-        full_positive = f"{pack.prompt_prefix} {base_prompt}, {pack.prompt_suffix}".strip()
+        subject = (base_prompt or "").strip().rstrip(" ,.")
+        prefix_tags = (pack.prompt_prefix or "").strip().strip(" ,.")
+        suffix_tags = (pack.prompt_suffix or "").strip().strip(" ,.")
+        parts = [p for p in (subject, prefix_tags, suffix_tags) if p]
+        full_positive = ", ".join(parts)
         
         full_negative = pack.negative_prompt
         if custom_negative:

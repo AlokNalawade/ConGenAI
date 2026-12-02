@@ -1,5 +1,6 @@
 const API_BASE = '/api/v1';
 const activeTasks = {}; // contentId -> { title: string, label: string, step: string }
+let activeBannerContentId = null;
 
 function getAssetUrl(path) {
     if (!path) return '';
@@ -70,25 +71,34 @@ loadAvailableModels();
 function updateBannerStatus(contents) {
     const banner = document.getElementById('pipeline-status-banner');
     const textEl = document.getElementById('pipeline-status-text');
+    const killBtn = document.getElementById('pipeline-banner-kill-btn');
     if (!banner || !textEl) return;
 
     const activeKeys = Object.keys(activeTasks);
     if (activeKeys.length > 0) {
         const firstKey = activeKeys[0];
         const task = activeTasks[firstKey];
+        activeBannerContentId = firstKey;
         textEl.innerText = `${task.title ? `"${task.title}"` : 'Video'}: ${task.step || 'Processing via Durable Worker...'}`;
         banner.style.display = 'inline-flex';
+        if (killBtn) killBtn.style.display = 'inline-flex';
     } else if (Array.isArray(contents)) {
-        const activeContent = contents.find(c => !['idea', 'planning', 'awaiting_approval', 'approved', 'completed', 'failed'].includes(c.status));
+        const activeContent = contents.find(c => !['idea', 'planning', 'awaiting_approval', 'approved', 'completed', 'failed', 'cancelled'].includes(c.status));
         if (activeContent) {
             const badge = getStageBadge(activeContent.status);
+            activeBannerContentId = activeContent.id;
             textEl.innerText = `"${activeContent.title || 'Video'}": ${badge.label} (${badge.percent || 50}%)`;
             banner.style.display = 'inline-flex';
+            if (killBtn) killBtn.style.display = 'inline-flex';
         } else {
+            activeBannerContentId = null;
             banner.style.display = 'none';
+            if (killBtn) killBtn.style.display = 'none';
         }
     } else {
+        activeBannerContentId = null;
         banner.style.display = 'none';
+        if (killBtn) killBtn.style.display = 'none';
     }
 }
 
@@ -111,7 +121,7 @@ async function fetchPipeline() {
         const contents = await res.json();
         
         document.getElementById('stat-ideas').innerText = contents.length;
-        document.getElementById('stat-production').innerText = contents.filter(c => !['completed', 'approved', 'failed', 'idea'].includes(c.status)).length;
+        document.getElementById('stat-production').innerText = contents.filter(c => !['completed', 'approved', 'failed', 'cancelled', 'idea'].includes(c.status)).length;
         document.getElementById('stat-completed').innerText = contents.filter(c => ['completed', 'approved', 'awaiting_approval'].includes(c.status)).length;
         
         renderKanban(contents);
@@ -136,7 +146,8 @@ function getStageBadge(status) {
         'awaiting_approval': { label: '👁️ Ready for Review', color: 'rgba(0, 184, 148, 0.25)', text: '#00b894', percent: 100 },
         'approved': { label: '✅ Approved', color: 'rgba(0, 184, 148, 0.25)', text: '#00b894', percent: 100 },
         'completed': { label: '✅ Completed', color: 'rgba(0, 184, 148, 0.25)', text: '#00b894', percent: 100 },
-        'failed': { label: '❌ Failed', color: 'rgba(214, 48, 49, 0.25)', text: '#ff7675', percent: 0 }
+        'failed': { label: '❌ Failed', color: 'rgba(214, 48, 49, 0.25)', text: '#ff7675', percent: 0 },
+        'cancelled': { label: '🛑 Stopped', color: 'rgba(255, 118, 117, 0.2)', text: '#ff7675', percent: 0 }
     };
     return map[status] || { label: status || 'Pending', color: 'rgba(255,255,255,0.1)', text: '#fff' };
 }
@@ -156,14 +167,14 @@ function renderKanban(contents) {
         const s = content.status || 'idea';
 
         // Clear optimistic activeTasks state once the backend has advanced or completed
-        if (activeTasks[content.id] && (!['idea', 'planning'].includes(s) || ['awaiting_approval', 'approved', 'completed', 'failed'].includes(s))) {
+        if (activeTasks[content.id] && (!['idea', 'planning'].includes(s) || ['awaiting_approval', 'approved', 'completed', 'failed', 'cancelled'].includes(s))) {
             delete activeTasks[content.id];
         }
         
         if (['researching', 'strategizing', 'scripting', 'planning_scenes'].includes(s)) colId = 'scripting';
         if (['generating_assets', 'media', 'rendering_video', 'assembly'].includes(s)) colId = 'media';
         if (['quality_check', 'awaiting_approval', 'approved', 'completed'].includes(s)) colId = 'assembly';
-        if (s === 'failed') colId = 'planning'; // Keep failed in column 1 for easy retry
+        if (s === 'failed' || s === 'cancelled') colId = 'planning'; // Keep failed/stopped in column 1 for easy retry
         
         const card = document.createElement('div');
         card.className = 'task-card';
@@ -171,19 +182,28 @@ function renderKanban(contents) {
         
         const taskState = activeTasks[content.id];
         const badge = getStageBadge(s);
+        const safeTitle = escapeHtml(content.title || '');
 
         let actionBtn = '';
         if (taskState) {
-            actionBtn = `<button class="btn-sm btn-action" disabled style="background: rgba(108, 92, 231, 0.3); border: 1px solid rgba(162, 155, 254, 0.4); font-weight: 600;"><i class="ri-loader-4-line spin" style="color: #00b894;"></i> ${taskState.label || 'Processing'}</button>`;
+            actionBtn = `
+                <div style="display: flex; gap: 8px; width: 100%;">
+                    <button class="btn-sm btn-action" disabled style="flex: 1; background: rgba(108, 92, 231, 0.3); border: 1px solid rgba(162, 155, 254, 0.4); font-weight: 600;"><i class="ri-loader-4-line spin" style="color: #00b894;"></i> ${taskState.label || 'Processing'}</button>
+                    <button class="btn-sm" onclick="killPipeline('${content.id}', '${safeTitle}')" style="padding: 6px 10px; background: rgba(214, 48, 49, 0.25); border: 1px solid rgba(255, 118, 117, 0.5); color: #ff7675; border-radius: 8px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Kill running pipeline"><i class="ri-stop-circle-fill"></i> Kill</button>
+                </div>`;
         } else if (['idea', 'planning'].includes(s)) {
             actionBtn = `<button class="btn-sm btn-action" style="background: linear-gradient(135deg, #6c5ce7, #a29bfe);" onclick="runPipelineWorker('${content.id}')"><i class="ri-play-circle-fill"></i> Run Pipeline</button>`;
-        } else if (s === 'failed') {
-            actionBtn = `<button class="btn-sm btn-action" style="background: rgba(214, 48, 49, 0.8);" onclick="resumePipelineWorker('${content.id}')"><i class="ri-refresh-line"></i> Retry / Resume</button>`;
+        } else if (s === 'failed' || s === 'cancelled') {
+            actionBtn = `<button class="btn-sm btn-action" style="background: ${s === 'cancelled' ? 'rgba(253, 203, 110, 0.25); color: #fdcb6e; border: 1px solid rgba(253, 203, 110, 0.4)' : 'rgba(214, 48, 49, 0.8)'};" onclick="resumePipelineWorker('${content.id}')"><i class="ri-refresh-line"></i> Retry / Resume</button>`;
         } else if (['awaiting_approval', 'approved', 'completed'].includes(s)) {
             actionBtn = `<button class="btn-sm btn-action" style="background: linear-gradient(135deg, #00b894, #00cec9);" onclick="openHitlInspector('${content.id}')"><i class="ri-eye-line"></i> Inspect & Review</button>`;
         } else {
             // Actively processing in worker queue
-            actionBtn = `<button class="btn-sm btn-action" disabled style="background: rgba(108, 92, 231, 0.25); color: #a29bfe;"><i class="ri-loader-4-line spin"></i> Processing...</button>`;
+            actionBtn = `
+                <div style="display: flex; gap: 8px; width: 100%;">
+                    <button class="btn-sm btn-action" disabled style="flex: 1; background: rgba(108, 92, 231, 0.25); color: #a29bfe;"><i class="ri-loader-4-line spin"></i> Processing...</button>
+                    <button class="btn-sm" onclick="killPipeline('${content.id}', '${safeTitle}')" style="padding: 6px 10px; background: rgba(214, 48, 49, 0.25); border: 1px solid rgba(255, 118, 117, 0.5); color: #ff7675; border-radius: 8px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Kill running pipeline"><i class="ri-stop-circle-fill"></i> Kill</button>
+                </div>`;
         }
 
         let progressBar = '';
@@ -195,9 +215,16 @@ function renderKanban(contents) {
             `;
         }
 
+        const durationBadge = content.target_duration
+            ? `<span class="tag" style="background: rgba(0, 206, 201, 0.15); color: #00cec9;">${content.target_duration}s</span>`
+            : '';
+
         card.innerHTML = `
-            <div class="card-tags" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                <span class="tag tag-platform">${content.platform || 'Shorts'}</span>
+            <div class="card-tags" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 6px;">
+                <div style="display: flex; gap: 6px; align-items: center;">
+                    <span class="tag tag-platform">${content.platform || 'Shorts'}</span>
+                    ${durationBadge}
+                </div>
                 <span class="tag" style="background: ${badge.color}; color: ${badge.text}; display: inline-flex; align-items: center; gap: 4px;">
                     ${badge.spin ? '<i class="ri-loader-4-line spin"></i>' : ''} ${badge.label}
                 </span>
@@ -253,6 +280,29 @@ async function resumePipelineWorker(contentId) {
         delete activeTasks[contentId];
         updateBannerStatus();
     }
+}
+
+async function killPipeline(contentId, title = '') {
+    if (!contentId) return;
+    const label = title ? `"${title}"` : 'this pipeline';
+    if (!confirm(`Stop / kill ${label} right now?\n\nAny active agent or Wan 2.2 render step will halt immediately and release GPU VRAM.`)) return;
+    try {
+        delete activeTasks[contentId];
+        const res = await fetch(`${API_BASE}/content/${contentId}/cancel`, { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await fetchPipeline();
+        if (typeof loadInspectorView === 'function' && document.getElementById('view-pipeline')?.style.display !== 'none') {
+            loadInspectorView();
+        }
+    } catch (e) {
+        console.error("Failed to kill pipeline job:", e);
+        alert("Failed to stop pipeline: " + e.message);
+    }
+}
+
+async function killActivePipeline() {
+    if (!activeBannerContentId) return;
+    await killPipeline(activeBannerContentId);
 }
 
 async function loadIdeasView() {
@@ -526,18 +576,68 @@ async function resetAllData() {
     }
 }
 
+function onIdeaTypeChange(typeVal) {
+    const enableVoiceEl = document.getElementById('ideaEnableVoice');
+    const visualStyleEl = document.getElementById('ideaVisualStyle');
+    const durationEl = document.getElementById('ideaDuration');
+    if (typeVal === 'Quote Reel') {
+        if (enableVoiceEl) enableVoiceEl.checked = false;
+        if (visualStyleEl && !visualStyleEl.value) visualStyleEl.value = 'dark_monochrome_epic';
+        if (durationEl && !durationEl.value) {
+            durationEl.value = '5';
+            onIdeaDurationChange('5');
+        }
+    } else {
+        if (enableVoiceEl) enableVoiceEl.checked = true;
+        if (visualStyleEl && visualStyleEl.value === 'dark_monochrome_epic') visualStyleEl.value = '';
+    }
+}
+
+function onIdeaDurationChange(val) {
+    const customEl = document.getElementById('ideaCustomDuration');
+    if (!customEl) return;
+    customEl.style.display = (val === 'custom') ? 'block' : 'none';
+    if (val === 'custom' && !customEl.value) {
+        customEl.value = '10';
+    }
+}
+
+function getSelectedTargetDuration() {
+    const durationEl = document.getElementById('ideaDuration');
+    const customEl = document.getElementById('ideaCustomDuration');
+    if (!durationEl) return null;
+    const raw = durationEl.value === 'custom' ? (customEl ? customEl.value : '') : durationEl.value;
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    return Math.max(3, Math.min(120, parsed));
+}
+
+function buildIdeaMetadata(type) {
+    const visualStyleEl = document.getElementById('ideaVisualStyle');
+    const visualStyle = visualStyleEl ? visualStyleEl.value : '';
+    const enableVoiceEl = document.getElementById('ideaEnableVoice');
+    const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
+    const brandHandleEl = document.getElementById('ideaBrandHandle');
+    const brandHandle = brandHandleEl ? brandHandleEl.value.trim() : '';
+    const targetDuration = getSelectedTargetDuration();
+    const metadataJson = {
+        enable_voice: enableVoice,
+        reel_format: type === 'Quote Reel' ? 'quote_reel' : 'standard',
+    };
+    if (visualStyle) metadataJson.visual_style_pack = visualStyle;
+    if (brandHandle) metadataJson.brand_handle = brandHandle;
+    if (targetDuration) metadataJson.target_duration = targetDuration;
+    return metadataJson;
+}
+
 document.getElementById('ideaForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = document.getElementById('ideaTitle').value;
     const desc = document.getElementById('ideaDesc').value;
     const platform = document.getElementById('ideaPlatform').value;
     const type = document.getElementById('ideaType').value;
-    const visualStyleEl = document.getElementById('ideaVisualStyle');
-    const visualStyle = visualStyleEl ? visualStyleEl.value : '';
-    const enableVoiceEl = document.getElementById('ideaEnableVoice');
-    const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
-    const metadataJson = { enable_voice: enableVoice };
-    if (visualStyle) metadataJson.visual_style_pack = visualStyle;
+    const targetDuration = getSelectedTargetDuration();
+    const metadataJson = buildIdeaMetadata(type);
     
     try {
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
@@ -556,12 +656,14 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
                 description: idea.description,
                 platform: idea.platform,
                 content_type: type,
+                target_duration: targetDuration,
                 metadata_json: metadataJson
             })
         });
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        onIdeaDurationChange('');
         fetchPipeline();
     } catch (e) {
         console.error("Error creating idea:", e);
@@ -573,12 +675,8 @@ async function submitEndToEnd() {
     const desc = document.getElementById('ideaDesc').value;
     const platform = document.getElementById('ideaPlatform').value;
     const type = document.getElementById('ideaType').value;
-    const visualStyleEl = document.getElementById('ideaVisualStyle');
-    const visualStyle = visualStyleEl ? visualStyleEl.value : '';
-    const enableVoiceEl = document.getElementById('ideaEnableVoice');
-    const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
-    const metadataJson = { enable_voice: enableVoice };
-    if (visualStyle) metadataJson.visual_style_pack = visualStyle;
+    const targetDuration = getSelectedTargetDuration();
+    const metadataJson = buildIdeaMetadata(type);
     
     if (!title) {
         document.getElementById('ideaTitle').focus();
@@ -612,6 +710,7 @@ async function submitEndToEnd() {
                 description: idea.description,
                 platform: idea.platform,
                 content_type: type,
+                target_duration: targetDuration,
                 metadata_json: metadataJson
             })
         });
@@ -620,6 +719,7 @@ async function submitEndToEnd() {
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        onIdeaDurationChange('');
         
         switchTab(document.getElementById('nav-dashboard'), 'dashboard');
         await runPipelineWorker(content.id);
@@ -996,13 +1096,15 @@ async function openHitlInspector(contentId) {
                 `).join('');
             }
         }
+
+        mountAssistantWidget('hitl', contentId);
     } catch (e) {
         console.error("Error opening HITL inspector:", e);
     }
 }
 
 function switchHitlTab(tabName) {
-    ['script', 'scenes', 'telemetry'].forEach(t => {
+    ['script', 'scenes', 'telemetry', 'assistant'].forEach(t => {
         const tabEl = document.getElementById(`hitlTab${t.charAt(0).toUpperCase() + t.slice(1)}`);
         const btnEl = document.getElementById(`hitlTab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
         if (tabEl) tabEl.style.display = (t === tabName) ? 'block' : 'none';
@@ -1179,6 +1281,7 @@ async function _renderInspector(contentId, isRefresh = false) {
         }
 
         detailEl.innerHTML = _buildInspectorHTML(d, contentId);
+        mountAssistantWidget('inspector', contentId, isRefresh);
     } catch (e) {
         console.error('Inspector render error:', e);
         if (!isRefresh) {
@@ -1192,8 +1295,9 @@ function _buildInspectorHTML(d, contentId) {
     const st = d.stages;
     const job = d.active_job;
     const currentStage = d.pipeline_run_stage || '';
-    const isRunning = d.pipeline_run_status === 'running' || (job && job.status === 'running');
+    const isRunning = d.pipeline_run_status === 'running' || (job && ['queued', 'dispatching', 'running', 'resuming'].includes(job.status));
     const isFailed = d.pipeline_run_status === 'failed';
+    const isCancelled = d.pipeline_run_status === 'cancelled' || d.status === 'cancelled';
 
     const stageIcon = s => ({
         done: '<i class="ri-checkbox-circle-fill" style="color:#00b894;"></i>',
@@ -1311,14 +1415,32 @@ function _buildInspectorHTML(d, contentId) {
 
     // --- Status bar ---
     let statusBar = '';
-    if (job) {
+    if (isRunning) {
         statusBar = `
-        <div class="glass" style="border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:12px;border:1px solid rgba(162,155,254,0.3);">
-            <i class="ri-loader-4-line spin" style="color:#a29bfe;font-size:18px;"></i>
-            <div>
-                <div style="font-size:13px;font-weight:700;color:#a29bfe;">${job.current_stage || 'Running'}</div>
-                <div style="font-size:11px;color:var(--text-muted);">Progress: ${job.progress_percent || 0}% · Job: ${job.job_id || ''}</div>
+        <div class="glass" style="border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(162,155,254,0.3);">
+            <div style="display:flex;align-items:center;gap:12px;">
+                <i class="ri-loader-4-line spin" style="color:#a29bfe;font-size:18px;"></i>
+                <div>
+                    <div style="font-size:13px;font-weight:700;color:#a29bfe;">${(job && job.current_stage) || currentStage || 'Running'}</div>
+                    <div style="font-size:11px;color:var(--text-muted);">Progress: ${(job && job.progress_percent) || 0}% · Job: ${(job && job.job_id) || 'active'}</div>
+                </div>
             </div>
+            <button onclick="killPipeline('${contentId}', '${escapeHtml(d.title || '')}')"
+                style="padding:7px 14px;font-size:12px;border-radius:8px;border:1px solid rgba(255,118,117,0.5);background:rgba(214,48,49,0.25);color:#ff7675;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
+                <i class="ri-stop-circle-fill"></i> Kill Pipeline
+            </button>
+        </div>`;
+    } else if (isCancelled) {
+        statusBar = `
+        <div class="glass" style="border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(253,203,110,0.4);">
+            <div>
+                <div style="font-size:13px;font-weight:700;color:#fdcb6e;">🛑 Pipeline stopped</div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${escapeHtml(d.pipeline_run_error || 'Stopped by user')}</div>
+            </div>
+            <button onclick="resumePipelineWorker('${contentId}')"
+                style="padding:7px 14px;font-size:12px;border-radius:8px;border:1px solid rgba(162,155,254,0.4);background:rgba(162,155,254,0.2);color:#a29bfe;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
+                <i class="ri-play-circle-line"></i> Resume Pipeline
+            </button>
         </div>`;
     } else if (isFailed) {
         statusBar = `
@@ -1364,6 +1486,7 @@ function _buildInspectorHTML(d, contentId) {
         stageCard('🖼️', `Media · ${st.media.image_count} images · ${st.media.audio_count} audio clips`, 'media', st.media.done, ''),
         stageCard('🎥', 'Final Video', 'render', st.render.done, renderBody),
         actionBar,
+        `<div id="inspectorAssistantMount"></div>`,
     ].filter(Boolean).join('');
 }
 
@@ -1570,4 +1693,245 @@ async function studioTriggerAction(action) {
         }
     }
 }
+
+// ============================================================
+// INTERACTIVE AI QUALITY COACH & VIDEO IMPROVER
+// ============================================================
+
+const _assistantState = {
+    hitl: { contentId: null, history: [], draft: '', autoApply: true, busy: false },
+    inspector: { contentId: null, history: [], draft: '', autoApply: true, busy: false },
+};
+
+function _assistantMountId(scope) {
+    return scope === 'hitl' ? 'hitlAssistantMount' : 'inspectorAssistantMount';
+}
+
+function mountAssistantWidget(scope, contentId, isRefresh = false) {
+    const mount = document.getElementById(_assistantMountId(scope));
+    if (!mount) return;
+    const state = _assistantState[scope];
+
+    if (isRefresh && state.contentId === contentId) {
+        const inputEl = document.getElementById(`${scope}AssistantInput`);
+        if (inputEl) state.draft = inputEl.value;
+    }
+
+    const sameContent = state.contentId === contentId;
+    state.contentId = contentId;
+
+    mount.innerHTML = `
+        <div class="glass" style="border-radius:14px;padding:14px;border:1px solid rgba(0,206,201,0.3);background:rgba(12,15,24,0.75);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <i class="ri-sparkling-2-fill" style="color:#00cec9;font-size:16px;"></i>
+                    <span style="font-size:13px;font-weight:700;color:#fff;">Interactive AI Quality Coach</span>
+                </div>
+                <button type="button" onclick="clearAssistantChat('${scope}')"
+                    style="padding:3px 9px;font-size:11px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:transparent;color:var(--text-muted);cursor:pointer;">
+                    Clear
+                </button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+                <button type="button" onclick="quickAskAssistant('${scope}', 'Analyze this video quality score, script, and scenes — what could be improved?')"
+                    style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(162,155,254,0.3);background:rgba(162,155,254,0.1);color:#a29bfe;cursor:pointer;">
+                    Diagnose Quality
+                </button>
+                <button type="button" onclick="quickAskAssistant('${scope}', 'Improve Scene 1 visual prompt to be sharper and more dramatic, then re-render Scene 1.')"
+                    style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(0,184,148,0.3);background:rgba(0,184,148,0.1);color:#00b894;cursor:pointer;">
+                    Upgrade Scene 1 &amp; Re-render
+                </button>
+                <button type="button" onclick="quickAskAssistant('${scope}', 'Make the hook punchier and save a pacing rule for all future videos.')"
+                    style="padding:4px 9px;font-size:11px;border-radius:999px;border:1px solid rgba(253,203,110,0.3);background:rgba(253,203,110,0.1);color:#fdcb6e;cursor:pointer;">
+                    Tighten Hook + Remember
+                </button>
+            </div>
+            <div id="${scope}AssistantMessages"
+                style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;padding:10px;border-radius:10px;background:rgba(0,0,0,0.35);margin-bottom:10px;font-size:12px;line-height:1.5;">
+                <div style="color:var(--text-muted);">Loading AI Quality Coach...</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                <input type="checkbox" id="${scope}AssistantAutoApply" ${state.autoApply ? 'checked' : ''}
+                    onchange="_assistantState['${scope}'].autoApply = this.checked"
+                    style="width:14px;height:14px;accent-color:#00cec9;cursor:pointer;">
+                <label for="${scope}AssistantAutoApply" style="font-size:11px;color:var(--text-muted);cursor:pointer;margin:0;">
+                    Auto-apply AI fixes &amp; trigger scene regeneration when requested
+                </label>
+            </div>
+            <div style="display:flex;gap:8px;">
+                <input type="text" id="${scope}AssistantInput" value="${escapeHtml(state.draft || '')}"
+                    placeholder="Ask about quality, flaws, pacing, or say 'Fix scene 2...' "
+                    oninput="_assistantState['${scope}'].draft = this.value"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();sendAssistantMessage('${scope}');}"
+                    style="flex:1;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.05);color:#fff;font-size:12px;">
+                <button type="button" id="${scope}AssistantSendBtn" onclick="sendAssistantMessage('${scope}')"
+                    style="padding:9px 16px;border-radius:10px;border:none;background:linear-gradient(135deg,#00b894,#00cec9);color:#fff;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap;">
+                    <i class="ri-send-plane-fill"></i> Ask / Fix
+                </button>
+            </div>
+        </div>
+    `;
+
+    if (isRefresh && sameContent && state.history.length > 0) {
+        _renderAssistantMessages(scope);
+    } else {
+        loadAssistantHistory(contentId, scope);
+    }
+}
+
+async function loadAssistantHistory(contentId, scope) {
+    const state = _assistantState[scope];
+    try {
+        const res = await fetch(`${API_BASE}/content/${contentId}/assistant/history`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (state.contentId !== contentId) return;
+        state.history = Array.isArray(data.history) ? data.history : [];
+        _renderAssistantMessages(scope);
+    } catch (e) {
+        const box = document.getElementById(`${scope}AssistantMessages`);
+        if (box) box.innerHTML = `<div style="color:#ff7675;">Could not load assistant history: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function _renderAssistantMessages(scope) {
+    const state = _assistantState[scope];
+    const box = document.getElementById(`${scope}AssistantMessages`);
+    if (!box) return;
+
+    if (!state.history || state.history.length === 0) {
+        box.innerHTML = `<div style="color:var(--text-muted);font-style:italic;">Ask anything about this video's script, visuals, audio, captions, or quality score — or tell me what to fix and re-render.</div>`;
+        return;
+    }
+
+    box.innerHTML = state.history.map((m, idx) => {
+        const isUser = m.role === 'user';
+        const actions = Array.isArray(m.actions_applied) && m.actions_applied.length
+            ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">
+                ${m.actions_applied.map(a => `<span style="padding:2px 8px;border-radius:999px;background:rgba(0,184,148,0.18);border:1px solid rgba(0,184,148,0.35);color:#00b894;font-size:10px;">✓ ${escapeHtml(a)}</span>`).join('')}
+               </div>`
+            : '';
+        const pendingBtn = (!isUser && m.plan && (!m.actions_applied || m.actions_applied.length === 0))
+            ? `<div style="margin-top:8px;">
+                <button type="button" onclick="applyPendingAssistantFix('${scope}', ${idx})"
+                    style="padding:5px 10px;border-radius:8px;border:1px solid rgba(0,206,201,0.4);background:rgba(0,206,201,0.18);color:#00cec9;font-size:11px;font-weight:700;cursor:pointer;">
+                    <i class="ri-magic-line"></i> Apply Suggested Fix &amp; Regenerate
+                </button>
+               </div>`
+            : '';
+        return `
+            <div style="align-self:${isUser ? 'flex-end' : 'flex-start'};max-width:92%;padding:8px 11px;border-radius:10px;
+                background:${isUser ? 'rgba(108,92,231,0.28)' : 'rgba(255,255,255,0.06)'};
+                border:1px solid ${isUser ? 'rgba(162,155,254,0.35)' : 'rgba(255,255,255,0.08)'};color:#fff;">
+                <div style="font-size:10px;font-weight:700;color:${isUser ? '#a29bfe' : '#00cec9'};margin-bottom:2px;">
+                    ${isUser ? 'YOU' : 'AI QUALITY COACH'}
+                </div>
+                <div style="white-space:pre-wrap;">${escapeHtml(m.content || '')}</div>
+                ${actions}
+                ${pendingBtn}
+            </div>
+        `;
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+}
+
+function quickAskAssistant(scope, promptText) {
+    const input = document.getElementById(`${scope}AssistantInput`);
+    if (input) input.value = promptText;
+    _assistantState[scope].draft = promptText;
+    sendAssistantMessage(scope);
+}
+
+async function sendAssistantMessage(scope) {
+    const state = _assistantState[scope];
+    if (!state.contentId || state.busy) return;
+    const input = document.getElementById(`${scope}AssistantInput`);
+    const sendBtn = document.getElementById(`${scope}AssistantSendBtn`);
+    const message = (input ? input.value : state.draft || '').trim();
+    if (!message) return;
+
+    state.busy = true;
+    if (input) input.disabled = true;
+    if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.innerHTML = `<i class="ri-loader-4-line spin"></i> Thinking...`;
+    }
+
+    state.history.push({ role: 'user', content: message });
+    state.history.push({ role: 'assistant', content: 'Inspecting project script, scenes, quality metrics...' });
+    _renderAssistantMessages(scope);
+
+    try {
+        const res = await fetch(`${API_BASE}/content/${state.contentId}/assistant/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message, auto_apply: !!state.autoApply }),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        state.history = Array.isArray(data.history) ? data.history : [];
+        state.draft = '';
+        if (input) input.value = '';
+        _renderAssistantMessages(scope);
+
+        if (data.regeneration) {
+            fetchPipeline();
+            if (scope === 'inspector') {
+                inspectContent(state.contentId);
+            }
+        }
+    } catch (e) {
+        state.history.pop();
+        state.history.push({ role: 'assistant', content: `Error: ${e.message}` });
+        _renderAssistantMessages(scope);
+    } finally {
+        state.busy = false;
+        if (input) input.disabled = false;
+        if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.innerHTML = `<i class="ri-send-plane-fill"></i> Ask / Fix`;
+        }
+    }
+}
+
+async function applyPendingAssistantFix(scope, historyIdx) {
+    const state = _assistantState[scope];
+    const item = state.history && state.history[historyIdx];
+    if (!state.contentId || !item || !item.plan) return;
+    try {
+        const res = await fetch(`${API_BASE}/content/${state.contentId}/assistant/apply`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plan: item.plan, trigger_regeneration: true }),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        item.actions_applied = data.actions_applied || ['Applied fixes'];
+        item.plan = null;
+        _renderAssistantMessages(scope);
+        fetchPipeline();
+        if (scope === 'inspector') inspectContent(state.contentId);
+    } catch (e) {
+        alert(`Failed to apply AI fix: ${e.message}`);
+    }
+}
+
+async function clearAssistantChat(scope) {
+    const state = _assistantState[scope];
+    if (!state.contentId) return;
+    try {
+        await fetch(`${API_BASE}/content/${state.contentId}/assistant/history`, { method: 'DELETE' });
+        state.history = [];
+        _renderAssistantMessages(scope);
+    } catch (e) {
+        console.error('Failed to clear assistant history:', e);
+    }
+}
+
 

@@ -150,3 +150,65 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             sfx_cues=sfx_cues,
             injected_emoji_count=injected_emoji_count,
         )
+
+    @classmethod
+    def generate_minimal_quote_ass(
+        cls,
+        quote_text: str,
+        duration: float,
+        output_path: str,
+        brand_handle: Optional[str] = None,
+    ) -> KineticSubtitleResult:
+        """Generate clean centered uppercase editorial typography with an optional bottom brand handle."""
+        import textwrap
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        clean_quote = (quote_text or "").strip()
+        raw_lines = [ln.strip() for ln in clean_quote.splitlines() if ln.strip()]
+        if len(raw_lines) <= 1 and clean_quote:
+            wrapped = textwrap.wrap(clean_quote.upper(), width=26)
+            formatted_quote = r"\N".join(wrapped[:3])
+        else:
+            formatted_quote = r"\N".join(ln.upper() for ln in raw_lines[:3])
+
+        # Escape ASS braces just in case
+        formatted_quote = formatted_quote.replace("{", "(").replace("}", ")")
+        dur = max(1.0, float(duration or 6.0))
+
+        def fmt_time(seconds: float) -> str:
+            hrs = int(seconds // 3600)
+            mins = int((seconds % 3600) // 60)
+            secs = int(seconds % 60)
+            cs = int((seconds - int(seconds)) * 100)
+            return f"{hrs:01d}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+        ass_header = """[Script Info]
+Title: ConGen Minimal Quote Overlay
+ScriptType: v4.00+
+WrapStyle: 0
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Quote,Georgia,36,&H00F4F4F5,&H00000000,&H99000000,&H99000000,1,0,0,0,100,100,2,0,1,1.0,1.5,5,90,90,40,1
+Style: Handle,Inter,20,&H45FFFFFF,&H00000000,&H99000000,&H00000000,0,0,0,0,100,100,6,0,1,1,1,2,40,40,125,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+        events = []
+        end_str = fmt_time(dur)
+        if formatted_quote:
+            events.append(f"Dialogue: 0,0:00:00.00,{end_str},Quote,,0,0,0,,{{\\fad(350,250)}}{formatted_quote}")
+
+        clean_handle = (brand_handle or "").strip().upper()
+        if clean_handle:
+            spaced_handle = " ".join(list(clean_handle.replace(" ", "")))
+            spaced_handle = spaced_handle.replace("{", "").replace("}", "")
+            events.append(f"Dialogue: 0,0:00:00.00,{end_str},Handle,,0,0,0,,{spaced_handle}")
+
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(ass_header + "\n".join(events))
+
+        return KineticSubtitleResult(ass_file_path=output_path)

@@ -118,6 +118,9 @@ class JobManager:
         job_id = f"job_{uuid.uuid4().hex[:8]}"
         pipeline_run_id = pipeline_run_id or str(uuid.uuid4())
 
+        from app.workflows.cancellation import clear_cancellation
+        await clear_cancellation(str(content_id))
+
         job = PipelineJob(
             job_id=job_id,
             content_id=str(content_id),

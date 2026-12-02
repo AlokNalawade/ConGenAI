@@ -82,6 +82,20 @@ if ($OllamaExe) {
     }
 }
 
+# Check optional NVIDIA GPU power cap (helpful on RTX 5090 desktops to avoid PSU OCP trips)
+if ($env:WAN_GPU_POWER_LIMIT_W -and ($env:WAN_GPU_POWER_LIMIT_W -match '^\d+$')) {
+    $NvidiaSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if ($NvidiaSmi) {
+        $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($IsAdmin) {
+            Write-Host "Applying NVIDIA GPU power limit: $($env:WAN_GPU_POWER_LIMIT_W)W..."
+            & $NvidiaSmi.Source -pl $env:WAN_GPU_POWER_LIMIT_W | Out-Null
+        } else {
+            Write-Host "Note: Power limit WAN_GPU_POWER_LIMIT_W=$($env:WAN_GPU_POWER_LIMIT_W)W requires Administrator PowerShell ('nvidia-smi -pl $($env:WAN_GPU_POWER_LIMIT_W)')."
+        }
+    }
+}
+
 # 2. Verify / Initialize DB schema via Alembic
 Write-Host "Verifying database schema..."
 & $VenvPython (Join-Path $RootDir "apps\api\app\db\init_db.py")

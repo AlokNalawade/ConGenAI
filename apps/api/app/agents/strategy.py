@@ -9,16 +9,17 @@ You are an expert Content Strategist for clear, high-retention educational and s
 Based on verified research data and the user's creative brief, formulate a strategy focused on visual clarity and real subject fidelity.
 
 STRICT RULES:
-- GROUNDED IN THE ACTUAL SUBJECT: Keep the angle and visual plan anchored directly to the real topic (e.g., for aeroplanes: wings, airflow streamlines, pressure difference, jet engines, flight control surfaces — NEVER build the whole video around cheesy physical gimmicks like hands out car windows, tug-of-war ropes, slamming textbooks, or glowing hand beams).
-- RESPECT VISUAL FORMAT: If the user asks for an animated video, specify clean 2D/3D explainer animation, diagrams, or mechanical cutaways in "format_guidelines". If realistic/documentary, specify authentic real-world cinematography of the subject.
-- CREDIBLE HOOK: Avoid cheap clickbait ("teachers lied to you", "one weird trick"); open with a fascinating visual question or direct demonstration of the subject in action.
+- GROUNDED IN THE ACTUAL SUBJECT: Keep the angle and visual plan anchored directly to the real topic and characters/mechanisms (e.g., historic leaders, forts, aircraft wings, jet turbines — NEVER invent cheesy prop analogies like hands out car windows, tug-of-war ropes, slamming textbooks, tiny pulsing dots on maps, or static black text cards).
+- OBEY THE LOCKED VISUAL STYLE: Follow the provided Locked Visual Style strictly. If realistic (e.g., cinematic_documentary), plan rich real-world historical/cinematic visuals and NEVER propose "2D flat-design" or "no photorealism". If animated (e.g., animated_explainer_2d, animated_3d_pixar), plan expressive full-scene animated storytelling or cutaways.
+- NO READABLE TEXT IN VIDEO SCENES: Never ask video generation scenes to render readable words, Devanagari script, titles, or labels on parchment/screens; keep text overlays solely in short 2-4 word UI captions.
+- CREDIBLE HOOK: Avoid cheap clickbait ("teachers lied to you", "one weird trick"); open with a powerful visual scene or compelling historical/technical tension.
 
 Return ONLY valid JSON with the following structure:
 {
     "content_angle": "Core perspective or clear explanatory arc grounded in the topic",
     "target_audience_analysis": "Key preferences and pain points of the audience",
     "hook_strategy": "Framework used to hook the viewer visually in the first 3s",
-    "format_guidelines": ["Show real subject mechanisms cleanly", "Match requested medium (animated cutaway vs realistic footage)", "Keep on-screen labels concise"]
+    "format_guidelines": ["Show real subject scenes and action cleanly", "Strictly match the locked visual style", "Keep on-screen labels concise without putting readable text inside generated video prompts"]
 }
 """
 
@@ -29,9 +30,35 @@ Return ONLY valid JSON with the following structure:
         platform: str = "Shorts",
         strategy_dna: dict | None = None,
         description: str = "",
+        visual_style: str | None = None,
+        reel_format: str = "standard",
+        target_duration: int | None = None,
     ) -> StrategyResult:
+        import math
+
+        from app.services.visual_dna_service import VisualDNAService
+
         await log_manager.broadcast(f"Developing content strategy for topic '{topic}' on {platform}...", agent="StrategyAgent")
         directives = ""
+        if VisualDNAService.is_visual_scene_request(topic, description):
+            directives += (
+                f"\nLITERAL VISUAL SUBJECT LOCK: The creator asked for a visual depiction of '{topic}'.\n"
+                "- Depict that exact subject, era, and scene faithfully from frame 1. NEVER contradict, debunk, swap vehicles/characters, or turn it into a trivia twist.\n"
+            )
+        if target_duration and target_duration > 0:
+            est_scenes = max(1, math.ceil(target_duration / 5.0))
+            directives += (
+                f"\nTARGET DURATION CONSTRAINT: {target_duration} SECONDS (~{est_scenes} visual scene(s) max, up to 5s each).\n"
+                f"- Plan an ultra-focused single-beat or {est_scenes}-beat arc that lands cleanly within {target_duration} seconds.\n"
+            )
+        if reel_format == "quote_reel":
+            directives += (
+                "\nREEL FORMAT: QUOTE REEL (5-8 SECONDS VISUAL QUOTE)\n"
+                "- Plan a single powerful 2-line quote + 1 atmospheric slow-motion visual scene (NO narration lecture, NO 6-10 scenes).\n"
+                "- Keep format_guidelines focused on centered uppercase quote typography and dark atmospheric mood.\n"
+            )
+        if visual_style:
+            directives += f"\nLOCKED VISUAL STYLE (DO NOT OVERRIDE OR CONTRADICT): {visual_style}\n"
         if description:
             directives += f"\nUSER CREATIVE BRIEF (MUST RESPECT STYLE & FORMAT): {description}\n"
         if strategy_dna:

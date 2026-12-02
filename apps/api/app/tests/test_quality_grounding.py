@@ -17,6 +17,10 @@ def test_extract_search_queries_splits_comparison_topic():
     assert "Aztecs" in queries
     assert "Oxford vs The Aztecs" in queries
 
+    shivaji_queries = extract_search_queries("Shivaji Maharaj motivational video", "Shivaji Maharaj motivational video")
+    assert "Shivaji" in shivaji_queries
+    assert all("motivational" not in q.lower() and "video" not in q.lower() for q in shivaji_queries)
+
 
 def test_probe_media_duration_handles_mp3_and_wav(tmp_path):
     ffmpeg_bin = resolve_ffmpeg_exe()

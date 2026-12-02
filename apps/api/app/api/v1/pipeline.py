@@ -24,6 +24,7 @@ from app.api.v1 import approvals
 from app.api.v1 import pipeline_batch
 from app.api.v1 import pipeline_regeneration
 from app.api.v1 import pipeline_inspector
+from app.api.v1 import assistant
 
 router = APIRouter()
 
@@ -32,6 +33,7 @@ router.include_router(approvals.router)
 router.include_router(pipeline_batch.router)
 router.include_router(pipeline_regeneration.router)
 router.include_router(pipeline_inspector.router)
+router.include_router(assistant.router)
 
 
 class PipelineRequest(BaseModel):
@@ -124,6 +126,27 @@ async def resume_content_pipeline(
         "content_id": str(content_id),
         "status": "resumed",
         "message": f"Resuming pipeline for content {content_id} from last valid stage.",
+    }
+
+
+@router.post("/cancel")
+@router.post("/stop")
+async def cancel_content_pipeline(
+    content_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Stop / kill any queued or running pipeline job for a content item at any stage."""
+    result = await db.execute(select(DBContent).filter(DBContent.id == content_id))
+    content = result.scalars().first()
+    if not content:
+        raise HTTPException(status_code=404, detail="Content not found")
+
+    from app.workflows.cancellation import request_pipeline_cancellation
+
+    cancel_res = await request_pipeline_cancellation(content_id=content_id, db=db)
+    return {
+        **cancel_res,
+        "message": f"Stop signal sent for content {content_id}.",
     }
 
 

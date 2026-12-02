@@ -1,8 +1,9 @@
+import json
+import math
 from typing import Optional
 from app.agents.base import BaseAgent
 from app.core.logging import log_manager
 from app.models.ai_contracts import ScenePlan, validate_ai_response
-import json
 
 
 class SceneAgent(BaseAgent):
@@ -12,16 +13,17 @@ Break down the provided script (hook + body + cta) into 6 to 10 tight visual sce
 
 NARRATION & CONSISTENCY RULES:
 - LOSSLESS SCRIPT SEGMENTATION: Distribute ALL of the script's hook, body, and cta across the scenes in exact order without dropping facts, changing numbers, or inventing a different CTA.
-- CONCISE SPOKEN BEATS: Keep each scene's "narration" to roughly 8-14 words so the voiceover naturally fits its 3.5-5.0s clip without rushing or getting cut off.
-- ALIGNED ON-SCREEN TEXT: Keep "onscreen_text" short (2-6 words) and strictly consistent with that scene's narration (never introduce mismatched emojis, flags, or facts).
+- CONCISE SPOKEN BEATS: Keep each scene's "narration" short (~6-10 flowing words per 4-5s scene, avoiding choppy fragment periods) so Edge TTS voiceover finishes inside its clip duration without forcing clip loops.
+- ALIGNED ON-SCREEN TEXT: Keep "onscreen_text" short (2-5 words) and strictly consistent with that scene's narration (never introduce mismatched emojis, flags, or facts).
 
 Each "visual_prompt" will be sent directly to a text-to-video diffusion model (Wan 2.2), so write every visual_prompt following these rules. Before returning, verify scene-by-scene that the visual_description and visual_prompt match the narration and Core Topic. A prompt that is cinematic but unrelated is invalid:
-1. SINGLE CONTINUOUS SHOT & DIFFUSION SIMPLICITY: Describe ONE primary subject, ONE clear physical action, and ONE cohesive setting. Never overload a 4-second clip with multiple unrelated micro-events or props, and NEVER use split-screen, collages, side-by-side comparisons, VS badges, UI cards, or on-screen text inside visual_prompt.
-2. LITERAL SUBJECT VISUALS (ZERO SILLY METAPHORS): Show the literal subject named in this scene's narration. Never borrow example subjects from this system prompt or another scene. Never replace a named person, place, product, animal, historical event, scientific mechanism, or object with generic futuristic technology, aircraft, laboratories, city skylines, charts, or abstract stock footage unless the narration is specifically about that subject. If the exact subject cannot be depicted reliably, use a neutral, clearly relevant establishing shot rather than inventing details. Avoid metaphors and human-acting props.
-3. EXPLICIT MOTION & CAMERA FRAMING: Specify one concrete motion happening over 3.5-5.0 seconds plus one clear camera movement (e.g., slow dolly-in, smooth aerial tracking shot, gentle arc pan), composed cleanly for the target orientation (vertical 9:16 portrait framing for Shorts/Reels/TikTok, widescreen for YouTube). Do NOT put aspect ratio numbers like "16:9" or "9:16" in visual_prompt.
-4. CORE SUBJECT & MEDIUM FIDELITY: Match the requested visual medium strictly:
-   - If the brief or visual style is ANIMATED (e.g. animated_explainer_2d, animated_3d_pixar, corporate_vector_25d): describe stylized 2D vector or 3D animated visuals, clean diagrams, mechanical cutaways, and bright color-coded motion directly illustrating the core topic — NEVER add live-action camera/35mm film/photorealistic buzzwords.
-   - If the brief or visual style is REALISTIC (e.g. cinematic_documentary, dark_tech_cyberpunk, retro_analog_35mm, minimal_monochrome): maintain authentic real-world lighting, rich filmic textures, and cinematic realism directly showing real-world subjects without buzzwords like "8k" or "octane render".
+1. SUBJECT FIRST & CONCISE DIFFUSION FOCUS (28-55 WORDS): Start every visual_prompt IMMEDIATELY with the PRIMARY visible subject, its exact action, and its setting in the first 12 words (e.g. "Heavily armored medieval knights standing in pouring rain on a muddy battlefield...", "Space shuttle orbiter gliding silently over the glowing cratered lunar horizon..."). Put camera movement concisely AFTER the subject. Keep total length 28-55 words — NEVER pad with 100+ word lens/color essays, and NEVER open with camera jargon ("Slow dolly-in...", "Extreme close-up shallow depth of field...", "Hard cut to...").
+2. ONE CONTINUOUS SHOT & ZERO MACRO DETOURS: Describe ONE primary subject, ONE clear physical motion, and ONE cohesive setting over 3.5 to 5.0 seconds. Never stack multi-stage transitions ("starts on hooves, tilts up, dollies back to reveal...") in one 5s clip. Scene 1 MUST clearly establish the user's primary requested subject in medium or wide shot — NEVER substitute an extreme close-up of a single raindrop, soil, hooves, or chainmail link.
+3. LITERAL CORE SUBJECT & ERA FIDELITY: Match the exact requested subject and era (for historic/armored warriors, show plate/mail armored warriors unless modern tanks are explicitly requested; NEVER swap a requested vehicle or setting for an unrelated topic or orbital diagram). NEVER use split-screen, collages, side-by-side comparisons, VS badges, UI cards, tiny map dots, geometric icons, or on-screen text inside visual_prompt.
+4. MOTION & ORIENTATION: Specify one concrete physical motion happening over 3.5-5.0 seconds plus one gentle camera move (e.g. smooth tracking shot, slow push-in, gentle arc pan), composed cleanly for vertical portrait framing (for Shorts/Reels/TikTok) or widescreen framing (for YouTube). Do NOT put aspect ratio numbers like "16:9" or "9:16" in visual_prompt.
+5. STRICT STYLE LOCK & MEDIUM FIDELITY: Obey the provided "Visual style direction" above any conflicting wording:
+   - If Visual style direction is ANIMATED (e.g. animated_explainer_2d, animated_3d_pixar, corporate_vector_25d): describe rich stylized 2D/3D animated scenes, characters, or mechanical cutaways directly illustrating the core topic — NEVER add live-action camera/35mm film/photorealistic buzzwords.
+   - If Visual style direction is REALISTIC (e.g. cinematic_documentary, dark_tech_cyberpunk, retro_analog_35mm, minimal_monochrome): maintain authentic real-world lighting, rich filmic textures, and cinematic realism directly showing real-world subjects — NEVER write "2D flat-design", "vector illustration", "no photorealism", "geometric icon", or "8k"/"octane render".
 
 Return ONLY valid JSON with this structure:
 {
@@ -40,6 +42,57 @@ Return ONLY valid JSON with this structure:
 }
 """
 
+    @staticmethod
+    def _normalize_target_duration(plan: ScenePlan, target_duration: int) -> ScenePlan:
+        """Merge excess scenes when needed and align scene durations cleanly to target_duration."""
+        target_dur = max(3.0, float(target_duration))
+        scenes = sorted(plan.scenes, key=lambda s: s.scene_number)
+        max_clip = 5.0
+        target_count = max(1, math.ceil(target_dur / max_clip))
+        max_allowed_scenes = max(target_count, int(round(target_dur / 3.0)))
+
+        if len(scenes) > max_allowed_scenes:
+            merged = []
+            chunk_size = math.ceil(len(scenes) / target_count)
+            for idx in range(0, len(scenes), chunk_size):
+                chunk = scenes[idx:idx + chunk_size]
+                base = chunk[0].model_copy()
+                base.narration = " ".join(s.narration.strip() for s in chunk if s.narration and s.narration.strip()).strip()
+                onscreen_parts = [s.onscreen_text.strip() for s in chunk if s.onscreen_text and s.onscreen_text.strip()]
+                if onscreen_parts:
+                    base.onscreen_text = onscreen_parts[0]
+                merged.append(base)
+            scenes = merged
+
+        # Allocate durations proportionally while keeping each Wan scene within [1.0, 5.0] when possible
+        raw_total = sum(max(1.0, float(s.duration or 4.0)) for s in scenes)
+        per_clip_cap = max_clip if len(scenes) * max_clip >= target_dur - 0.1 else (target_dur / len(scenes))
+        allocated: list[float] = []
+        for s in scenes:
+            scaled = (max(1.0, float(s.duration or 4.0)) / raw_total) * target_dur
+            allocated.append(round(min(per_clip_cap, max(1.0, scaled)), 1))
+
+        diff = round(target_dur - sum(allocated), 1)
+        if abs(diff) > 0:
+            # Distribute remainder cleanly within per_clip_cap bounds
+            for i in range(len(allocated) - 1, -1, -1):
+                room = round(per_clip_cap - allocated[i], 1) if diff > 0 else round(allocated[i] - 1.0, 1)
+                if room <= 0:
+                    continue
+                delta = min(abs(diff), room)
+                allocated[i] = round(allocated[i] + (delta if diff > 0 else -delta), 1)
+                diff = round(diff - (delta if diff > 0 else -delta), 1)
+                if abs(diff) < 0.05:
+                    break
+            if abs(diff) >= 0.05:
+                allocated[-1] = round(max(1.0, allocated[-1] + diff), 1)
+
+        for idx, (s, dur) in enumerate(zip(scenes, allocated), start=1):
+            s.scene_number = idx
+            s.duration = dur
+        plan.scenes = scenes
+        return plan
+
     async def plan_scenes(
         self,
         script_data: dict,
@@ -48,17 +101,54 @@ Return ONLY valid JSON with this structure:
         topic: str = "",
         description: str = "",
         strategy_data: Optional[dict] = None,
+        reel_format: str = "standard",
+        target_duration: Optional[int] = None,
+        editorial_guidelines: Optional[str] = None,
     ) -> ScenePlan:
         await log_manager.broadcast("Breaking script down into video scenes...", agent="SceneAgent")
         is_vertical = str(platform or "Shorts").lower() in {"shorts", "reels", "tiktok"}
         orientation = "vertical 9:16 portrait framing (keep main subject centered)" if is_vertical else "horizontal 16:9 widescreen framing"
         style_hint = f" Visual style direction: {visual_style}." if visual_style else ""
-        context_lines = [
-            f"Target Platform: {platform} ({orientation}).{style_hint}",
-            "Keep each scene duration between 3.0 and 5.0 seconds.",
-        ]
+        if target_duration and target_duration > 0:
+            est_scenes = max(1, math.ceil(float(target_duration) / 5.0))
+            if reel_format == "quote_reel":
+                context_lines = [
+                    f"Target Platform: {platform} ({orientation}).{style_hint}",
+                    f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (~{est_scenes} atmospheric slow-motion scene(s), up to 5.0s per scene).",
+                    "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines if 2 lines) and set 'narration' to the exact quote text so script coverage holds.",
+                    "Write 'visual_prompt' as moody atmospheric slow-motion cinema with NO text inside the image.",
+                ]
+            elif target_duration <= 5:
+                context_lines = [
+                    f"Target Platform: {platform} ({orientation}).{style_hint}",
+                    f"STRICT TARGET DURATION OVERRIDE: {int(target_duration)}.0 SECONDS TOTAL.",
+                    f"Return EXACTLY 1 scene with \"duration\": {float(target_duration):.1f}, containing all narration from the script cleanly.",
+                ]
+            else:
+                context_lines = [
+                    f"Target Platform: {platform} ({orientation}).{style_hint}",
+                    f"STRICT TARGET DURATION OVERRIDE: {int(target_duration)}.0 SECONDS TOTAL (overrides default 6-10 scene count).",
+                    f"Return {est_scenes} scene(s) (each 3.5 to 5.0 seconds) whose durations sum cleanly to {float(target_duration):.1f} seconds.",
+                ]
+        elif reel_format == "quote_reel":
+            context_lines = [
+                f"Target Platform: {platform} ({orientation}).{style_hint}",
+                "REEL FORMAT: QUOTE REEL — Return EXACTLY 1 atmospheric slow-motion scene of duration 6.0 seconds (or at most 2 scenes totaling 6-8 seconds).",
+                "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines if 2 lines) and set 'narration' to the exact quote text so script coverage holds.",
+                "Write 'visual_prompt' as ONE moody, richly detailed atmospheric slow-motion portrait/cinematic subject (e.g. armored warrior standing in drifting mist with tattered war banners moving in slow wind, subtle rain/embers) with NO text inside the image.",
+            ]
+        else:
+            context_lines = [
+                f"Target Platform: {platform} ({orientation}).{style_hint}",
+                "Keep each scene duration between 3.0 and 5.0 seconds.",
+            ]
         if topic:
             context_lines.append(f"Core Topic: {topic}")
+            from app.services.visual_dna_service import VisualDNAService
+            if VisualDNAService.is_visual_scene_request(topic, description):
+                context_lines.append(
+                    f"LITERAL VISUAL FIDELITY: Every scene (especially Scene 1) must visually show '{topic}' clearly on screen right from frame 1. Never substitute unrelated objects or macro raindrop/soil detours."
+                )
         if description:
             context_lines.append(f"User Creative Brief (STRICTLY FOLLOW STYLE & SUBJECT): {description}")
         if strategy_data:
@@ -68,10 +158,14 @@ Return ONLY valid JSON with this structure:
                 context_lines.append(f"Strategy Angle: {angle}")
             if guidelines:
                 context_lines.append(f"Visual/Format Guidelines: {json.dumps(guidelines)}")
+        if editorial_guidelines:
+            context_lines.append(editorial_guidelines)
         context_lines.append(f"Script Data: {json.dumps(script_data)}")
         user_prompt = "\n".join(context_lines)
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScenePlan)
+        if target_duration and target_duration > 0:
+            validated = self._normalize_target_duration(validated, int(target_duration))
         coverage = validated.validate_script_coverage(script_data)
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully; narration sequence coverage {coverage:.0%}.", agent="SceneAgent")
         return validated

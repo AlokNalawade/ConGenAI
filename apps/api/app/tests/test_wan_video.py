@@ -71,7 +71,7 @@ async def test_scene_agent_passes_platform_and_video_guidance():
             {
                 "scene_number": 1,
                 "duration": 4.0,
-                "narration": "Hook line",
+                "narration": "Test",
                 "visual_description": "Eagle warrior on temple steps",
                 "visual_prompt": "Low-angle slow dolly-in on an eagle warrior on temple steps, cloak swaying in wind",
                 "onscreen_text": "Oxford vs Aztecs",
@@ -257,7 +257,7 @@ async def test_scene_agent_propagates_topic_description_and_strategy():
             {
                 "scene_number": 1,
                 "duration": 4.0,
-                "narration": "Hook line",
+                "narration": "Wings push air down.",
                 "visual_description": "Animated wing cross-section",
                 "visual_prompt": "Smooth slow dolly-in toward a 2D vector wing cutaway with glowing airflow streamlines",
                 "onscreen_text": "How wings lift",
@@ -284,3 +284,394 @@ async def test_scene_agent_propagates_topic_description_and_strategy():
     assert "Visual aerodynamics breakdown" in usr_prompt
     assert "Use clean 2D cutaway diagrams" in usr_prompt
     assert "animated_explainer_2d" in usr_prompt
+
+
+def test_wan_scene_cooldown_env_parsing(monkeypatch):
+    monkeypatch.setenv("WAN_SCENE_COOLDOWN_SECONDS", "12")
+    svc = WanVideoService()
+    assert svc.scene_cooldown_seconds == 12.0
+
+    monkeypatch.setenv("WAN_SCENE_COOLDOWN_SECONDS", "-5")
+    svc_clamped = WanVideoService()
+    assert svc_clamped.scene_cooldown_seconds == 0.0
+
+
+def test_wan_prompt_sanitizer_strips_contradictory_style_terms():
+    realistic_clean = sanitize_video_prompt(
+        "Static hold, minimal 2D flat-design animated illustration, hilltop fort, no photorealism",
+        aspect_ratio="9:16",
+        is_animated=False,
+    )
+    assert "2d flat-design" not in realistic_clean.lower()
+    assert "no photorealism" not in realistic_clean.lower()
+    assert "static hold" not in realistic_clean.lower()
+
+    animated_clean = sanitize_video_prompt(
+        "Live-action film shot, 35mm film grain, aircraft wing cutaway, photorealistic",
+        aspect_ratio="9:16",
+        is_animated=True,
+    )
+    assert "photorealistic" not in animated_clean.lower()
+    assert "live-action" not in animated_clean.lower()
+    assert "35mm film" not in animated_clean.lower()
+
+
+@pytest.mark.asyncio
+async def test_quote_reel_typography_music_and_mux_e2e(tmp_path):
+    import subprocess
+    from app.quality.evaluator import QualityAgent, run_ffprobe_inspection
+    from app.services.kinetic_subtitle_service import KineticSubtitleService
+    from app.services.video_service import VideoService, resolve_background_music, resolve_ffmpeg_exe
+
+    assert (
+        VisualDNAService.choose_style_pack("Warrior discipline", reel_format="quote_reel")
+        == "dark_monochrome_epic"
+    )
+
+    ass_path = tmp_path / "quote.ass"
+    KineticSubtitleService.generate_minimal_quote_ass(
+        "If not you, then who?\nIf not now, then when?",
+        duration=4.0,
+        output_path=str(ass_path),
+        brand_handle="EIGHTFOLDSAGE",
+    )
+    ass_text = ass_path.read_text(encoding="utf-8")
+    assert "IF NOT YOU, THEN WHO?" in ass_text
+    assert "IF NOT NOW, THEN WHEN?" in ass_text
+    assert "E I G H T F O L D S A G E" in ass_text
+    assert "Style: Quote" in ass_text and ",5,90,90,40,1" in ass_text
+
+    bgm_wav = resolve_background_music(
+        music_dir=str(tmp_path / "empty_music"),
+        duration=3.0,
+        generate_fallback_pulse=True,
+    )
+    assert bgm_wav and os.path.exists(bgm_wav)
+    try:
+        ffmpeg_bin = resolve_ffmpeg_exe()
+        in_mp4 = tmp_path / "knight_clip.mp4"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y",
+                "-f", "lavfi", "-i", "color=c=#18181b:s=480x832:d=2",
+                "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+                str(in_mp4),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        svc = VideoService()
+        svc.output_dir = str(tmp_path)
+        out_mp4 = svc.mux_audio(
+            str(in_mp4),
+            audio_path=None,
+            duration=3.5,
+            text="If not you, then who?\nIf not now, then when?",
+            target_size=(1080, 1920),
+            caption_style="quote_minimal",
+            brand_handle="EIGHTFOLDSAGE",
+            background_music_path=bgm_wav,
+        )
+        assert os.path.exists(out_mp4)
+        probe = await run_ffprobe_inspection(out_mp4)
+        assert probe["valid"] is True
+        assert probe["has_video"] is True
+        assert probe["has_audio"] is True
+        assert probe["width"] == 1080 and probe["height"] == 1920
+        assert 3.1 <= probe["duration"] <= 3.9
+    finally:
+        if bgm_wav and os.path.exists(bgm_wav):
+            os.remove(bgm_wav)
+
+
+def test_wan_cpu_offload_auto_and_oom_recovery(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("WAN_HIGH_RES", "true")
+    monkeypatch.delenv("WAN_CPU_OFFLOAD", raising=False)
+    assert WanVideoService().cpu_offload is True
+
+    monkeypatch.setenv("WAN_HIGH_RES", "false")
+    monkeypatch.setenv("WAN_CPU_OFFLOAD", "auto")
+    assert WanVideoService().cpu_offload is False
+
+    monkeypatch.setenv("WAN_HIGH_RES", "true")
+    monkeypatch.setenv("WAN_CPU_OFFLOAD", "false")
+    svc = WanVideoService()
+    assert svc.cpu_offload is False
+
+    call_modes = []
+    unload_calls = []
+    exported = []
+
+    class FakePipe:
+        def __call__(self, **kwargs):
+            call_modes.append(svc.cpu_offload)
+            if len(call_modes) == 1:
+                raise RuntimeError("CUDA error: out of memory")
+            return SimpleNamespace(frames=[["frame0", "frame1"]])
+
+    import sys
+    fake_diffusers_utils = SimpleNamespace(
+        export_to_video=lambda frames, path, fps: (
+            exported.append((len(frames), path, fps)),
+            Path(path).write_bytes(b"RECOVERED_MP4"),
+        )
+    )
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "diffusers.utils", fake_diffusers_utils)
+    monkeypatch.setattr(svc, "_get_or_load_pipeline", lambda: FakePipe())
+    monkeypatch.setattr("app.services.wan_service.unload_wan_pipeline", lambda: unload_calls.append(True))
+
+    out_path = tmp_path / "recovered.mp4"
+    with patch("torch.Generator") as mock_gen, patch("torch.cuda.empty_cache"):
+        mock_gen.return_value.manual_seed.return_value = MagicMock()
+        result_path = svc._generate_sync(
+            prompt="Armored warrior standing in storm",
+            width=704,
+            height=1280,
+            num_frames=81,
+            seed=42,
+            negative_prompt="blurry",
+            output_path=out_path,
+        )
+
+    assert result_path == out_path
+    assert out_path.read_bytes() == b"RECOVERED_MP4"
+    assert call_modes == [False, True]
+    assert svc.cpu_offload is True
+    assert len(unload_calls) == 1
+    assert exported and exported[0][0] == 2
+
+
+@pytest.mark.asyncio
+async def test_visuals_regeneration_deletes_scene_video_and_advances_seed(tmp_path):
+    from sqlalchemy import delete
+    from sqlalchemy.future import select
+    from app.api.v1.pipeline_regeneration import RegenerateBody, regenerate_content
+    from app.db.init_db import init_db
+    from app.db.models import AgentRun, PipelineJobDB, PipelineRun as DBPipelineRun, Scene as DBScene
+
+    await init_db()
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Visual Regen Fresh Seed Test",
+            content_type="Shorts",
+            platform="Shorts",
+            status=WorkflowState.AWAITING_APPROVAL.value,
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        content_id = content.id
+
+        run_id = uuid.uuid4()
+        run = DBPipelineRun(
+            id=run_id,
+            content_id=content_id,
+            status="completed",
+            current_stage=WorkflowState.AWAITING_APPROVAL.value,
+            is_current=True,
+        )
+        db.add(run)
+        await db.flush()
+
+        sc1 = DBScene(
+            content_id=content_id,
+            pipeline_run_id=run_id,
+            scene_number=1,
+            duration=4.0,
+            narration="Shot 1",
+            visual_prompt="Armored warrior walking through fog",
+            status="completed",
+        )
+        db.add(sc1)
+        await db.flush()
+
+        old_clip = tmp_path / "old_scene_1.mp4"
+        old_clip.write_bytes(b"OLD_SCENE_CLIP" * 200)
+        old_final = tmp_path / "old_final.mp4"
+        old_final.write_bytes(b"OLD_FINAL" * 200)
+
+        a_scene = DBAsset(
+            content_id=content_id,
+            scene_id=sc1.id,
+            pipeline_run_id=run_id,
+            asset_type="scene_video",
+            path=str(old_clip),
+            filename="old_scene_1.mp4",
+            mime_type="video/mp4",
+            provider="wan-diffusers",
+            model="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            seed=3043,
+            status="completed",
+        )
+        a_final = DBAsset(
+            content_id=content_id,
+            scene_id=None,
+            pipeline_run_id=run_id,
+            asset_type="video",
+            path=str(old_final),
+            filename="old_final.mp4",
+            mime_type="video/mp4",
+            provider="wan-diffusers",
+            model="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            status="completed",
+        )
+        db.add_all([a_scene, a_final])
+        await db.commit()
+
+        try:
+            res = await regenerate_content(
+                content_id=content_id,
+                body=RegenerateBody(mode="visuals", reason="Want a fresh visual variation"),
+                db=db,
+            )
+            assert res["mode"] == "visuals"
+            await db.refresh(content)
+            assert (content.metadata_json or {}).get("seed_offset") == 1000
+            assert not old_clip.exists()
+            assert not old_final.exists()
+
+            remaining = (
+                await db.execute(select(DBAsset).filter(DBAsset.pipeline_run_id == run_id))
+            ).scalars().all()
+            assert remaining == []
+
+            # Verify next Wan render picks up seed_offset=1000 instead of reusing old seed
+            ctx = WorkflowContext(
+                content_id=content_id,
+                title=content.title,
+                platform="Shorts",
+                pipeline_run_id=run_id,
+                seed_offset=1000,
+                scene_assets={
+                    1: {
+                        "scene_id": sc1.id,
+                        "duration": 4.0,
+                        "narration": "Shot 1",
+                        "visual_prompt": "Armored warrior walking through fog",
+                        "image_path": None,
+                        "audio_path": None,
+                    }
+                },
+            )
+            mock_wan = MagicMock()
+            mock_wan.model_id = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+            mock_wan.scene_cooldown_seconds = 0
+            mock_wan.generate = AsyncMock(return_value={"path": str(tmp_path / "new_sc1.mp4"), "width": 480, "height": 832})
+            mock_wan.unload = MagicMock()
+            (tmp_path / "new_sc1.mp4").write_bytes(b"NEW_SCENE" * 200)
+            muxed = tmp_path / "muxed.mp4"
+            muxed.write_bytes(b"MUXED" * 200)
+            final_mp4 = tmp_path / "final.mp4"
+            final_mp4.write_bytes(b"FINAL" * 200)
+
+            pipeline = ContentPipeline(
+                model_manager=ModelManager.for_profile("5090"),
+                model_router=ModelRouter.for_profile("5090"),
+            )
+            with (
+                patch("app.workflows.content_pipeline.WanVideoService", return_value=mock_wan),
+                patch("app.services.video_service.VideoService.mux_audio", return_value=str(muxed)),
+                patch("app.agents.video.VideoAgent.assemble_final", new_callable=AsyncMock, return_value=str(final_mp4)),
+                patch.object(pipeline, "_generate_render_thumbnails", new_callable=AsyncMock),
+            ):
+                await pipeline._run_wan_render_step(ctx, db)
+
+            mock_wan.generate.assert_awaited_once()
+            used_seed = mock_wan.generate.call_args.kwargs["seed"]
+            assert used_seed >= 1000
+        finally:
+            await db.execute(delete(AgentRun).where(AgentRun.content_id == content_id))
+            await db.execute(delete(DBAsset).where(DBAsset.content_id == content_id))
+            await db.execute(delete(DBScene).where(DBScene.content_id == content_id))
+            await db.execute(delete(PipelineJobDB).where(PipelineJobDB.content_id == content_id))
+            await db.execute(delete(DBPipelineRun).where(DBPipelineRun.content_id == content_id))
+            await db.execute(delete(DBContent).where(DBContent.id == content_id))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_subject_first_prompt_focus_and_visual_literal_lock():
+    from app.agents.script import ScriptAgent
+
+    assert VisualDNAService.is_visual_scene_request("Space shuttle entering the moon's orbit") is True
+    assert VisualDNAService.is_visual_scene_request("Shivaji Maharaj on a horse with his soldiers") is True
+    assert VisualDNAService.is_visual_scene_request("How aeroplanes work ?") is False
+    assert VisualDNAService.is_visual_scene_request("Oxford vs The Aztecs") is False
+
+    base = "Armored medieval knights standing in heavy rain on a muddy battlefield, slow camera push-in"
+    dna = VisualDNAService.decorate_prompt(base, style_pack_name="cinematic_documentary")
+    assert dna["positive_prompt"].startswith("Armored medieval knights")
+
+    bloated = (
+        "Hard cut to Armored knights marching in rain through mud puddles, "
+        + ", ".join([f"detail descriptor {i}" for i in range(45)])
+    )
+    sanitized = sanitize_video_prompt(bloated, aspect_ratio="9:16", is_animated=False)
+    assert "hard cut to" not in sanitized.lower()
+    assert sanitized.lower().startswith("armored knights marching")
+    assert len(sanitized.split()) <= 78
+
+    script_agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        script_agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "The space shuttle glides smoothly into lunar orbit.",
+            "body": "Moonlight gleams across dark heat-shield tiles.",
+            "cta": "",
+            "estimated_duration": 10,
+        },
+    ) as mock_script:
+        await script_agent.generate_script(
+            research_data={"summary": "Orbital mechanics"},
+            platform="Reels",
+            topic="Space shuttle entering the moon's orbit",
+            target_duration=10,
+        )
+    _, script_usr = mock_script.call_args.args[:2]
+    assert "LITERAL VISUAL SUBJECT LOCK" in script_usr
+    assert "AT MOST 12-18 words" in script_usr
+
+    scene_agent = SceneAgent(model="qwen3.8:27b")
+    with patch.object(
+        scene_agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "scenes": [
+                {
+                    "scene_number": 1,
+                    "duration": 5.0,
+                    "narration": "The space shuttle glides smoothly into lunar orbit.",
+                    "visual_description": "Space shuttle orbiting cratered Moon",
+                    "visual_prompt": "Space shuttle orbiter gliding silently over cratered Moon horizon in starlit space, slow tracking shot",
+                    "onscreen_text": "Lunar Orbit",
+                },
+                {
+                    "scene_number": 2,
+                    "duration": 5.0,
+                    "narration": "Moonlight gleams across dark heat-shield tiles.",
+                    "visual_description": "Close orbit pass over lunar craters",
+                    "visual_prompt": "Space shuttle orbiter banks gently above moonlit lunar craters, soft sun rim light",
+                    "onscreen_text": "Moonlight on steel",
+                },
+            ]
+        },
+    ) as mock_scene:
+        plan = await scene_agent.plan_scenes(
+            script_data={"hook": "The space shuttle glides smoothly into lunar orbit.", "body": "Moonlight gleams across dark heat-shield tiles.", "cta": ""},
+            platform="Reels",
+            visual_style="cinematic_documentary",
+            topic="Space shuttle entering the moon's orbit",
+            target_duration=10,
+        )
+    _, scene_usr = mock_scene.call_args.args[:2]
+    assert "LITERAL VISUAL FIDELITY" in scene_usr
+    assert len(plan.scenes) == 2

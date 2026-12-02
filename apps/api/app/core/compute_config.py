@@ -67,7 +67,7 @@ class ComputeConfig(BaseModel):
 
 
 def load_compute_config() -> ComputeConfig:
-    profile = os.getenv("PROFILE", "5090").lower()
+    profile = os.getenv("PROFILE", "").lower()
     is_dev = os.getenv("DEV_MODE", "true").lower() in ("true", "1", "yes")
     allow_ephemeral = os.getenv("ALLOW_EPHEMERAL_JOBS", "false").lower() in ("true", "1", "yes")
     img_conc = int(os.getenv("IMAGE_CONCURRENCY", "2"))

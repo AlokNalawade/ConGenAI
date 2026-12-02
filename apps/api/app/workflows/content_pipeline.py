@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import logging
 import asyncio
@@ -10,6 +11,7 @@ from sqlalchemy import update
 from app.workflows.workflow_state import WorkflowState, update_workflow_state
 from app.workflows.workflow_context import WorkflowContext
 from app.workflows.retry import retry_async
+from app.workflows.cancellation import PipelineCancelledError, ensure_not_cancelled, is_cancelled_sync
 
 from app.db.models import (
     Content as DBContent,
@@ -184,6 +186,7 @@ class ContentPipeline:
                     "video_prompt": vid_a.prompt if vid_a else None,
                     "video_provider": vid_a.provider if vid_a else None,
                     "video_model": vid_a.model if vid_a else None,
+                    "video_seed": vid_a.seed if vid_a else None,
                 }
 
     async def _find_artifact(self, db, model_cls, content_id, run_id, status):
@@ -269,14 +272,54 @@ class ContentPipeline:
         ctx.description = content.description or ""
         ctx.platform = content.platform or "Shorts"
         ctx.idea_id = content.idea_id
+        raw_target_dur = content.target_duration
+        if not raw_target_dur and isinstance(content.metadata_json, dict):
+            raw_target_dur = content.metadata_json.get("target_duration")
+        if raw_target_dur:
+            try:
+                parsed_dur = int(raw_target_dur)
+                if parsed_dur > 0:
+                    ctx.target_duration = max(3, min(180, parsed_dur))
+            except (TypeError, ValueError):
+                pass
+        title_desc_lower = f"{ctx.title} {ctx.description}".lower()
+        inferred_quote_reel = bool(
+            str(content.content_type or "").strip().lower() in {"quote reel", "quote_reel"}
+            or re.search(
+                r"\b(?:motivational|stoic|inspirational|discipline|dark)\s+quote\b|\bquote\s+(?:reel|video|with\s+background)\b",
+                title_desc_lower,
+            )
+        )
+        if inferred_quote_reel:
+            ctx.reel_format = "quote_reel"
         if content.metadata_json:
             ctx.strategy_dna = content.metadata_json
             if ctx.strategy_dna.get("target_audience"):
                 ctx.target_audience = ctx.strategy_dna["target_audience"]
-            if "enable_voice" in ctx.strategy_dna:
+            if ctx.strategy_dna.get("reel_format") and not inferred_quote_reel:
+                ctx.reel_format = str(ctx.strategy_dna["reel_format"])
+            if ctx.strategy_dna.get("brand_handle"):
+                ctx.brand_handle = str(ctx.strategy_dna["brand_handle"]).strip() or None
+            if ctx.reel_format == "quote_reel" and "voice" not in title_desc_lower and "narrat" not in title_desc_lower:
+                ctx.enable_voice = False
+            elif "enable_voice" in ctx.strategy_dna:
                 ctx.enable_voice = bool(ctx.strategy_dna["enable_voice"])
             elif "include_narration" in ctx.strategy_dna:
                 ctx.enable_voice = bool(ctx.strategy_dna["include_narration"])
+            elif ctx.reel_format == "quote_reel":
+                ctx.enable_voice = False
+            try:
+                ctx.seed_offset = int(ctx.strategy_dna.get("seed_offset") or 0)
+            except (TypeError, ValueError):
+                ctx.seed_offset = 0
+            raw_sc_offsets = ctx.strategy_dna.get("scene_seed_offsets")
+            if isinstance(raw_sc_offsets, dict):
+                ctx.scene_seed_offsets = {
+                    int(k): int(v) for k, v in raw_sc_offsets.items()
+                    if str(k).isdigit() and isinstance(v, (int, float))
+                }
+        elif ctx.reel_format == "quote_reel":
+            ctx.enable_voice = False
 
         # Issue #2: Distinguish start_new_run vs resume_run
         if resume and pipeline_run_id:
@@ -401,33 +444,41 @@ class ContentPipeline:
                     await log_manager.broadcast("⏩ [Resume] Valid final video asset found on disk. Skipping Render step.", agent="ContentPipeline")
 
             # STEP 1: RESEARCH
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_research:
                 await self._run_research_step(ctx, db)
 
             # STEP 2: STRATEGY
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_strategy:
                 await self._run_strategy_step(ctx, db)
 
             # STEP 3: SCRIPT
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_script:
                 await self._run_script_step(ctx, db)
 
             # STEP 4: SCENES
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_scenes:
                 await self._run_scenes_step(ctx, db)
 
             # STEP 5: MEDIA (Images & Voice - Granular scene level)
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_render:
                 await self._run_media_step(ctx, db)
 
             # STEP 6: RENDER (Video Assembly)
+            await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_render:
                 await self._run_render_step(ctx, db)
 
             # STEP 7: QUALITY CHECK
+            await ensure_not_cancelled(str(content_id), db, run_id)
             await self._run_quality_step(ctx, db)
 
             # STEP 8: TRANSITION TO AWAITING APPROVAL
+            await ensure_not_cancelled(str(content_id), db, run_id)
             await update_workflow_state(
                 db,
                 content_id,
@@ -452,9 +503,38 @@ class ContentPipeline:
                 agent="ContentPipeline"
             )
 
-        except (Exception, asyncio.CancelledError) as e:
-            err_msg = str(e).strip() or f"{type(e).__name__}: pipeline cancelled or timed out"
-            logger.error(f"Pipeline execution failed for content {content_id}: {err_msg}", exc_info=not isinstance(e, asyncio.CancelledError))
+        except (PipelineCancelledError, asyncio.CancelledError) as cancel_exc:
+            cancel_msg = str(cancel_exc).strip() or "Stopped by user"
+            logger.info(f"Pipeline stopped/cancelled for content {content_id}: {cancel_msg}")
+            ctx.add_error("CANCELLED", cancel_msg)
+            ctx.current_state = WorkflowState.CANCELLED
+
+            try:
+                from app.services.wan_service import unload_wan_pipeline
+                unload_wan_pipeline()
+            except Exception:
+                pass
+
+            try:
+                pipeline_run.status = "cancelled"
+                pipeline_run.error = cancel_msg
+                pipeline_run.is_current = False
+                await db.commit()
+                await update_workflow_state(db, content_id, WorkflowState.CANCELLED, force=True)
+            except Exception as db_err:
+                logger.warning(f"Failed to persist pipeline cancelled state for {content_id}: {db_err}")
+            try:
+                await log_manager.broadcast(
+                    f"🛑 Pipeline stopped: {cancel_msg}",
+                    agent="ContentPipeline"
+                )
+            except Exception:
+                pass
+            raise
+
+        except Exception as e:
+            err_msg = str(e).strip() or f"{type(e).__name__}: pipeline failed"
+            logger.error(f"Pipeline execution failed for content {content_id}: {err_msg}", exc_info=True)
             ctx.add_error("PIPELINE", err_msg)
             ctx.current_state = WorkflowState.FAILED
 
@@ -463,7 +543,7 @@ class ContentPipeline:
                 pipeline_run.error = err_msg
                 pipeline_run.is_current = False
                 await db.commit()
-                await update_workflow_state(db, content_id, WorkflowState.FAILED)
+                await update_workflow_state(db, content_id, WorkflowState.FAILED, force=True)
             except Exception as db_err:
                 logger.warning(f"Failed to persist pipeline failure state for {content_id}: {db_err}")
             try:
@@ -473,7 +553,7 @@ class ContentPipeline:
                 )
             except Exception:
                 pass
-            if raise_on_failure or isinstance(e, asyncio.CancelledError):
+            if raise_on_failure:
                 raise
         finally:
             try:
@@ -556,6 +636,14 @@ class ContentPipeline:
         await self.model_manager.ensure_loaded(strategy_model)
         agent = StrategyAgent(model=strategy_model)
 
+        from app.services.visual_dna_service import VisualDNAService
+        requested_pack = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
+        resolved_style = VisualDNAService.choose_style_pack(
+            ctx.title,
+            requested_pack=requested_pack,
+            description=ctx.description,
+            reel_format=ctx.reel_format,
+        )
         research_dict = ctx.research.model_dump() if ctx.research else {}
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "STRATEGY", "StrategyAgent", provider=compute_config.llm.provider, model=strategy_model, pipeline_run_id=ctx.pipeline_run_id):
@@ -565,6 +653,9 @@ class ContentPipeline:
                     platform=ctx.platform,
                     strategy_dna=ctx.strategy_dna,
                     description=ctx.description,
+                    visual_style=resolved_style,
+                    reel_format=ctx.reel_format,
+                    target_duration=ctx.target_duration,
                 )
         ctx.strategy = strategy_res
         if _is_verbose_dev_logs():
@@ -613,6 +704,8 @@ class ContentPipeline:
                     description=ctx.description,
                     strategy_data=strategy_dict,
                     editorial_guidelines=editorial_guidelines,
+                    reel_format=ctx.reel_format,
+                    target_duration=ctx.target_duration,
                 )
                 if _is_verbose_dev_logs():
                     guidelines_note = f"\nEditorial Guidelines Applied:\n{editorial_guidelines}" if editorial_guidelines else ""
@@ -625,17 +718,19 @@ class ContentPipeline:
                         agent="ScriptAgent",
                     )
 
-                # Run pre-render viral & retention gate in live mode and rewrite once if needed
-                if not os.getenv("TESTING"):
+                # Run pre-render viral & retention gate in live mode and rewrite once if needed (skip for <=12s ultra-short / quote reels)
+                is_ultra_short = bool(ctx.target_duration and ctx.target_duration <= 12)
+                if not os.getenv("TESTING") and ctx.reel_format != "quote_reel" and not is_ultra_short:
                     try:
                         from app.agents.viral_evaluator import ViralEvaluatorAgent, ViralDecision
                         evaluator = ViralEvaluatorAgent(model=script_model)
                         full_text = f"{script_res.hook}\n{script_res.body}\n{script_res.cta}"
+                        eval_target_dur = ctx.target_duration or script_res.estimated_duration or 45
                         viral_score = await evaluator.evaluate_script(
                             title=ctx.title,
                             hook=script_res.hook,
                             script_text=full_text,
-                            target_duration=script_res.estimated_duration or 45,
+                            target_duration=eval_target_dur,
                         )
                         if _is_verbose_dev_logs():
                             await log_manager.broadcast(
@@ -664,6 +759,8 @@ class ContentPipeline:
                                 strategy_data=strategy_dict,
                                 editorial_guidelines=editorial_guidelines,
                                 critique_feedback=feedback,
+                                reel_format=ctx.reel_format,
+                                target_duration=ctx.target_duration,
                             )
                             if _is_verbose_dev_logs():
                                 await log_manager.broadcast(
@@ -702,11 +799,16 @@ class ContentPipeline:
         agent = SceneAgent(model=scene_model)
         
         from app.services.visual_dna_service import VisualDNAService
+        from app.services.editorial_memory import EditorialMemoryService
+        editorial_guidelines = EditorialMemoryService.get_instance().get_editorial_guidelines()
         script_dict = ctx.script.model_dump() if ctx.script else {}
         strategy_dict = ctx.strategy.model_dump() if ctx.strategy else None
         requested_style = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
         resolved_style = VisualDNAService.choose_style_pack(
-            ctx.title, requested_pack=requested_style, description=ctx.description
+            ctx.title,
+            requested_pack=requested_style,
+            description=ctx.description,
+            reel_format=ctx.reel_format,
         )
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "SCENES", "SceneAgent", provider=compute_config.llm.provider, model=scene_model, pipeline_run_id=ctx.pipeline_run_id):
@@ -717,10 +819,13 @@ class ContentPipeline:
                     topic=ctx.title,
                     description=ctx.description,
                     strategy_data=strategy_dict,
+                    reel_format=ctx.reel_format,
+                    target_duration=ctx.target_duration,
+                    editorial_guidelines=editorial_guidelines,
                 )
 
         # Validate ScenePlan consistency
-        target_dur = ctx.script.estimated_duration if ctx.script else None
+        target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
         scene_plan.validate_consistency(target_duration=target_dur)
         ctx.scene_plan = scene_plan
         if _is_verbose_dev_logs():
@@ -798,7 +903,10 @@ class ContentPipeline:
         broll_service = BRollService()
         requested_pack = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
         style_pack_name = VisualDNAService.choose_style_pack(
-            ctx.title, requested_pack=requested_pack, description=ctx.description
+            ctx.title,
+            requested_pack=requested_pack,
+            description=ctx.description,
+            reel_format=ctx.reel_format,
         )
         if _is_verbose_dev_logs():
             await log_manager.broadcast(
@@ -807,6 +915,7 @@ class ContentPipeline:
             )
 
         async def _process_scene_assets(scene_num: int, scene_db_id: uuid.UUID, prompt: str, narration: str, scene_dur: float):
+            await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
             # Check B-roll anti-repetition matching
             should_broll, broll_clip = broll_service.should_use_broll(prompt)
             if should_broll and broll_clip:
@@ -851,20 +960,23 @@ class ContentPipeline:
             else:
                 async with self.semaphores.tts:
                     async with AgentTracker(db, ctx.content_id, "ASSETS_VOICE", "VoiceAgent", provider=compute_config.tts.provider, model=compute_config.tts.model, pipeline_run_id=ctx.pipeline_run_id):
+                        import re as _re
+                        clean_narration = _re.sub(r"\[[^\]]{1,40}\]", "", narration or "").strip() or ctx.title
                         if _is_verbose_dev_logs():
                             await log_manager.broadcast(
-                                f"🗣️ Scene {scene_num} TTS prompt: {narration}",
+                                f"🗣️ Scene {scene_num} TTS prompt: {clean_narration}",
                                 agent="VoiceAgent",
                             )
-                        audio_path = await voice_agent.generate_voice(text=narration)
+                        audio_path = await voice_agent.generate_voice(text=clean_narration)
 
                 actual_duration = scene_dur
                 if audio_path and os.path.exists(audio_path):
                     from app.services.video_service import probe_media_duration
                     probed = probe_media_duration(audio_path)
                     if probed > 0:
-                        # Ensure scene duration always covers full spoken audio without truncation
-                        actual_duration = round(probed + 0.25, 2)
+                        # Ensure scene duration covers spoken audio and preserves explicit target_duration when set
+                        min_scene_dur = scene_dur if ctx.target_duration else 0.0
+                        actual_duration = max(min_scene_dur, round(probed + 0.25, 2))
 
             return scene_num, scene_db_id, prompt, img_path, audio_path, actual_duration, existing_img is not None, existing_aud is not None
 
@@ -888,7 +1000,7 @@ class ContentPipeline:
                 continue
 
             scene_num, scene_db_id, prompt, img_path, audio_path, actual_duration, had_img, had_aud = res
-            prev_video_path = ctx.scene_assets.get(scene_num, {}).get("video_path")
+            prev_scene_data = dict(ctx.scene_assets.get(scene_num, {}))
             ctx.scene_assets[scene_num] = {}
 
             if not had_img and img_path:
@@ -933,9 +1045,9 @@ class ContentPipeline:
                 )
                 db.add(audio_asset)
 
-            existing_vid = next(
+            existing_vid_asset = next(
                 (
-                    a.path
+                    a
                     for a in existing_assets
                     if a.scene_id == scene_db_id
                     and a.asset_type == "scene_video"
@@ -946,6 +1058,7 @@ class ContentPipeline:
                 None,
             )
             scene_record = next((sc for sc in db_scenes if sc.scene_number == scene_num), None)
+            prev_video_path = prev_scene_data.get("video_path")
             ctx.scene_assets[scene_num] = {
                 "scene_id": scene_db_id,
                 "duration": actual_duration,
@@ -954,7 +1067,11 @@ class ContentPipeline:
                 "visual_prompt": scene_record.visual_prompt if scene_record else prompt,
                 "image_path": img_path,
                 "audio_path": audio_path,
-                "video_path": prev_video_path or existing_vid,
+                "video_path": prev_video_path or (existing_vid_asset.path if existing_vid_asset else None),
+                "video_prompt": prev_scene_data.get("video_prompt") or (existing_vid_asset.prompt if existing_vid_asset else None),
+                "video_provider": prev_scene_data.get("video_provider") or (existing_vid_asset.provider if existing_vid_asset else None),
+                "video_model": prev_scene_data.get("video_model") or (existing_vid_asset.model if existing_vid_asset else None),
+                "video_seed": prev_scene_data.get("video_seed") if prev_scene_data.get("video_seed") is not None else (existing_vid_asset.seed if existing_vid_asset else None),
             }
 
         await db.commit()
@@ -983,6 +1100,7 @@ class ContentPipeline:
         async with self.semaphores.ffmpeg:
             async with AgentTracker(db, ctx.content_id, "RENDER", "VideoAgent", provider="ffmpeg", model="local-h264", pipeline_run_id=ctx.pipeline_run_id):
                 for sc_num in sorted_scenes:
+                    await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                     data = ctx.scene_assets[sc_num]
                     img_path = data["image_path"]
                     audio_path = data["audio_path"]
@@ -1098,28 +1216,57 @@ class ContentPipeline:
         target_size = (1080, 1920) if is_vertical else (1920, 1080)
 
         from app.services.visual_dna_service import VisualDNAService
+        from app.services.video_service import resolve_background_music
         requested_pack = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
         style_pack_name = VisualDNAService.choose_style_pack(
-            ctx.title, requested_pack=requested_pack, description=ctx.description
+            ctx.title,
+            requested_pack=requested_pack,
+            description=ctx.description,
+            reel_format=ctx.reel_format,
         )
         style_pack = VisualDNAService.get_style_pack(style_pack_name)
+        caption_style = "quote_minimal" if ctx.reel_format == "quote_reel" else "kinetic"
+        pref_track = ctx.strategy_dna.get("background_music") if isinstance(ctx.strategy_dna, dict) else None
+        is_test_mode = os.getenv("TESTING", "").lower() in ("true", "1", "yes")
+        bgm_path = None
+        if not is_test_mode:
+            max_scene_dur = max([float(ctx.scene_assets[s].get("duration") or 5.0) for s in sorted_scenes] or [6.0])
+            bgm_path = resolve_background_music(
+                preferred_track=pref_track,
+                duration=max_scene_dur,
+                generate_fallback_pulse=(ctx.reel_format == "quote_reel" or not ctx.enable_voice),
+            )
 
         try:
             async with self.semaphores.image_gpu:
                 async with self.semaphores.ffmpeg:
                     async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider="wan-diffusers", model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
-                        for sc_num in sorted_scenes:
+                        raw_cooldown = getattr(service, "scene_cooldown_seconds", 0)
+                        cooldown_secs = float(raw_cooldown) if isinstance(raw_cooldown, (int, float)) else 0.0
+                        total_scenes = len(sorted_scenes)
+                        for idx, sc_num in enumerate(sorted_scenes):
+                            await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                             data = ctx.scene_assets[sc_num]
                             raw_prompt = data.get("visual_prompt") or data.get("narration") or ctx.title
                             dna = VisualDNAService.decorate_prompt(raw_prompt, style_pack_name=style_pack.name)
                             duration = max(1.0, float(data.get("duration") or 5.0))
-                            scene_seed = int(dna.get("seed", 42)) + int(sc_num)
+                            total_seed_offset = int(ctx.seed_offset or 0) + int(ctx.scene_seed_offsets.get(int(sc_num), 0) or 0)
+                            scene_seed = int(dna.get("seed", 42)) + int(sc_num) + total_seed_offset
                             display_text = data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
-                            sanitized_prompt = sanitize_video_prompt(dna["positive_prompt"], aspect_ratio=aspect_ratio)
+                            is_animated = VisualDNAService.is_animated_pack(style_pack.name)
+                            sanitized_prompt = sanitize_video_prompt(
+                                dna["positive_prompt"],
+                                aspect_ratio=aspect_ratio,
+                                is_animated=is_animated,
+                            )
                             neg_prompt = dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT
 
-                            # Reuse only when the saved prompt and renderer provenance match this scene.
+                            # Reuse only when prompt, renderer provenance, and seed match this scene.
                             existing_scene_vid = data.get("video_path")
+                            seed_matches = (
+                                data.get("video_seed") == scene_seed
+                                or (data.get("video_seed") is None and total_seed_offset == 0)
+                            )
                             reusable = (
                                 existing_scene_vid
                                 and os.path.isfile(existing_scene_vid)
@@ -1127,6 +1274,7 @@ class ContentPipeline:
                                 and data.get("video_prompt") == sanitized_prompt
                                 and data.get("video_provider") == "wan-diffusers"
                                 and data.get("video_model") == service.model_id
+                                and seed_matches
                             )
                             if reusable:
                                 await log_manager.broadcast(
@@ -1160,6 +1308,7 @@ class ContentPipeline:
                                 aspect_ratio=aspect_ratio,
                                 seed=scene_seed,
                                 negative_prompt=neg_prompt,
+                                cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
                             )
                             scene_vid = result["path"]
                             try:
@@ -1187,11 +1336,15 @@ class ContentPipeline:
                                 duration,
                                 display_text,
                                 target_size,
+                                caption_style=caption_style,
+                                brand_handle=ctx.brand_handle,
+                                background_music_path=bgm_path,
                             )
                             data["video_path"] = scene_vid
                             data["video_prompt"] = sanitized_prompt
                             data["video_provider"] = "wan-diffusers"
                             data["video_model"] = service.model_id
+                            data["video_seed"] = scene_seed
                             scene_video_paths.append(scene_vid)
 
                             if data.get("scene_id"):
@@ -1209,11 +1362,27 @@ class ContentPipeline:
                                         provider="wan-diffusers",
                                         model=service.model_id,
                                         prompt=sanitized_prompt,
+                                        seed=scene_seed,
                                         status="completed",
                                     )
                                     db.add(scene_asset)
                                     await db.commit()
 
+                            if cooldown_secs > 0 and idx < total_scenes - 1 and not os.getenv("TESTING"):
+                                try:
+                                    import torch
+                                    if torch.cuda.is_available():
+                                        torch.cuda.empty_cache()
+                                except Exception:
+                                    pass
+                                await log_manager.broadcast(
+                                    f"❄️ Scene {sc_num}: GPU/PSU cooldown pause ({cooldown_secs:.0f}s)...",
+                                    agent="WanVideoAgent",
+                                )
+                                await asyncio.sleep(cooldown_secs)
+                                await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+
+                        await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                         final_path = await video_agent.assemble_final(scene_video_paths)
         finally:
             service.unload()
@@ -1252,6 +1421,7 @@ class ContentPipeline:
         async with self.semaphores.ffmpeg:
             async with AgentTracker(db, ctx.content_id, "RENDER", "HiggsfieldVideoAgent", provider="higgsfield", model=service.model, pipeline_run_id=ctx.pipeline_run_id):
                 for sc_num in sorted_scenes:
+                    await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                     data = ctx.scene_assets[sc_num]
                     prompt = data.get("visual_prompt") or data.get("narration") or ctx.title
                     duration = max(5, min(15, int(round(data.get("duration", 5.0)))))

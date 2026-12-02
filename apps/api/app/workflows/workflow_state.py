@@ -26,20 +26,21 @@ class WorkflowState(str, Enum):
     PUBLISHED = "published"
     ANALYTICS = "analyzing_performance"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 # Map of valid target states for each current state
 VALID_TRANSITIONS: Dict[WorkflowState, Set[WorkflowState]] = {
-    WorkflowState.IDEA: {WorkflowState.RESEARCH, WorkflowState.FAILED},
-    WorkflowState.RESEARCH: {WorkflowState.STRATEGY, WorkflowState.SCRIPT, WorkflowState.FAILED},
-    WorkflowState.STRATEGY: {WorkflowState.SCRIPT, WorkflowState.FAILED},
-    WorkflowState.SCRIPT: {WorkflowState.SCENES, WorkflowState.FAILED},
-    WorkflowState.SCENES: {WorkflowState.ASSETS, WorkflowState.FAILED},
-    WorkflowState.ASSETS: {WorkflowState.VOICE, WorkflowState.RENDER, WorkflowState.FAILED},
-    WorkflowState.VOICE: {WorkflowState.RENDER, WorkflowState.FAILED},
-    WorkflowState.RENDER: {WorkflowState.QUALITY_CHECK, WorkflowState.FAILED},
-    WorkflowState.QUALITY_CHECK: {WorkflowState.AWAITING_APPROVAL, WorkflowState.APPROVED, WorkflowState.FAILED},
-    WorkflowState.AWAITING_APPROVAL: {WorkflowState.APPROVED, WorkflowState.RESEARCH, WorkflowState.STRATEGY, WorkflowState.SCRIPT, WorkflowState.SCENES, WorkflowState.ASSETS, WorkflowState.VOICE, WorkflowState.FAILED},
-    WorkflowState.APPROVED: {WorkflowState.PUBLISHED, WorkflowState.FAILED},
+    WorkflowState.IDEA: {WorkflowState.RESEARCH, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.RESEARCH: {WorkflowState.STRATEGY, WorkflowState.SCRIPT, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.STRATEGY: {WorkflowState.SCRIPT, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.SCRIPT: {WorkflowState.SCENES, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.SCENES: {WorkflowState.ASSETS, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.ASSETS: {WorkflowState.VOICE, WorkflowState.RENDER, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.VOICE: {WorkflowState.RENDER, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.RENDER: {WorkflowState.QUALITY_CHECK, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.QUALITY_CHECK: {WorkflowState.AWAITING_APPROVAL, WorkflowState.APPROVED, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.AWAITING_APPROVAL: {WorkflowState.APPROVED, WorkflowState.RESEARCH, WorkflowState.STRATEGY, WorkflowState.SCRIPT, WorkflowState.SCENES, WorkflowState.ASSETS, WorkflowState.VOICE, WorkflowState.FAILED, WorkflowState.CANCELLED},
+    WorkflowState.APPROVED: {WorkflowState.PUBLISHED, WorkflowState.RESEARCH, WorkflowState.ASSETS, WorkflowState.FAILED},
     WorkflowState.PUBLISHED: {WorkflowState.ANALYTICS, WorkflowState.FAILED},
     WorkflowState.ANALYTICS: set(),
     WorkflowState.FAILED: {
@@ -50,8 +51,20 @@ VALID_TRANSITIONS: Dict[WorkflowState, Set[WorkflowState]] = {
         WorkflowState.ASSETS,
         WorkflowState.VOICE,
         WorkflowState.RENDER,
-        WorkflowState.QUALITY_CHECK
-    }
+        WorkflowState.QUALITY_CHECK,
+        WorkflowState.CANCELLED,
+    },
+    WorkflowState.CANCELLED: {
+        WorkflowState.RESEARCH,
+        WorkflowState.STRATEGY,
+        WorkflowState.SCRIPT,
+        WorkflowState.SCENES,
+        WorkflowState.ASSETS,
+        WorkflowState.VOICE,
+        WorkflowState.RENDER,
+        WorkflowState.QUALITY_CHECK,
+        WorkflowState.FAILED,
+    },
 }
 
 def can_transition(from_state: str, to_state: str) -> bool:
