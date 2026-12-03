@@ -17,6 +17,11 @@ class WorkflowContext:
     target_duration: Optional[int] = None
     enable_voice: bool = True
     audio_mode: str = "hybrid"
+    enable_music: bool = True
+    enable_sfx: bool = True
+    music_style: str = "auto"
+    music_track: Optional[str] = None
+    voice_name: Optional[str] = None
     reel_format: str = "standard"
     brand_handle: Optional[str] = None
     pipeline_run_id: Optional[uuid.UUID] = None

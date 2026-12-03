@@ -1,12 +1,16 @@
+import logging
 import os
 import uuid
 import shutil
 import subprocess
 from functools import lru_cache
+from typing import Optional
 import ffmpeg
 import imageio_ffmpeg
 from app.services.subtitle_service import SubtitleService
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -116,17 +120,24 @@ def resolve_background_music(
     duration: float = 6.0,
     generate_fallback_pulse: bool = False,
 ) -> str | None:
-    """Find a local audio track in assets/music or synthesize a dark ambient pulse via FFmpeg."""
+    """Find a local audio track in assets/music (or data/library/music) or synthesize a continuous dark pulse."""
     import random
 
-    target_dir = music_dir or os.path.join(settings.ASSETS_DIR, "music")
-    os.makedirs(target_dir, exist_ok=True)
-    exts = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg")
-    tracks = [
-        os.path.join(target_dir, f)
-        for f in sorted(os.listdir(target_dir))
-        if f.lower().endswith(exts) and os.path.isfile(os.path.join(target_dir, f))
+    search_dirs = [music_dir] if music_dir else [
+        os.path.join(settings.ASSETS_DIR, "music"),
+        os.path.join(os.path.dirname(os.path.dirname(settings.ASSETS_DIR)), "library", "music"),
     ]
+    exts = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg")
+    tracks: list[str] = []
+    for target_dir in search_dirs:
+        if not target_dir:
+            continue
+        os.makedirs(target_dir, exist_ok=True)
+        tracks.extend(
+            os.path.join(target_dir, f)
+            for f in sorted(os.listdir(target_dir))
+            if f.lower().endswith(exts) and os.path.isfile(os.path.join(target_dir, f))
+        )
     if tracks:
         if preferred_track:
             match = next((t for t in tracks if preferred_track.lower() in os.path.basename(t).lower()), None)
@@ -248,8 +259,10 @@ class VideoService:
         brand_handle: str = None,
         background_music_path: str = None,
         music_volume: float = 0.22,
+        sfx_path: str = None,
+        sfx_volume: float = 0.42,
     ) -> str:
-        """Scale/encode a generated video clip with optional narration, background music, and subtitles."""
+        """Scale/encode a generated video clip with optional narration, realistic SFX, music, and subtitles."""
         filename = f"muxed_{uuid.uuid4()}.mp4"
         filepath = os.path.join(self.output_dir, filename)
         target_w, target_h = target_size
@@ -303,32 +316,47 @@ class VideoService:
             kwargs["t"] = float(duration)
         elif audio_path:
             kwargs["shortest"] = None
+        has_voice = bool(audio_path and os.path.exists(audio_path))
+        has_sfx = bool(sfx_path and os.path.exists(sfx_path))
         has_music = bool(background_music_path and os.path.exists(background_music_path))
+
+        scene_audio_streams = []
+        if has_voice:
+            voice_a = ffmpeg.input(audio_path).audio.filter("volume", 1.5)
+            if (duration and float(duration) > 0) or has_sfx or has_music:
+                voice_a = voice_a.filter("apad")
+            scene_audio_streams.append(voice_a)
+        if has_sfx:
+            sfx_vol = float(sfx_volume) if has_voice else min(0.85, float(sfx_volume) * 1.65)
+            sfx_a = ffmpeg.input(sfx_path).audio.filter("volume", sfx_vol)
+            if has_voice or has_music or (duration and float(duration) > 0):
+                sfx_a = sfx_a.filter("apad")
+            scene_audio_streams.append(sfx_a)
+        if has_music:
+            bgm_vol = float(music_volume) if (has_voice or has_sfx) else 0.85
+            bgm_a = ffmpeg.input(background_music_path, stream_loop=-1).audio.filter("volume", bgm_vol)
+            if not has_voice and not has_sfx:
+                fade_out_start = max(0.2, scene_dur - 0.6)
+                bgm_a = bgm_a.filter("afade", t="in", st=0, d=0.35).filter("afade", t="out", st=round(fade_out_start, 2), d=0.6)
+            else:
+                bgm_a = bgm_a.filter("atrim", start=0, end=round(scene_dur, 3)).filter("asetpts", "PTS-STARTPTS")
+            scene_audio_streams.append(bgm_a)
+
         try:
-            if audio_path and has_music:
-                input_voice = ffmpeg.input(audio_path)
-                input_bgm = ffmpeg.input(background_music_path, stream_loop=-1)
-                voice_a = input_voice.audio.filter("volume", 1.5)
-                if duration and float(duration) > 0:
-                    voice_a = voice_a.filter("apad")
-                bgm_a = input_bgm.audio.filter("volume", float(music_volume))
-                mixed_a = ffmpeg.filter([voice_a, bgm_a], "amix", inputs=2, duration="first", dropout_transition=0)
+            if len(scene_audio_streams) > 1:
+                mixed_a = ffmpeg.filter(
+                    scene_audio_streams,
+                    "amix",
+                    inputs=len(scene_audio_streams),
+                    duration="first",
+                    dropout_transition=0,
+                    normalize=0,
+                )
                 kwargs.update({"acodec": "aac", "ar": "44100", "ac": 2})
                 stream = ffmpeg.output(input_video.video, mixed_a, filepath, **kwargs)
-            elif audio_path:
-                input_audio = ffmpeg.input(audio_path)
-                kwargs.update({"acodec": "aac", "ar": "44100", "ac": 2, "af": "volume=1.5"})
-                stream = ffmpeg.output(input_video.video, input_audio.audio, filepath, **kwargs)
-            elif has_music:
-                input_bgm = ffmpeg.input(background_music_path, stream_loop=-1)
-                fade_out_start = max(0.2, scene_dur - 0.6)
-                kwargs.update({
-                    "acodec": "aac",
-                    "ar": "44100",
-                    "ac": 2,
-                    "af": f"volume=0.85,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.2f}:d=0.6",
-                })
-                stream = ffmpeg.output(input_video.video, input_bgm.audio, filepath, **kwargs)
+            elif len(scene_audio_streams) == 1:
+                kwargs.update({"acodec": "aac", "ar": "44100", "ac": 2})
+                stream = ffmpeg.output(input_video.video, scene_audio_streams[0], filepath, **kwargs)
             else:
                 stream = ffmpeg.output(input_video.video, filepath, **kwargs)
             ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
@@ -336,6 +364,201 @@ class VideoService:
         except ffmpeg.Error as e:
             err_msg = e.stderr.decode("utf8") if e.stderr else str(e)
             raise RuntimeError(f"FFmpeg audio mux error: {err_msg}") from e
+
+    def mix_final_background_music(
+        self,
+        video_path: str,
+        background_music_path: str,
+        has_voice: bool = True,
+        music_volume: float = 0.18,
+    ) -> str:
+        """Overlay one continuous background music track across the entire assembled video."""
+        if not background_music_path or not os.path.exists(background_music_path):
+            return video_path
+        if not video_path or not os.path.exists(video_path):
+            return video_path
+
+        total_dur = probe_media_duration(video_path)
+        if total_dur <= 0:
+            total_dur = 5.0
+
+        has_existing_audio = False
+        if has_voice:
+            try:
+                probe_proc = subprocess.run(
+                    [self.ffmpeg_cmd, "-i", video_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                has_existing_audio = "Audio:" in (probe_proc.stderr or "")
+            except Exception:
+                has_existing_audio = False
+
+        filename = f"final_bgm_{uuid.uuid4().hex[:10]}.mp4"
+        filepath = os.path.join(self.output_dir, filename)
+        fade_out_d = min(0.8, max(0.2, total_dur * 0.15))
+        fade_out_start = max(0.2, total_dur - fade_out_d)
+
+        input_vid = ffmpeg.input(video_path)
+        input_bgm = ffmpeg.input(background_music_path, stream_loop=-1)
+        bgm_vol = float(music_volume) if has_existing_audio else 0.85
+        bgm_a = (
+            input_bgm.audio
+            .filter("volume", bgm_vol)
+            .filter("afade", t="in", st=0, d=0.35)
+            .filter("afade", t="out", st=round(fade_out_start, 2), d=round(fade_out_d, 2))
+        )
+
+        out_kwargs = {
+            "vcodec": "copy",
+            "acodec": "aac",
+            "ar": "44100",
+            "ac": 2,
+            "t": round(total_dur, 3),
+            "movflags": "+faststart",
+        }
+
+        try:
+            if has_existing_audio:
+                voice_a = input_vid.audio.filter("apad")
+                mixed_a = ffmpeg.filter(
+                    [voice_a, bgm_a],
+                    "amix",
+                    inputs=2,
+                    duration="first",
+                    dropout_transition=0,
+                    normalize=0,
+                )
+                stream = ffmpeg.output(input_vid.video, mixed_a, filepath, **out_kwargs)
+            else:
+                stream = ffmpeg.output(input_vid.video, bgm_a, filepath, **out_kwargs)
+            ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 1000:
+                return filepath
+        except ffmpeg.Error as e:
+            err_msg = e.stderr.decode("utf8") if e.stderr else str(e)
+            logger.warning(f"Continuous final BGM mix failed, returning concatenated video: {err_msg}")
+        return video_path
+
+    def remix_video_audio(
+        self,
+        video_path: str,
+        voice_segments: Optional[list[dict]] = None,
+        sfx_path: Optional[str] = None,
+        music_path: Optional[str] = None,
+        sfx_volume: float = 0.42,
+        music_volume: float = 0.22,
+    ) -> str:
+        """Replace the audio track on an already-rendered MP4 without re-encoding video frames."""
+        if not video_path or not os.path.exists(video_path):
+            raise ValueError("Source video file not found for audio remix")
+
+        total_dur = probe_media_duration(video_path)
+        if total_dur <= 0:
+            total_dur = sum(float(s.get("duration") or 5.0) for s in (voice_segments or [])) or 5.0
+
+        filepath = os.path.join(self.output_dir, f"final_mix_{uuid.uuid4().hex[:10]}.mp4")
+        input_vid = ffmpeg.input(video_path)
+        audio_buses = []
+
+        valid_segments = [s for s in (voice_segments or []) if s.get("path") and os.path.exists(s["path"])]
+        has_voice = bool(valid_segments)
+        if has_voice:
+            delayed_voices = []
+            for seg in valid_segments:
+                delay_ms = max(0, int(round(float(seg.get("start_seconds") or 0.0) * 1000.0)))
+                va = ffmpeg.input(seg["path"]).audio.filter("volume", 1.5)
+                if delay_ms > 0:
+                    va = va.filter("adelay", f"{delay_ms}|{delay_ms}")
+                delayed_voices.append(va)
+            if len(delayed_voices) > 1:
+                voice_bus = ffmpeg.filter(
+                    delayed_voices,
+                    "amix",
+                    inputs=len(delayed_voices),
+                    duration="longest",
+                    dropout_transition=0,
+                    normalize=0,
+                ).filter("apad").filter("atrim", start=0, end=round(total_dur, 3)).filter("asetpts", "PTS-STARTPTS")
+            else:
+                voice_bus = delayed_voices[0].filter("apad").filter("atrim", start=0, end=round(total_dur, 3)).filter("asetpts", "PTS-STARTPTS")
+            audio_buses.append(voice_bus)
+
+        has_sfx = bool(sfx_path and os.path.exists(sfx_path))
+        if has_sfx:
+            s_vol = float(sfx_volume) if has_voice else (0.52 if music_path else 0.85)
+            sfx_bus = (
+                ffmpeg.input(sfx_path).audio
+                .filter("volume", s_vol)
+                .filter("apad")
+                .filter("atrim", start=0, end=round(total_dur, 3))
+                .filter("asetpts", "PTS-STARTPTS")
+            )
+            audio_buses.append(sfx_bus)
+
+        has_music = bool(music_path and os.path.exists(music_path))
+        if has_music:
+            m_vol = float(music_volume) if has_voice else (0.55 if has_sfx else 0.85)
+            fade_out_d = min(0.8, max(0.2, total_dur * 0.15))
+            fade_out_start = max(0.2, total_dur - fade_out_d)
+            music_bus = (
+                ffmpeg.input(music_path, stream_loop=-1).audio
+                .filter("volume", m_vol)
+                .filter("atrim", start=0, end=round(total_dur, 3))
+                .filter("asetpts", "PTS-STARTPTS")
+                .filter("afade", t="in", st=0, d=0.35)
+                .filter("afade", t="out", st=round(fade_out_start, 2), d=round(fade_out_d, 2))
+            )
+            audio_buses.append(music_bus)
+
+        try:
+            if not audio_buses:
+                stream = ffmpeg.output(
+                    input_vid.video,
+                    filepath,
+                    vcodec="copy",
+                    an=None,
+                    t=round(total_dur, 3),
+                    movflags="+faststart",
+                )
+            elif len(audio_buses) == 1:
+                stream = ffmpeg.output(
+                    input_vid.video,
+                    audio_buses[0],
+                    filepath,
+                    vcodec="copy",
+                    acodec="aac",
+                    ar="44100",
+                    ac=2,
+                    t=round(total_dur, 3),
+                    movflags="+faststart",
+                )
+            else:
+                mixed_bus = ffmpeg.filter(
+                    audio_buses,
+                    "amix",
+                    inputs=len(audio_buses),
+                    duration="first",
+                    dropout_transition=0,
+                    normalize=0,
+                )
+                stream = ffmpeg.output(
+                    input_vid.video,
+                    mixed_bus,
+                    filepath,
+                    vcodec="copy",
+                    acodec="aac",
+                    ar="44100",
+                    ac=2,
+                    t=round(total_dur, 3),
+                    movflags="+faststart",
+                )
+            ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
+            return filepath
+        except ffmpeg.Error as e:
+            err_msg = e.stderr.decode("utf8") if e.stderr else str(e)
+            raise RuntimeError(f"FFmpeg audio remix error: {err_msg}") from e
 
     def concatenate_videos(self, video_paths: list[str]) -> str:
         if not video_paths:

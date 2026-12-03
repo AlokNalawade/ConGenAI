@@ -68,6 +68,62 @@ async function loadAvailableModels() {
 }
 loadAvailableModels();
 
+async function loadAudioOptions() {
+    try {
+        const res = await fetch(`${API_BASE}/content/audio-options`);
+        if (!res.ok) return;
+        const opts = await res.json();
+
+        ['ideaMusicStyle', 'hitlMusicStyle'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const prev = el.value;
+            el.innerHTML = '';
+            (opts.music_styles || []).forEach(st => {
+                const o = document.createElement('option');
+                o.value = st.id;
+                o.innerText = st.label;
+                el.appendChild(o);
+            });
+            (opts.custom_tracks || []).forEach(fname => {
+                const o = document.createElement('option');
+                o.value = `custom:${fname}`;
+                o.innerText = `Custom Track: ${fname}`;
+                el.appendChild(o);
+            });
+            if (prev && Array.from(el.options).some(o => o.value === prev)) {
+                el.value = prev;
+            }
+        });
+
+        ['ideaVoiceName', 'hitlVoiceName'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el || !Array.isArray(opts.voices)) return;
+            const prev = el.value;
+            el.innerHTML = '';
+            opts.voices.forEach(v => {
+                const o = document.createElement('option');
+                o.value = v.id;
+                o.innerText = v.label;
+                el.appendChild(o);
+            });
+            if (prev && Array.from(el.options).some(o => o.value === prev)) {
+                el.value = prev;
+            }
+        });
+    } catch (e) {
+        console.error('Failed to load audio options', e);
+    }
+}
+loadAudioOptions();
+
+function _parseMusicChoice(val) {
+    if (val && val.startsWith('custom:')) {
+        return { music_style: 'auto', music_track: val.slice(7) };
+    }
+    return { music_style: val || 'auto', music_track: null };
+}
+
 function updateBannerStatus(contents) {
     const banner = document.getElementById('pipeline-status-banner');
     const textEl = document.getElementById('pipeline-status-text');
@@ -232,8 +288,13 @@ function renderKanban(contents) {
             ${progressBar}
             <div class="card-title">${escapeHtml(content.title)}</div>
             <div class="card-desc">${escapeHtml(content.description || 'No description provided.')}</div>
-            <div class="card-actions" style="margin-top: 12px;">
-                ${actionBtn}
+            <div class="card-actions" style="margin-top: 12px; display: flex; gap: 8px; align-items: center;">
+                <div style="flex: 1; min-width: 0; display: flex;">${actionBtn}</div>
+                <button class="btn-sm" onclick="deleteContent('${content.id}', '${safeTitle}')"
+                    style="padding: 7px 10px; background: rgba(255, 118, 117, 0.1); border: 1px solid rgba(255, 118, 117, 0.3); color: #ff7675; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;"
+                    title="Delete Video &amp; Assets (DB &amp; Disk)">
+                    <i class="ri-delete-bin-line"></i>
+                </button>
             </div>
         `;
         
@@ -546,18 +607,42 @@ function _renderVideosGrid(list) {
 
 async function deleteContent(contentId, title) {
     const confirmMsg = title
-        ? `Are you sure you want to delete "${title}" and all its generated video/image/audio files?`
-        : "Delete this content item and all its files?";
-    if (!confirm(confirmMsg)) return;
+        ? `Are you sure you want to permanently delete "${title}" from the database and delete its generated video/image/audio files on this machine?`
+        : "Permanently delete this content item from the database and delete its generated files on this machine?";
+    if (!confirm(confirmMsg)) return false;
 
     try {
         const res = await fetch(`${API_BASE}/content/${contentId}`, { method: 'DELETE' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json().catch(() => ({}));
+        if (typeof activeTasks !== 'undefined') {
+            delete activeTasks[contentId];
+        }
         if (typeof fetchPipeline === 'function') fetchPipeline();
         if (typeof loadVideosView === 'function') loadVideosView();
         if (typeof loadInspectorView === 'function') loadInspectorView();
+        if (typeof addLogLine === 'function') {
+            addLogLine(`[System] Deleted "${title || contentId}" (${data.deleted_files ?? 0} file(s) removed from disk).`, 'system');
+        }
+        return true;
     } catch (e) {
         alert("Failed to delete content: " + e.message);
+        return false;
+    }
+}
+
+async function deleteAllVideos() {
+    if (!confirm("⚠️ Permanently delete ALL generated videos from the database AND wipe all generated video/thumbnail/subtitle files from this machine?")) return;
+    try {
+        const res = await fetch(`${API_BASE}/content/videos`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json().catch(() => ({}));
+        if (typeof fetchPipeline === 'function') fetchPipeline();
+        if (typeof loadVideosView === 'function') loadVideosView();
+        if (typeof loadInspectorView === 'function') loadInspectorView();
+        alert(`Deleted ${data.deleted_contents ?? 0} video item(s) from the database and ${data.deleted_files ?? 0} file(s) from disk.`);
+    } catch (e) {
+        alert("Failed to delete videos: " + e.message);
     }
 }
 
@@ -617,13 +702,26 @@ function buildIdeaMetadata(type) {
     const visualStyle = visualStyleEl ? visualStyleEl.value : '';
     const enableVoiceEl = document.getElementById('ideaEnableVoice');
     const enableVoice = enableVoiceEl ? enableVoiceEl.checked : true;
+    const enableMusicEl = document.getElementById('ideaEnableMusic');
+    const enableMusic = enableMusicEl ? enableMusicEl.checked : true;
+    const enableSfxEl = document.getElementById('ideaEnableSfx');
+    const enableSfx = enableSfxEl ? enableSfxEl.checked : true;
+    const musicChoiceEl = document.getElementById('ideaMusicStyle');
+    const musicChoice = _parseMusicChoice(musicChoiceEl ? musicChoiceEl.value : 'auto');
+    const voiceNameEl = document.getElementById('ideaVoiceName');
+    const voiceName = voiceNameEl ? voiceNameEl.value : '';
     const brandHandleEl = document.getElementById('ideaBrandHandle');
     const brandHandle = brandHandleEl ? brandHandleEl.value.trim() : '';
     const targetDuration = getSelectedTargetDuration();
     const metadataJson = {
         enable_voice: enableVoice,
+        enable_music: enableMusic,
+        enable_sfx: enableSfx,
+        music_style: musicChoice.music_style,
         reel_format: type === 'Quote Reel' ? 'quote_reel' : 'standard',
     };
+    if (musicChoice.music_track) metadataJson.music_track = musicChoice.music_track;
+    if (voiceName) metadataJson.voice_name = voiceName;
     if (visualStyle) metadataJson.visual_style_pack = visualStyle;
     if (brandHandle) metadataJson.brand_handle = brandHandle;
     if (targetDuration) metadataJson.target_duration = targetDuration;
@@ -1048,6 +1146,11 @@ async function openHitlInspector(contentId) {
     const bodyEl = document.getElementById('hitlBodyText');
     const ctaEl = document.getElementById('hitlCtaText');
     const player = document.getElementById('hitlVideoPlayer');
+    const audioStatusEl = document.getElementById('hitlAudioStatus');
+    if (audioStatusEl) {
+        audioStatusEl.style.display = 'none';
+        audioStatusEl.innerText = '';
+    }
 
     if (titleEl) titleEl.innerText = "Content Inspector";
     if (scoreEl) scoreEl.innerText = "--";
@@ -1056,7 +1159,31 @@ async function openHitlInspector(contentId) {
     if (ctaEl) ctaEl.innerText = "Loading...";
 
     try {
-        const res = await fetch(`${API_BASE}/content/${contentId}/pipeline`);
+        const [res, contentRes] = await Promise.all([
+            fetch(`${API_BASE}/content/${contentId}/pipeline`),
+            fetch(`${API_BASE}/content/${contentId}`),
+        ]);
+        if (contentRes.ok) {
+            const cData = await contentRes.json();
+            const meta = cData.metadata_json || {};
+            const hv = document.getElementById('hitlEnableVoice');
+            const hm = document.getElementById('hitlEnableMusic');
+            const hs = document.getElementById('hitlEnableSfx');
+            const hStyle = document.getElementById('hitlMusicStyle');
+            const hVoice = document.getElementById('hitlVoiceName');
+            if (hv) hv.checked = meta.enable_voice !== undefined ? Boolean(meta.enable_voice) : (meta.reel_format !== 'quote_reel');
+            if (hm) hm.checked = meta.enable_music !== undefined ? Boolean(meta.enable_music) : true;
+            if (hs) hs.checked = meta.enable_sfx !== undefined ? Boolean(meta.enable_sfx) : true;
+            if (hStyle) {
+                const desiredStyle = meta.music_track ? `custom:${meta.music_track}` : (meta.music_style || 'auto');
+                if (Array.from(hStyle.options).some(o => o.value === desiredStyle)) {
+                    hStyle.value = desiredStyle;
+                }
+            }
+            if (hVoice && meta.voice_name && Array.from(hVoice.options).some(o => o.value === meta.voice_name)) {
+                hVoice.value = meta.voice_name;
+            }
+        }
         if (res.ok) {
             const data = await res.json();
             if (titleEl) titleEl.innerText = data.title || "Content Inspector";
@@ -1133,6 +1260,90 @@ async function hitlResume() {
         toggleModal('hitlModal');
     } catch (e) {
         console.error("Failed to resume content:", e);
+    }
+}
+
+async function applyHitlAudioMix() {
+    if (!currentHitlContentId) return;
+    const btn = document.getElementById('hitlApplyAudioBtn');
+    const statusEl = document.getElementById('hitlAudioStatus');
+    const enableVoice = Boolean(document.getElementById('hitlEnableVoice')?.checked);
+    const enableMusic = Boolean(document.getElementById('hitlEnableMusic')?.checked);
+    const enableSfx = Boolean(document.getElementById('hitlEnableSfx')?.checked);
+    const musicChoice = _parseMusicChoice(document.getElementById('hitlMusicStyle')?.value || 'auto');
+    const voiceName = document.getElementById('hitlVoiceName')?.value || null;
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Mixing audio...';
+    }
+    if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.style.color = '#a29bfe';
+        statusEl.innerText = 'Synthesizing & mixing selected audio layers...';
+    }
+
+    try {
+        const res = await fetch(`${API_BASE}/content/${currentHitlContentId}/audio-mix`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                enable_voice: enableVoice,
+                enable_music: enableMusic,
+                enable_sfx: enableSfx,
+                music_style: musicChoice.music_style,
+                music_track: musicChoice.music_track,
+                voice_name: voiceName,
+            }),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        const player = document.getElementById('hitlVideoPlayer');
+        if (player && data.video_path) {
+            player.src = getAssetUrl(data.video_path) + '?t=' + Date.now();
+            player.load();
+            player.play().catch(() => {});
+        }
+        if (statusEl) {
+            const parts = [];
+            if (data.enable_voice) parts.push('Narration');
+            if (data.enable_music) parts.push(`Music (${data.music_track || data.music_style})`);
+            if (data.enable_sfx) parts.push('Realistic SFX');
+            statusEl.style.color = '#00b894';
+            statusEl.innerText = parts.length ? `Applied: ${parts.join(' + ')}` : 'Audio muted cleanly.';
+        }
+        if (typeof loadVideosView === 'function') loadVideosView();
+        if (typeof fetchPipeline === 'function') fetchPipeline();
+    } catch (e) {
+        if (statusEl) {
+            statusEl.style.color = '#ff7675';
+            statusEl.innerText = `Mix failed: ${e.message}`;
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ri-equalizer-line"></i> Apply Audio Mix (No Re-render)';
+        }
+    }
+}
+
+async function hitlDelete() {
+    if (!currentHitlContentId) return;
+    const titleEl = document.getElementById('hitlTitle');
+    const title = titleEl ? titleEl.innerText.trim() : '';
+    const deleted = await deleteContent(currentHitlContentId, title);
+    if (deleted) {
+        const player = document.getElementById('hitlVideoPlayer');
+        if (player) {
+            player.pause();
+            player.removeAttribute('src');
+            player.load();
+        }
+        currentHitlContentId = null;
+        toggleModal('hitlModal');
     }
 }
 

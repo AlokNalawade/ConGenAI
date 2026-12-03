@@ -300,7 +300,7 @@ class ContentPipeline:
                 ctx.reel_format = str(ctx.strategy_dna["reel_format"])
             if ctx.strategy_dna.get("brand_handle"):
                 ctx.brand_handle = str(ctx.strategy_dna["brand_handle"]).strip() or None
-            if ctx.reel_format == "quote_reel" and "voice" not in title_desc_lower and "narrat" not in title_desc_lower:
+            if ctx.reel_format == "quote_reel" and "voice" not in title_desc_lower and "narrat" not in title_desc_lower and "enable_voice" not in ctx.strategy_dna:
                 ctx.enable_voice = False
             elif "enable_voice" in ctx.strategy_dna:
                 ctx.enable_voice = bool(ctx.strategy_dna["enable_voice"])
@@ -308,6 +308,16 @@ class ContentPipeline:
                 ctx.enable_voice = bool(ctx.strategy_dna["include_narration"])
             elif ctx.reel_format == "quote_reel":
                 ctx.enable_voice = False
+            if "enable_music" in ctx.strategy_dna:
+                ctx.enable_music = bool(ctx.strategy_dna["enable_music"])
+            if "enable_sfx" in ctx.strategy_dna:
+                ctx.enable_sfx = bool(ctx.strategy_dna["enable_sfx"])
+            if ctx.strategy_dna.get("music_style"):
+                ctx.music_style = str(ctx.strategy_dna["music_style"]).strip() or "auto"
+            if ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music"):
+                ctx.music_track = str(ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music")).strip() or None
+            if ctx.strategy_dna.get("voice_name"):
+                ctx.voice_name = str(ctx.strategy_dna["voice_name"]).strip() or None
             try:
                 ctx.seed_offset = int(ctx.strategy_dna.get("seed_offset") or 0)
             except (TypeError, ValueError):
@@ -967,7 +977,10 @@ class ContentPipeline:
                                 f"🗣️ Scene {scene_num} TTS prompt: {clean_narration}",
                                 agent="VoiceAgent",
                             )
-                        audio_path = await voice_agent.generate_voice(text=clean_narration)
+                        if ctx.voice_name:
+                            audio_path = await voice_agent.generate_voice(text=clean_narration, voice=ctx.voice_name)
+                        else:
+                            audio_path = await voice_agent.generate_voice(text=clean_narration)
 
                 actual_duration = scene_dur
                 if audio_path and os.path.exists(audio_path):
@@ -1064,6 +1077,7 @@ class ContentPipeline:
                 "duration": actual_duration,
                 "onscreen_text": scene_record.onscreen_text if scene_record else None,
                 "narration": scene_record.narration if scene_record else None,
+                "sound_effect": scene_record.sound_effect if scene_record else None,
                 "visual_prompt": scene_record.visual_prompt if scene_record else prompt,
                 "image_path": img_path,
                 "audio_path": audio_path,
@@ -1122,6 +1136,7 @@ class ContentPipeline:
                     data["video_path"] = scene_vid
 
                 final_path = await video_agent.assemble_final(scene_video_paths)
+                final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
         
         ctx.final_video_path = final_path
 
@@ -1206,6 +1221,59 @@ class ContentPipeline:
         except Exception as thumb_err:
             logger.warning(f"Thumbnail generation warning in pipeline: {thumb_err}")
 
+    async def _apply_continuous_bgm(
+        self,
+        ctx: WorkflowContext,
+        video_agent: VideoAgent,
+        final_path: str,
+    ) -> str:
+        """Apply one continuous background music track across the entire concatenated video."""
+        if not ctx.enable_music:
+            return final_path
+        if not final_path or not os.path.isfile(final_path):
+            return final_path
+        if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
+            return final_path
+
+        from app.services.audio_design_service import resolve_or_generate_music_track
+        from app.services.video_service import probe_media_duration
+
+        total_dur = await asyncio.to_thread(probe_media_duration, final_path)
+        if total_dur <= 0:
+            total_dur = sum(float(v.get("duration") or 5.0) for v in ctx.scene_assets.values()) or 6.0
+
+        bgm_path = resolve_or_generate_music_track(
+            music_style=ctx.music_style,
+            preferred_track=ctx.music_track,
+            duration=total_dur,
+            generate_fallback=True,
+            topic_hint=f"{ctx.title} {ctx.description}",
+        )
+        if not bgm_path:
+            return final_path
+
+        try:
+            mixed_path = await asyncio.to_thread(
+                video_agent.service.mix_final_background_music,
+                final_path,
+                bgm_path,
+                has_voice=bool(ctx.enable_voice or ctx.enable_sfx),
+            )
+            if mixed_path and mixed_path != final_path and os.path.exists(mixed_path) and os.path.exists(final_path):
+                try:
+                    os.remove(final_path)
+                except OSError:
+                    pass
+            return mixed_path or final_path
+        finally:
+            # Clean up synthesized per-run WAV after mixing it into the final video
+            bname = os.path.basename(bgm_path)
+            if (bname.startswith("bgm_pulse_") or bname.startswith("bgm_synth_")) and os.path.exists(bgm_path):
+                try:
+                    os.remove(bgm_path)
+                except OSError:
+                    pass
+
     async def _run_wan_render_step(self, ctx: WorkflowContext, db: AsyncSession):
         service = WanVideoService()
         video_agent = VideoAgent()
@@ -1216,7 +1284,6 @@ class ContentPipeline:
         target_size = (1080, 1920) if is_vertical else (1920, 1080)
 
         from app.services.visual_dna_service import VisualDNAService
-        from app.services.video_service import resolve_background_music
         requested_pack = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
         style_pack_name = VisualDNAService.choose_style_pack(
             ctx.title,
@@ -1226,16 +1293,6 @@ class ContentPipeline:
         )
         style_pack = VisualDNAService.get_style_pack(style_pack_name)
         caption_style = "quote_minimal" if ctx.reel_format == "quote_reel" else "kinetic"
-        pref_track = ctx.strategy_dna.get("background_music") if isinstance(ctx.strategy_dna, dict) else None
-        is_test_mode = os.getenv("TESTING", "").lower() in ("true", "1", "yes")
-        bgm_path = None
-        if not is_test_mode:
-            max_scene_dur = max([float(ctx.scene_assets[s].get("duration") or 5.0) for s in sorted_scenes] or [6.0])
-            bgm_path = resolve_background_music(
-                preferred_track=pref_track,
-                duration=max_scene_dur,
-                generate_fallback_pulse=(ctx.reel_format == "quote_reel" or not ctx.enable_voice),
-            )
 
         try:
             async with self.semaphores.image_gpu:
@@ -1310,7 +1367,9 @@ class ContentPipeline:
                                 negative_prompt=neg_prompt,
                                 cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
                             )
-                            scene_vid = result["path"]
+                            raw_wan_vid = result["path"]
+                            scene_vid = raw_wan_vid
+                            extracted = None
                             try:
                                 from app.services.video_service import extract_video_frame
                                 from app.core.config import settings
@@ -1329,17 +1388,47 @@ class ContentPipeline:
                                     )
                             except Exception:
                                 pass
-                            scene_vid = await asyncio.to_thread(
-                                video_agent.service.mux_audio,
-                                scene_vid,
-                                data.get("audio_path"),
-                                duration,
-                                display_text,
-                                target_size,
-                                caption_style=caption_style,
-                                brand_handle=ctx.brand_handle,
-                                background_music_path=bgm_path,
-                            )
+                            scene_sfx_path = None
+                            if ctx.enable_sfx and not os.getenv("TESTING"):
+                                try:
+                                    from app.services.audio_design_service import render_scene_sfx
+                                    scene_sfx_path = render_scene_sfx(
+                                        sound_effect=data.get("sound_effect") or "",
+                                        visual_prompt=data.get("visual_prompt") or raw_prompt,
+                                        duration=duration,
+                                        seed=scene_seed,
+                                    )
+                                except Exception:
+                                    scene_sfx_path = None
+
+                            try:
+                                scene_vid = await asyncio.to_thread(
+                                    video_agent.service.mux_audio,
+                                    scene_vid,
+                                    data.get("audio_path"),
+                                    duration,
+                                    display_text,
+                                    target_size,
+                                    caption_style=caption_style,
+                                    brand_handle=ctx.brand_handle,
+                                    sfx_path=scene_sfx_path,
+                                )
+                            finally:
+                                if scene_sfx_path and os.path.basename(scene_sfx_path).startswith("sfx_sc_") and os.path.exists(scene_sfx_path):
+                                    try:
+                                        os.remove(scene_sfx_path)
+                                    except OSError:
+                                        pass
+                            if (
+                                scene_vid
+                                and scene_vid != raw_wan_vid
+                                and os.path.exists(scene_vid)
+                                and os.path.exists(raw_wan_vid)
+                            ):
+                                try:
+                                    os.remove(raw_wan_vid)
+                                except OSError:
+                                    pass
                             data["video_path"] = scene_vid
                             data["video_prompt"] = sanitized_prompt
                             data["video_provider"] = "wan-diffusers"
@@ -1364,6 +1453,7 @@ class ContentPipeline:
                                         prompt=sanitized_prompt,
                                         seed=scene_seed,
                                         status="completed",
+                                        metadata_json={"preview_thumbnail": extracted} if extracted else None,
                                     )
                                     db.add(scene_asset)
                                     await db.commit()
@@ -1384,6 +1474,7 @@ class ContentPipeline:
 
                         await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                         final_path = await video_agent.assemble_final(scene_video_paths)
+                        final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
         finally:
             service.unload()
 
@@ -1438,6 +1529,7 @@ class ContentPipeline:
                     scene_video_paths.append(scene_vid)
 
                 final_path = await video_agent.assemble_final(scene_video_paths)
+                final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
 
         ctx.final_video_path = final_path
         final_asset = DBAsset(

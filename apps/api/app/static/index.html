@@ -323,6 +323,11 @@
                             <option value="score_desc">Highest score</option>
                             <option value="score_asc">Lowest score</option>
                         </select>
+                        <button onclick="deleteAllVideos()" class="btn-sm"
+                            style="padding: 8px 14px; background: rgba(214, 48, 49, 0.18); border: 1px solid rgba(255, 118, 117, 0.45); color: #ff7675; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;"
+                            title="Permanently delete all generated videos from DB and disk">
+                            <i class="ri-delete-bin-6-line"></i> Delete All Videos
+                        </button>
                     </div>
                 </div>
 
@@ -467,9 +472,36 @@
                                 <input type="number" id="ideaCustomDuration" min="3" max="120" step="1" placeholder="sec" style="display: none; width: 88px;" />
                             </div>
                         </div>
-                        <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
-                            <input type="checkbox" id="ideaEnableVoice" checked style="width: 16px; height: 16px; accent-color: #00b894; cursor: pointer;">
-                            <label for="ideaEnableVoice" style="margin: 0; cursor: pointer; font-size: 13px;">Include Voice Narration (TTS)</label>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label>Music Style / Custom Track</label>
+                            <select id="ideaMusicStyle">
+                                <option value="auto">Auto (Match Topic Mood)</option>
+                                <option value="space_ambient">Deep Space / Sci-Fi Ambient</option>
+                                <option value="dark_pulse">Dark Cinematic Pulse</option>
+                                <option value="epic_tension">Epic Tension / Riser</option>
+                                <option value="lofi_chill">Warm Ambient Lo-Fi</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="margin-top: 12px; padding: 12px 14px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                            <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+                                <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                    <input type="checkbox" id="ideaEnableVoice" checked style="width: 15px; height: 15px; accent-color: #00b894; cursor: pointer;">
+                                    Narration (TTS)
+                                </label>
+                                <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                    <input type="checkbox" id="ideaEnableMusic" checked style="width: 15px; height: 15px; accent-color: #00cec9; cursor: pointer;">
+                                    Music
+                                </label>
+                                <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                    <input type="checkbox" id="ideaEnableSfx" checked style="width: 15px; height: 15px; accent-color: #a29bfe; cursor: pointer;">
+                                    Realistic Sound / SFX
+                                </label>
+                            </div>
+                            <select id="ideaVoiceName" style="font-size: 12px; padding: 6px 10px; max-width: 240px;">
+                                <option value="en-US-ChristopherNeural">Christopher (US Male · Calm)</option>
+                            </select>
                         </div>
                     </div>
 
@@ -551,6 +583,33 @@
                         <div id="hitlQualityBadge" style="padding: 10px; border-radius: 10px; background: rgba(0, 184, 148, 0.15); border: 1px solid rgba(0, 184, 148, 0.3); text-align: center; color: #00b894; font-weight: 600; font-size: 13px; margin-bottom: 12px;">
                             <i class="ri-checkbox-circle-fill"></i> Quality Score: <span id="hitlScore">--</span>/100
                         </div>
+                        <div style="padding: 12px; border-radius: 12px; background: rgba(108, 92, 231, 0.1); border: 1px solid rgba(162, 155, 254, 0.25); margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px;">
+                            <div style="font-size: 12px; font-weight: 700; color: #a29bfe; display: flex; align-items: center; justify-content: space-between;">
+                                <span><i class="ri-music-2-line"></i> Audio Studio</span>
+                                <span style="font-size: 10px; font-weight: 500; color: var(--text-muted);">Instant remix</span>
+                            </div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px;">
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin: 0; cursor: pointer;">
+                                    <input type="checkbox" id="hitlEnableVoice" checked style="accent-color: #00b894;"> Narration
+                                </label>
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin: 0; cursor: pointer;">
+                                    <input type="checkbox" id="hitlEnableMusic" checked style="accent-color: #00cec9;"> Music
+                                </label>
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin: 0; cursor: pointer;">
+                                    <input type="checkbox" id="hitlEnableSfx" checked style="accent-color: #a29bfe;"> Realistic SFX
+                                </label>
+                            </div>
+                            <select id="hitlMusicStyle" style="font-size: 12px; padding: 6px 8px; width: 100%; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; color: #fff;">
+                                <option value="auto">Auto (Match Topic Mood)</option>
+                            </select>
+                            <select id="hitlVoiceName" style="font-size: 12px; padding: 6px 8px; width: 100%; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; color: #fff;">
+                                <option value="en-US-ChristopherNeural">Christopher (US Male · Calm)</option>
+                            </select>
+                            <button id="hitlApplyAudioBtn" onclick="applyHitlAudioMix()" class="btn btn-block" style="padding: 8px 10px; font-size: 12px; background: linear-gradient(135deg, #6c5ce7, #00cec9); color: #fff; font-weight: 600;">
+                                <i class="ri-equalizer-line"></i> Apply Audio Mix (No Re-render)
+                            </button>
+                            <div id="hitlAudioStatus" style="font-size: 11px; color: var(--text-muted); display: none;"></div>
+                        </div>
                         <div style="display: flex; flex-direction: column; gap: 8px;">
                             <button id="hitlApproveBtn" onclick="hitlApprove()" class="btn btn-primary btn-block" style="background: linear-gradient(135deg, #00b894, #00cec9);">
                                 <i class="ri-rocket-line"></i> Approve &amp; Publish
@@ -567,6 +626,11 @@
                                 <button id="hitlRegenBtn" onclick="hitlRegenerate('full')" class="btn btn-block" style="background: rgba(255, 118, 117, 0.15); color: #ff7675; border: 1px solid rgba(255, 118, 117, 0.3);">
                                     <i class="ri-refresh-line"></i> Full Regeneration
                                     <span style="font-size: 10px; opacity: 0.7; display: block; margin-top: 1px;">New script, new visuals · Slower</span>
+                                </button>
+                            </div>
+                            <div style="border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px;">
+                                <button id="hitlDeleteBtn" onclick="hitlDelete()" class="btn btn-block" style="background: rgba(214, 48, 49, 0.18); color: #ff7675; border: 1px solid rgba(255, 118, 117, 0.4);">
+                                    <i class="ri-delete-bin-line"></i> Delete Video (DB &amp; Disk)
                                 </button>
                             </div>
                         </div>
@@ -662,6 +726,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.2.0"></script>
+    <script src="app.js?v=2.4.0"></script>
 </body>
 </html>

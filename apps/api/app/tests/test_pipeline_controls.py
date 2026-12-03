@@ -16,10 +16,13 @@ from app.db.database import AsyncSessionLocal
 from app.db.init_db import init_db
 from app.db.models import (
     AgentRun,
+    Asset as DBAsset,
     Content as DBContent,
     PipelineJobDB,
     PipelineRun as DBPipelineRun,
     Research as DBResearch,
+    Scene as DBScene,
+    Script as DBScript,
 )
 from app.main import app
 from app.models.ai_contracts import ResearchResult
@@ -225,3 +228,241 @@ async def test_target_duration_5s_and_10s_planning_and_normalization():
     assert len(plan_10s.scenes) == 2
     assert round(sum(s.duration for s in plan_10s.scenes), 1) == 10.0
     assert all(s.duration <= 5.0 for s in plan_10s.scenes)
+
+
+@pytest.mark.asyncio
+async def test_delete_content_and_videos_removes_db_and_disk_files(tmp_path, monkeypatch):
+    import os
+    from sqlalchemy.future import select
+    from app.core.config import settings
+
+    await init_db()
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    videos_dir = tmp_path / "videos"
+    wan_dir = videos_dir / "wan"
+    thumbs_dir = tmp_path / "thumbnails"
+    music_dir = tmp_path / "music"
+    for d in (wan_dir, thumbs_dir, music_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    final_vid = videos_dir / "final_clip.mp4"
+    scene_vid = wan_dir / "wan_scene_1.mp4"
+    thumb_img = thumbs_dir / "thumb_1.jpg"
+    user_music = music_dir / "custom_track.mp3"
+    orphan_vid = wan_dir / "orphan_unmuxed.mp4"
+    for f in (final_vid, scene_vid, thumb_img, user_music, orphan_vid):
+        f.write_bytes(b"test-bytes")
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Delete Me Reel",
+            description="Verify DB and disk cleanup",
+            content_type="Quote Reel",
+            platform="Reels",
+            status="awaiting_approval",
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        run = DBPipelineRun(content_id=cid, status="completed", current_stage="DONE", is_current=True)
+        db.add(run)
+        await db.flush()
+        db.add(PipelineJobDB(id=f"job_{uuid.uuid4().hex[:8]}", content_id=cid, status="completed", current_stage="DONE", pipeline_run_id=run.id))
+        db.add(DBResearch(content_id=cid, pipeline_run_id=run.id, summary="Research summary"))
+        db.add(DBScript(content_id=cid, pipeline_run_id=run.id, hook="Hook", body="Body", cta="CTA"))
+        scene = DBScene(content_id=cid, pipeline_run_id=run.id, scene_number=1, narration="Line", visual_prompt="Prompt", duration=5.0)
+        db.add(scene)
+        await db.flush()
+        db.add(AgentRun(content_id=cid, pipeline_run_id=run.id, stage="RENDER", agent="WanVideoAgent", status="completed"))
+        db.add(DBAsset(content_id=cid, scene_id=scene.id, pipeline_run_id=run.id, asset_type="scene_video", path=str(scene_vid), metadata_json={"preview_thumbnail": str(thumb_img)}))
+        db.add(DBAsset(content_id=cid, pipeline_run_id=run.id, asset_type="video", path=str(final_vid)))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        del_resp = await client.delete(f"/api/v1/content/{cid}")
+        assert del_resp.status_code == 200
+        payload = del_resp.json()
+        assert payload["ok"] is True
+        assert payload["deleted_contents"] == 1
+        assert payload["deleted_files"] == 3
+
+        get_resp = await client.get(f"/api/v1/content/{cid}")
+        assert get_resp.status_code == 404
+
+    assert not final_vid.exists()
+    assert not scene_vid.exists()
+    assert not thumb_img.exists()
+    assert user_music.exists()
+
+    # Now create another video record and test bulk DELETE /api/v1/content/videos (must not collide with UUID route)
+    bulk_vid = videos_dir / "bulk_clip.mp4"
+    bulk_vid.write_bytes(b"bulk-bytes")
+    async with AsyncSessionLocal() as db:
+        c2 = DBContent(
+            title="Bulk Delete Video",
+            description="Bulk video removal",
+            content_type="Quote Reel",
+            platform="Shorts",
+            status="completed",
+        )
+        db.add(c2)
+        await db.commit()
+        await db.refresh(c2)
+        c2_id = c2.id
+        db.add(DBAsset(content_id=c2_id, asset_type="video", path=str(bulk_vid)))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        bulk_resp = await client.delete("/api/v1/content/videos")
+        assert bulk_resp.status_code == 200
+        bulk_payload = bulk_resp.json()
+        assert bulk_payload["ok"] is True
+        assert bulk_payload["deleted_contents"] >= 1
+        assert bulk_payload["deleted_files"] >= 2  # bulk_clip.mp4 + orphan_unmuxed.mp4
+
+    assert not bulk_vid.exists()
+    assert not orphan_vid.exists()
+    assert user_music.exists()
+
+    async with AsyncSessionLocal() as db:
+        remaining = (await db.execute(select(DBContent).filter(DBContent.id.in_([cid, c2_id])))).scalars().all()
+        assert remaining == []
+
+        # Also test reset_all_data recursive cleanup
+        leftover = wan_dir / "leftover_reset.mp4"
+        leftover.write_bytes(b"reset")
+        headers = {"X-API-Key": settings.ADMIN_API_KEY} if settings.ADMIN_API_KEY else {}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            reset_resp = await client.delete("/api/v1/ideas/reset/", headers=headers)
+            assert reset_resp.status_code == 200
+        assert not leftover.exists()
+        assert user_music.exists()
+
+
+@pytest.mark.asyncio
+async def test_audio_options_and_remix_endpoint(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from app.core.config import settings
+    from app.quality.evaluator import run_ffprobe_inspection
+    from app.services.audio_design_service import synthesize_music_wav
+    from app.services.video_service import resolve_ffmpeg_exe
+
+    await init_db()
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    videos_dir = tmp_path / "videos"
+    audio_dir = tmp_path / "audio"
+    music_dir = tmp_path / "music"
+    for d in (videos_dir, audio_dir, music_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (music_dir / "custom_ambient.mp3").write_bytes(b"ID3")
+
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    orig_vid = videos_dir / "final_orig_test.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-y",
+            "-f", "lavfi", "-i", "color=c=#0a0a14:s=320x576:d=2.5",
+            "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+            str(orig_vid),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    speech_wav = synthesize_music_wav(duration=1.2, style="dark_pulse")
+    monkeypatch.setattr(
+        "app.services.tts_service.TTSService.generate_voice",
+        AsyncMock(return_value=speech_wav),
+    )
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Spaceship Near Blackhole",
+            description="Sci-fi short",
+            content_type="Educational",
+            platform="Reels",
+            status="awaiting_approval",
+            metadata_json={"enable_voice": False, "enable_music": False, "enable_sfx": False},
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        run = DBPipelineRun(content_id=cid, status="completed", current_stage="DONE", is_current=True)
+        db.add(run)
+        await db.flush()
+        db.add(
+            DBScene(
+                content_id=cid,
+                pipeline_run_id=run.id,
+                scene_number=1,
+                duration=2.5,
+                narration="Your watch still ticks near the horizon.",
+                visual_prompt="Dark spaceship approaching glowing accretion disk",
+                sound_effect="low mechanical hum, faint console tick, deep sub-bass drone",
+            )
+        )
+        db.add(DBAsset(content_id=cid, pipeline_run_id=run.id, asset_type="video", path=str(orig_vid)))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        opts_resp = await client.get("/api/v1/content/audio-options")
+        assert opts_resp.status_code == 200
+        opts = opts_resp.json()
+        assert any(s["id"] == "space_ambient" for s in opts["music_styles"])
+        assert "custom_ambient.mp3" in opts["custom_tracks"]
+
+        mix_resp = await client.post(
+            f"/api/v1/content/{cid}/audio-mix",
+            json={
+                "enable_voice": True,
+                "enable_music": True,
+                "enable_sfx": True,
+                "music_style": "space_ambient",
+                "voice_name": "en-US-ChristopherNeural",
+            },
+        )
+        assert mix_resp.status_code == 200
+        mixed = mix_resp.json()
+        assert mixed["ok"] is True
+        assert mixed["enable_voice"] is True
+        assert mixed["enable_music"] is True
+        assert mixed["enable_sfx"] is True
+        out_path_1 = mixed["video_path"]
+        assert os.path.isfile(out_path_1)
+        assert not orig_vid.exists()
+
+        probe1 = await run_ffprobe_inspection(out_path_1)
+        assert probe1["has_video"] is True
+        assert probe1["has_audio"] is True
+
+        # Switch to Realistic SFX only (disable narration & music)
+        sfx_resp = await client.post(
+            f"/api/v1/content/{cid}/audio-mix",
+            json={
+                "enable_voice": False,
+                "enable_music": False,
+                "enable_sfx": True,
+                "music_style": "auto",
+            },
+        )
+        assert sfx_resp.status_code == 200
+        sfx_data = sfx_resp.json()
+        out_path_2 = sfx_data["video_path"]
+        assert os.path.isfile(out_path_2)
+        assert not os.path.exists(out_path_1)
+        probe2 = await run_ffprobe_inspection(out_path_2)
+        assert probe2["has_video"] is True
+        assert probe2["has_audio"] is True
+
+        # Clean up created test video cleanly via DELETE
+        del_resp = await client.delete(f"/api/v1/content/{cid}")
+        assert del_resp.status_code == 200
+        assert not os.path.exists(out_path_2)

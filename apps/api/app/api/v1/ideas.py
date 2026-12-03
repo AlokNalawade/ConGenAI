@@ -63,14 +63,19 @@ async def update_idea(idea_id: uuid.UUID, idea: ContentIdeaUpdate, db: AsyncSess
     return db_idea
 
 
-import os
-import glob
-from sqlalchemy import delete
+from sqlalchemy import delete, update
+from app.api.v1.content import delete_contents_cascade, purge_generated_media_files
 from app.db.models import (
+    AnalyticsSnapshot as DBAnalyticsSnapshot,
     Content as DBContent,
+    ContentDNA as DBContentDNA,
     Asset as DBAsset,
+    Evidence as DBEvidence,
+    Experiment as DBExperiment,
+    Publication as DBPublication,
     Scene as DBScene,
     Script as DBScript,
+    Source as DBSource,
     Strategy as DBStrategy,
     Research as DBResearch,
     AgentRun as DBAgentRun,
@@ -82,17 +87,18 @@ from app.db.models import (
 @router.delete("/reset/", dependencies=[Depends(require_admin_api_key)])
 async def reset_all_data(db: AsyncSession = Depends(get_db)):
     """Clear all application data and generated media. Admin-only."""
-    for subfolder in ("images", "audio", "videos", "subtitles"):
-        folder = os.path.join(settings.ASSETS_DIR, subfolder)
-        if os.path.exists(folder):
-            for file_path in glob.glob(os.path.join(folder, "*")):
-                try:
-                    if os.path.isfile(file_path):
-                        os.remove(file_path)
-                except OSError:
-                    pass
+    all_content_ids = list((await db.execute(select(DBContent.id))).scalars().all())
+    await delete_contents_cascade(db, all_content_ids)
 
+    await db.execute(update(DBAsset).values(parent_asset_id=None))
+    await db.execute(update(DBPipelineRun).values(parent_run_id=None))
     for model_cls in (
+        DBAnalyticsSnapshot,
+        DBPublication,
+        DBContentDNA,
+        DBExperiment,
+        DBEvidence,
+        DBSource,
         DBAsset,
         DBScene,
         DBScript,
@@ -106,6 +112,8 @@ async def reset_all_data(db: AsyncSession = Depends(get_db)):
     ):
         await db.execute(delete(model_cls))
     await db.commit()
+
+    purge_generated_media_files()
 
     # The task queue must use a dedicated Redis DB in production. Do not flush
     # a shared Redis instance from an application reset operation.

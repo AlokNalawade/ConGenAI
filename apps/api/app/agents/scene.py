@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from typing import Optional
 from app.agents.base import BaseAgent
 from app.core.logging import log_manager
@@ -115,8 +116,9 @@ Return ONLY valid JSON with this structure:
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
                     f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (~{est_scenes} atmospheric slow-motion scene(s), up to 5.0s per scene).",
-                    "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines if 2 lines) and set 'narration' to the exact quote text so script coverage holds.",
-                    "Write 'visual_prompt' as moody atmospheric slow-motion cinema with NO text inside the image.",
+                    "Keep 'onscreen_text' strictly limited to the clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if multiple scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene(s) — NEVER break words awkwardly and NEVER put 'Save this.' or 'Follow' in onscreen_text).",
+                    "Set each scene's 'narration' cleanly across the quote words so script coverage holds.",
+                    "Write 'visual_prompt' starting with the main atmospheric subject in dark cinematic slow motion with NO text inside the image.",
                 ]
             elif target_duration <= 5:
                 context_lines = [
@@ -134,8 +136,8 @@ Return ONLY valid JSON with this structure:
             context_lines = [
                 f"Target Platform: {platform} ({orientation}).{style_hint}",
                 "REEL FORMAT: QUOTE REEL — Return EXACTLY 1 atmospheric slow-motion scene of duration 6.0 seconds (or at most 2 scenes totaling 6-8 seconds).",
-                "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines if 2 lines) and set 'narration' to the exact quote text so script coverage holds.",
-                "Write 'visual_prompt' as ONE moody, richly detailed atmospheric slow-motion portrait/cinematic subject (e.g. armored warrior standing in drifting mist with tattered war banners moving in slow wind, subtle rain/embers) with NO text inside the image.",
+                "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines) and set 'narration' to the exact quote text so script coverage holds. NEVER include 'Save this' or 'Follow' in onscreen_text.",
+                "Write 'visual_prompt' starting with the moody dark atmospheric warrior/cinematic subject in slow motion with NO text inside the image.",
             ]
         else:
             context_lines = [
@@ -164,6 +166,16 @@ Return ONLY valid JSON with this structure:
         user_prompt = "\n".join(context_lines)
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScenePlan)
+        if reel_format == "quote_reel":
+            for sc in validated.scenes:
+                if sc.onscreen_text:
+                    cleaned_overlay = re.sub(
+                        r"(?:\n|\s)*\b(?:save\s+this|follow\s+for\s+more|share\s+this|like\s+and\s+follow|subscribe)\.?$",
+                        "",
+                        sc.onscreen_text,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    sc.onscreen_text = cleaned_overlay or sc.onscreen_text
         if target_duration and target_duration > 0:
             validated = self._normalize_target_duration(validated, int(target_duration))
         coverage = validated.validate_script_coverage(script_data)

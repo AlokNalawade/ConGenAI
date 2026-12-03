@@ -675,3 +675,136 @@ async def test_subject_first_prompt_focus_and_visual_literal_lock():
     _, scene_usr = mock_scene.call_args.args[:2]
     assert "LITERAL VISUAL FIDELITY" in scene_usr
     assert len(plan.scenes) == 2
+
+
+@pytest.mark.asyncio
+async def test_continuous_bgm_across_concatenated_scenes(tmp_path):
+    import subprocess
+    from app.quality.evaluator import run_ffprobe_inspection
+    from app.services.video_service import VideoService, resolve_background_music, resolve_ffmpeg_exe
+
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    clip1 = tmp_path / "sc1.mp4"
+    clip2 = tmp_path / "sc2.mp4"
+    for clip in (clip1, clip2):
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y",
+                "-f", "lavfi", "-i", "color=c=#111827:s=480x832:d=2.5",
+                "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+                str(clip),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    svc = VideoService()
+    svc.output_dir = str(tmp_path)
+    concat_mp4 = svc.concatenate_videos([str(clip1), str(clip2)])
+    bgm_wav = resolve_background_music(
+        music_dir=str(tmp_path / "empty_music"),
+        duration=5.0,
+        generate_fallback_pulse=True,
+    )
+    assert bgm_wav and os.path.exists(bgm_wav)
+    try:
+        out_silent = svc.mix_final_background_music(concat_mp4, bgm_wav, has_voice=False)
+        probe = await run_ffprobe_inspection(out_silent)
+        assert probe["valid"] is True
+        assert probe["has_audio"] is True
+        assert 4.7 <= probe["duration"] <= 5.3
+
+        # Verify audio is continuous across the 2.5s scene boundary (t=2.0..3.0s not faded out to silence)
+        seam_probe = subprocess.run(
+            [
+                ffmpeg_bin, "-ss", "2.1", "-t", "0.8", "-i", out_silent,
+                "-af", "volumedetect", "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "mean_volume:" in seam_probe.stderr
+        assert "mean_volume: -91." not in seam_probe.stderr
+
+        # Verify has_voice=True overlays music cleanly onto voiced clip too
+        voiced_clip = tmp_path / "voiced_concat.mp4"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y",
+                "-i", concat_mp4,
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5",
+                "-map", "0:v", "-map", "1:a",
+                "-vcodec", "copy", "-acodec", "aac", "-t", "5.0",
+                str(voiced_clip),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        out_voiced = svc.mix_final_background_music(str(voiced_clip), bgm_wav, has_voice=True, music_volume=0.2)
+        probe_v = await run_ffprobe_inspection(out_voiced)
+        assert probe_v["valid"] is True and probe_v["has_audio"] is True
+        assert 4.7 <= probe_v["duration"] <= 5.3
+    finally:
+        if bgm_wav and os.path.exists(bgm_wav):
+            os.remove(bgm_wav)
+
+
+@pytest.mark.asyncio
+async def test_quote_reel_strips_social_cta_and_prop_narration_rules():
+    from app.agents.script import ScriptAgent
+
+    script_agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        script_agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "If not you, then who?",
+            "body": "If not now, then when?",
+            "cta": "Save this.",
+            "estimated_duration": 6,
+        },
+    ) as mock_script:
+        res = await script_agent.generate_script(
+            research_data={"summary": "Discipline"},
+            platform="Reels",
+            topic="Motivational quote with background video of Warriors in rain",
+            reel_format="quote_reel",
+            target_duration=6,
+        )
+    _, usr_prompt = mock_script.call_args.args[:2]
+    assert "ZERO VOICEOVER, ZERO CTA" in usr_prompt
+    assert "never use words like 'blades'" in usr_prompt.lower()
+    assert res.cta == ""
+
+    scene_agent = SceneAgent(model="qwen3.8:27b")
+    with patch.object(
+        scene_agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "scenes": [
+                {
+                    "scene_number": 1,
+                    "duration": 5.0,
+                    "narration": "If not you, then who? If not now, then when?",
+                    "visual_description": "Dark knight standing in rain",
+                    "visual_prompt": "Monochrome armored knight holding a spear in heavy rain, slow breathing in mist",
+                    "onscreen_text": "IF NOT YOU, THEN WHO?\nIF NOT NOW, THEN WHEN?\nSave this.",
+                }
+            ]
+        },
+    ):
+        plan = await scene_agent.plan_scenes(
+            script_data=res.model_dump(),
+            platform="Reels",
+            visual_style="dark_monochrome_epic",
+            topic="Motivational quote",
+            reel_format="quote_reel",
+            target_duration=5,
+        )
+    assert "save this" not in (plan.scenes[0].onscreen_text or "").lower()
+    assert "IF NOT NOW, THEN WHEN?" in (plan.scenes[0].onscreen_text or "")

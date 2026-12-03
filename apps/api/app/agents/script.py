@@ -49,7 +49,21 @@ Return ONLY valid JSON with the following structure:
                 "- Support the exact requested scene/era/vehicles verbally instead of debunking or switching subjects.\n"
                 "- Do NOT invent contrary trivia twists or replace the subject with something else."
             )
-        if target_duration and target_duration > 0:
+        if reel_format == "quote_reel":
+            q_dur = int(target_duration) if (target_duration and target_duration > 0) else 6
+            sections.append(
+                f"REEL FORMAT: TIMELESS MOTIVATIONAL / STOIC QUOTE REEL ({q_dur}s ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
+                "- Write ONE iconic, punchy 2-line quote about HUMAN COURAGE, DISCIPLINE, URGENCY, SILENT WORK, OR SELF-MASTERY (6-16 words total across hook + body).\n"
+                "- CRITICAL: Do NOT narrate or describe the background video props/weather in the quote (NEVER use words like 'blades', 'ridge', 'armor', 'chainmail', 'rain', 'spear', 'helmet', 'mud', or 'fog' inside hook or body — let the visuals carry the storm while the words speak directly to the viewer's life and discipline).\n"
+                "- Model the cadence and impact on sharp rhetorical contrast like:\n"
+                "  * hook: \"If not you, then who?\" | body: \"If not now, then when?\"\n"
+                "  * hook: \"No one is coming to save you.\" | body: \"Become the person who does.\"\n"
+                "  * hook: \"Work in complete silence.\" | body: \"Let discipline make the noise.\"\n"
+                "- Put Line 1 in 'hook', Line 2 (the punchline) in 'body', and set 'cta' to \"\" (EMPTY STRING — NEVER write 'Save this.', 'Follow for more.', or any social CTA).\n"
+                "- If the User Brief supplies an explicit quote, use that exact quote verbatim.\n"
+                f"- Set \"estimated_duration\": {q_dur}."
+            )
+        elif target_duration and target_duration > 0:
             word_min = max(3, int(round(target_duration * 1.25)))
             word_max = max(word_min + 2, int(round(target_duration * 1.75)))
             short_note = (
@@ -61,13 +75,6 @@ Return ONLY valid JSON with the following structure:
                 f"STRICT TARGET DURATION OVERRIDE: {target_duration} SECONDS (OVERRIDES DEFAULT 40-50s WORD COUNT).\n"
                 f"- Write a complete narration totaling AT MOST {word_min}-{word_max} words combined across hook + body + cta so Edge TTS spoken audio finishes INSIDE {target_duration} seconds without looping video clips.{short_note}\n"
                 f"- Set \"estimated_duration\": {int(target_duration)}."
-            )
-        if reel_format == "quote_reel":
-            q_dur = int(target_duration) if (target_duration and target_duration > 0) else 6
-            sections.append(
-                f"REEL FORMAT: QUOTE REEL ({q_dur} SECONDS VISUAL QUOTE, NO VOICEOVER LECTURE).\n"
-                "- Write ONLY a crisp, memorable 2-line quote (6-18 words total across hook + body).\n"
-                f"- Put line 1 in 'hook', line 2 (or brief reflection) in 'body', keep 'cta' short (e.g. 'Save this.' or attribution), and set estimated_duration={q_dur}."
             )
         if topic:
             sections.append(f"Topic: {topic}")
@@ -87,6 +94,13 @@ Return ONLY valid JSON with the following structure:
         user_prompt = "\n\n".join(sections)
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScriptResult)
+        if reel_format == "quote_reel":
+            # Keep quote reels free of generic social CTAs so 'SAVE THIS.' never gets burned over quotes
+            cta_lower = (validated.cta or "").strip().lower()
+            if not cta_lower or any(k in cta_lower for k in ("save", "follow", "share", "like", "subscribe", "comment")):
+                validated.cta = ""
+            total_text = f"{validated.hook} {validated.body} {validated.cta}".strip()
+            validated.word_count = len(total_text.split())
         if target_duration and target_duration > 0:
             validated.estimated_duration = int(target_duration)
         await log_manager.broadcast(f"Script generated! Estimated duration: {validated.estimated_duration}s ({validated.word_count} words)", agent="ScriptAgent")
