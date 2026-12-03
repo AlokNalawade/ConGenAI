@@ -716,9 +716,10 @@ class ContentPipeline:
                     strategy_data=strategy_dict,
                 )
 
-        # Validate ScenePlan consistency
+        # Fail before media generation when the storyboard lacks a coherent story arc.
         target_dur = ctx.script.estimated_duration if ctx.script else None
         scene_plan.validate_consistency(target_duration=target_dur)
+        scene_plan.validate_story_structure()
         ctx.scene_plan = scene_plan
         if _is_verbose_dev_logs():
             scene_blocks = []
