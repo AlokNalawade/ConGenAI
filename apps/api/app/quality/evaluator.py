@@ -172,7 +172,7 @@ async def _evaluate_story_quality(
             response.raise_for_status()
             payload = response.json()
         raw = (payload.get("message") or {}).get("content", "")
-        match = re.search(r"\\{.*\\}", raw, flags=re.DOTALL)
+        match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
         if not match:
             raise ValueError("Local story evaluator returned non-JSON output.")
         result = json.loads(match.group(0))
@@ -361,7 +361,7 @@ class QualityAgent:
 
         # 1. Script Quality, Grounding & Consistency Evaluation
         script_score = 0.0
-        if script:
+        if script and audio_mode != "music-led":
             script_score = 35.0
             if script.hook and len(script.hook.strip()) > 5:
                 script_score += 20.0
