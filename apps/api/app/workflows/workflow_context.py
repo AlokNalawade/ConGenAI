@@ -19,6 +19,7 @@ class WorkflowContext:
     audio_mode: str = "hybrid"
     enable_music: bool = True
     enable_sfx: bool = True
+    enable_text: bool = False
     music_style: str = "auto"
     music_track: Optional[str] = None
     voice_name: Optional[str] = None

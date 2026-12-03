@@ -60,6 +60,71 @@ class KineticSubtitleService:
                 return emoji
         return None
 
+    @staticmethod
+    def _fmt_time(seconds: float) -> str:
+        seconds = max(0.0, float(seconds))
+        hrs = int(seconds // 3600)
+        mins = int((seconds % 3600) // 60)
+        secs = int(seconds % 60)
+        cs = int((seconds - int(seconds)) * 100)
+        return f"{hrs:01d}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+    @classmethod
+    def _build_kinetic_dialogue_lines(
+        cls,
+        text: str,
+        start_offset: float,
+        duration: float,
+        highlight_color: str = "&H0000FFFF",
+        main_color: str = "&H00FFFFFF",
+    ) -> tuple[list[str], list[SoundCue], int]:
+        words = (text or "").split()
+        if not words:
+            return [], [], 0
+
+        time_per_word = max(0.1, float(duration)) / len(words)
+        sfx_cues: List[SoundCue] = []
+        injected_emoji_count = 0
+
+        burst_size = 3
+        chunks = [words[i : i + burst_size] for i in range(0, len(words), burst_size)]
+        if len(chunks) > 1 and len(chunks[-1]) == 1:
+            chunks[-2].extend(chunks.pop())
+
+        lines: list[str] = []
+        word_global_index = 0
+        for chunk in chunks:
+            for j, word in enumerate(chunk):
+                start = start_offset + word_global_index * time_per_word
+                end = start_offset + min(duration, (word_global_index + 1) * time_per_word)
+
+                emoji = cls.detect_keyword_emoji(word)
+                if emoji:
+                    injected_emoji_count += 1
+                    sfx_name = KEYWORD_SFX_MAP.get(emoji, "pop")
+                    sfx_cues.append(
+                        SoundCue(
+                            sfx_name=sfx_name,
+                            timestamp=round(start, 2),
+                            triggered_by_word=word,
+                        )
+                    )
+
+                burst_display = []
+                for k, w in enumerate(chunk):
+                    w_emoji = cls.detect_keyword_emoji(w)
+                    display_w = f"{w_emoji} {w}" if w_emoji else w
+                    if k == j:
+                        burst_display.append(f"{{\\c{highlight_color}}}{display_w}{{\\c{main_color}}}")
+                    else:
+                        burst_display.append(display_w)
+
+                line_text = " ".join(burst_display)
+                lines.append(f"Dialogue: 0,{cls._fmt_time(start)},{cls._fmt_time(end)},Default,,0,0,0,,{line_text}")
+                word_global_index += 1
+
+        return lines, sfx_cues, injected_emoji_count
+
     @classmethod
     def generate_kinetic_ass(
         cls,
@@ -71,13 +136,15 @@ class KineticSubtitleService:
     ) -> KineticSubtitleResult:
         """Generate styled ASS subtitle file with dynamic keyword emojis and return audio SFX cues."""
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        words = text.split()
-        if not words:
+        lines, sfx_cues, injected_emoji_count = cls._build_kinetic_dialogue_lines(
+            text=text,
+            start_offset=0.0,
+            duration=duration,
+            highlight_color=highlight_color,
+            main_color=main_color,
+        )
+        if not lines:
             return KineticSubtitleResult(ass_file_path=output_path)
-
-        time_per_word = duration / len(words)
-        sfx_cues: List[SoundCue] = []
-        injected_emoji_count = 0
 
         ass_header = f"""[Script Info]
 Title: ConGen Kinetic Animated Subtitles
@@ -93,55 +160,6 @@ Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-        # Group words into 2-4 word rhythmic bursts (target 3 words per burst)
-        burst_size = 3
-        chunks = []
-        for i in range(0, len(words), burst_size):
-            chunks.append(words[i : i + burst_size])
-        if len(chunks) > 1 and len(chunks[-1]) == 1:
-            chunks[-2].extend(chunks.pop())
-
-        def fmt_time(seconds: float) -> str:
-            hrs = int(seconds // 3600)
-            mins = int((seconds % 3600) // 60)
-            secs = int(seconds % 60)
-            cs = int((seconds - int(seconds)) * 100)
-            return f"{hrs:01d}:{mins:02d}:{secs:02d}.{cs:02d}"
-
-        lines = []
-        word_global_index = 0
-        for chunk in chunks:
-            for j, word in enumerate(chunk):
-                start = word_global_index * time_per_word
-                end = min(duration, (word_global_index + 1) * time_per_word)
-
-                # Check for emoji injection
-                emoji = cls.detect_keyword_emoji(word)
-                if emoji:
-                    injected_emoji_count += 1
-                    sfx_name = KEYWORD_SFX_MAP.get(emoji, "pop")
-                    sfx_cues.append(
-                        SoundCue(
-                            sfx_name=sfx_name,
-                            timestamp=round(start, 2),
-                            triggered_by_word=word,
-                        )
-                    )
-
-                # Format the 2-4 word rhythmic burst with current word highlighted
-                burst_display = []
-                for k, w in enumerate(chunk):
-                    w_emoji = cls.detect_keyword_emoji(w)
-                    display_w = f"{w_emoji} {w}" if w_emoji else w
-                    if k == j:
-                        burst_display.append(f"{{\\c{highlight_color}}}{display_w}{{\\c{main_color}}}")
-                    else:
-                        burst_display.append(display_w)
-
-                line_text = " ".join(burst_display)
-                lines.append(f"Dialogue: 0,{fmt_time(start)},{fmt_time(end)},Default,,0,0,0,,{line_text}")
-                word_global_index += 1
-
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(ass_header + "\n".join(lines))
 
@@ -150,6 +168,50 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             sfx_cues=sfx_cues,
             injected_emoji_count=injected_emoji_count,
         )
+
+    @classmethod
+    def generate_timeline_ass(
+        cls,
+        segments: list[dict],
+        output_path: str,
+        highlight_color: str = "&H0000FFFF",
+        main_color: str = "&H00FFFFFF",
+    ) -> Optional[str]:
+        """Build a multi-scene ASS subtitle track for optional post-render caption overlays."""
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        all_lines: list[str] = []
+        for seg in segments:
+            text = (seg.get("text") or "").strip()
+            if not text:
+                continue
+            lines, _, _ = cls._build_kinetic_dialogue_lines(
+                text=text,
+                start_offset=float(seg.get("start_seconds") or 0.0),
+                duration=float(seg.get("duration") or 5.0),
+                highlight_color=highlight_color,
+                main_color=main_color,
+            )
+            all_lines.extend(lines)
+        if not all_lines:
+            return None
+
+        ass_header = f"""[Script Info]
+Title: ConGen Kinetic Animated Subtitles
+ScriptType: v4.00+
+WrapStyle: 0
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,4,3,2,40,40,360,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(ass_header + "\n".join(all_lines))
+        return output_path
 
     @classmethod
     def generate_minimal_quote_ass(

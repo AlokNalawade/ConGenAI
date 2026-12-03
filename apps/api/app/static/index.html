@@ -498,6 +498,10 @@
                                     <input type="checkbox" id="ideaEnableSfx" checked style="width: 15px; height: 15px; accent-color: #a29bfe; cursor: pointer;">
                                     Realistic Sound / SFX
                                 </label>
+                                <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                    <input type="checkbox" id="ideaEnableText" style="width: 15px; height: 15px; accent-color: #fdcb6e; cursor: pointer;">
+                                    On-Screen Text / Captions
+                                </label>
                             </div>
                             <select id="ideaVoiceName" style="font-size: 12px; padding: 6px 10px; max-width: 240px;">
                                 <option value="en-US-ChristopherNeural">Christopher (US Male · Calm)</option>
@@ -585,7 +589,7 @@
                         </div>
                         <div style="padding: 12px; border-radius: 12px; background: rgba(108, 92, 231, 0.1); border: 1px solid rgba(162, 155, 254, 0.25); margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px;">
                             <div style="font-size: 12px; font-weight: 700; color: #a29bfe; display: flex; align-items: center; justify-content: space-between;">
-                                <span><i class="ri-music-2-line"></i> Audio Studio</span>
+                                <span><i class="ri-music-2-line"></i> Audio &amp; Text Studio</span>
                                 <span style="font-size: 10px; font-weight: 500; color: var(--text-muted);">Instant remix</span>
                             </div>
                             <div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px;">
@@ -597,6 +601,9 @@
                                 </label>
                                 <label style="display: inline-flex; align-items: center; gap: 5px; margin: 0; cursor: pointer;">
                                     <input type="checkbox" id="hitlEnableSfx" checked style="accent-color: #a29bfe;"> Realistic SFX
+                                </label>
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin: 0; cursor: pointer;">
+                                    <input type="checkbox" id="hitlEnableText" style="accent-color: #fdcb6e;"> On-Screen Text
                                 </label>
                             </div>
                             <select id="hitlMusicStyle" style="font-size: 12px; padding: 6px 8px; width: 100%; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; color: #fff;">
@@ -726,6 +733,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.4.0"></script>
+    <script src="app.js?v=2.5.0"></script>
 </body>
 </html>

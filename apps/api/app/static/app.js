@@ -663,10 +663,12 @@ async function resetAllData() {
 
 function onIdeaTypeChange(typeVal) {
     const enableVoiceEl = document.getElementById('ideaEnableVoice');
+    const enableTextEl = document.getElementById('ideaEnableText');
     const visualStyleEl = document.getElementById('ideaVisualStyle');
     const durationEl = document.getElementById('ideaDuration');
     if (typeVal === 'Quote Reel') {
         if (enableVoiceEl) enableVoiceEl.checked = false;
+        if (enableTextEl) enableTextEl.checked = true;
         if (visualStyleEl && !visualStyleEl.value) visualStyleEl.value = 'dark_monochrome_epic';
         if (durationEl && !durationEl.value) {
             durationEl.value = '5';
@@ -674,6 +676,7 @@ function onIdeaTypeChange(typeVal) {
         }
     } else {
         if (enableVoiceEl) enableVoiceEl.checked = true;
+        if (enableTextEl) enableTextEl.checked = false;
         if (visualStyleEl && visualStyleEl.value === 'dark_monochrome_epic') visualStyleEl.value = '';
     }
 }
@@ -706,6 +709,8 @@ function buildIdeaMetadata(type) {
     const enableMusic = enableMusicEl ? enableMusicEl.checked : true;
     const enableSfxEl = document.getElementById('ideaEnableSfx');
     const enableSfx = enableSfxEl ? enableSfxEl.checked : true;
+    const enableTextEl = document.getElementById('ideaEnableText');
+    const enableText = enableTextEl ? enableTextEl.checked : (type === 'Quote Reel');
     const musicChoiceEl = document.getElementById('ideaMusicStyle');
     const musicChoice = _parseMusicChoice(musicChoiceEl ? musicChoiceEl.value : 'auto');
     const voiceNameEl = document.getElementById('ideaVoiceName');
@@ -717,6 +722,7 @@ function buildIdeaMetadata(type) {
         enable_voice: enableVoice,
         enable_music: enableMusic,
         enable_sfx: enableSfx,
+        enable_text: enableText,
         music_style: musicChoice.music_style,
         reel_format: type === 'Quote Reel' ? 'quote_reel' : 'standard',
     };
@@ -1169,11 +1175,13 @@ async function openHitlInspector(contentId) {
             const hv = document.getElementById('hitlEnableVoice');
             const hm = document.getElementById('hitlEnableMusic');
             const hs = document.getElementById('hitlEnableSfx');
+            const ht = document.getElementById('hitlEnableText');
             const hStyle = document.getElementById('hitlMusicStyle');
             const hVoice = document.getElementById('hitlVoiceName');
             if (hv) hv.checked = meta.enable_voice !== undefined ? Boolean(meta.enable_voice) : (meta.reel_format !== 'quote_reel');
             if (hm) hm.checked = meta.enable_music !== undefined ? Boolean(meta.enable_music) : true;
             if (hs) hs.checked = meta.enable_sfx !== undefined ? Boolean(meta.enable_sfx) : true;
+            if (ht) ht.checked = meta.enable_text !== undefined ? Boolean(meta.enable_text) : (meta.reel_format === 'quote_reel');
             if (hStyle) {
                 const desiredStyle = meta.music_track ? `custom:${meta.music_track}` : (meta.music_style || 'auto');
                 if (Array.from(hStyle.options).some(o => o.value === desiredStyle)) {
@@ -1270,17 +1278,18 @@ async function applyHitlAudioMix() {
     const enableVoice = Boolean(document.getElementById('hitlEnableVoice')?.checked);
     const enableMusic = Boolean(document.getElementById('hitlEnableMusic')?.checked);
     const enableSfx = Boolean(document.getElementById('hitlEnableSfx')?.checked);
+    const enableText = Boolean(document.getElementById('hitlEnableText')?.checked);
     const musicChoice = _parseMusicChoice(document.getElementById('hitlMusicStyle')?.value || 'auto');
     const voiceName = document.getElementById('hitlVoiceName')?.value || null;
 
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Mixing audio...';
+        btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Applying mix...';
     }
     if (statusEl) {
         statusEl.style.display = 'block';
         statusEl.style.color = '#a29bfe';
-        statusEl.innerText = 'Synthesizing & mixing selected audio layers...';
+        statusEl.innerText = 'Synthesizing & mixing selected layers...';
     }
 
     try {
@@ -1291,6 +1300,7 @@ async function applyHitlAudioMix() {
                 enable_voice: enableVoice,
                 enable_music: enableMusic,
                 enable_sfx: enableSfx,
+                enable_text: enableText,
                 music_style: musicChoice.music_style,
                 music_track: musicChoice.music_track,
                 voice_name: voiceName,
@@ -1312,8 +1322,14 @@ async function applyHitlAudioMix() {
             if (data.enable_voice) parts.push('Narration');
             if (data.enable_music) parts.push(`Music (${data.music_track || data.music_style})`);
             if (data.enable_sfx) parts.push('Realistic SFX');
-            statusEl.style.color = '#00b894';
-            statusEl.innerText = parts.length ? `Applied: ${parts.join(' + ')}` : 'Audio muted cleanly.';
+            if (data.enable_text && !data.text_removal_requires_regen) parts.push('On-Screen Text');
+            if (data.text_removal_requires_regen) {
+                statusEl.style.color = '#fdcb6e';
+                statusEl.innerText = `${parts.length ? 'Applied: ' + parts.join(' + ') + '. ' : ''}Text preference set to OFF — click "Regenerate Visuals" below to remove previously burned captions.`;
+            } else {
+                statusEl.style.color = '#00b894';
+                statusEl.innerText = parts.length ? `Applied: ${parts.join(' + ')}` : 'Audio muted cleanly (no text).';
+            }
         }
         if (typeof loadVideosView === 'function') loadVideosView();
         if (typeof fetchPipeline === 'function') fetchPipeline();

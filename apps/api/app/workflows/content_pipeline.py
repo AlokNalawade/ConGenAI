@@ -312,6 +312,12 @@ class ContentPipeline:
                 ctx.enable_music = bool(ctx.strategy_dna["enable_music"])
             if "enable_sfx" in ctx.strategy_dna:
                 ctx.enable_sfx = bool(ctx.strategy_dna["enable_sfx"])
+            if "enable_text" in ctx.strategy_dna:
+                ctx.enable_text = bool(ctx.strategy_dna["enable_text"])
+            elif "include_captions" in ctx.strategy_dna:
+                ctx.enable_text = bool(ctx.strategy_dna["include_captions"])
+            elif ctx.reel_format == "quote_reel":
+                ctx.enable_text = True
             if ctx.strategy_dna.get("music_style"):
                 ctx.music_style = str(ctx.strategy_dna["music_style"]).strip() or "auto"
             if ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music"):
@@ -330,6 +336,7 @@ class ContentPipeline:
                 }
         elif ctx.reel_format == "quote_reel":
             ctx.enable_voice = False
+            ctx.enable_text = True
 
         # Issue #2: Distinguish start_new_run vs resume_run
         if resume and pipeline_run_id:
@@ -1086,6 +1093,11 @@ class ContentPipeline:
                 "video_provider": prev_scene_data.get("video_provider") or (existing_vid_asset.provider if existing_vid_asset else None),
                 "video_model": prev_scene_data.get("video_model") or (existing_vid_asset.model if existing_vid_asset else None),
                 "video_seed": prev_scene_data.get("video_seed") if prev_scene_data.get("video_seed") is not None else (existing_vid_asset.seed if existing_vid_asset else None),
+                "video_has_text": prev_scene_data.get("video_has_text") if "video_has_text" in prev_scene_data else (
+                    (existing_vid_asset.metadata_json or {}).get("has_text")
+                    if existing_vid_asset and isinstance(existing_vid_asset.metadata_json, dict)
+                    else None
+                ),
             }
 
         await db.commit()
@@ -1309,7 +1321,12 @@ class ContentPipeline:
                             duration = max(1.0, float(data.get("duration") or 5.0))
                             total_seed_offset = int(ctx.seed_offset or 0) + int(ctx.scene_seed_offsets.get(int(sc_num), 0) or 0)
                             scene_seed = int(dna.get("seed", 42)) + int(sc_num) + total_seed_offset
-                            display_text = data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
+                            display_text = (
+                                data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
+                                if ctx.enable_text
+                                else None
+                            )
+                            brand_overlay = ctx.brand_handle if ctx.enable_text else None
                             is_animated = VisualDNAService.is_animated_pack(style_pack.name)
                             sanitized_prompt = sanitize_video_prompt(
                                 dna["positive_prompt"],
@@ -1318,11 +1335,15 @@ class ContentPipeline:
                             )
                             neg_prompt = dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT
 
-                            # Reuse only when prompt, renderer provenance, and seed match this scene.
+                            # Reuse only when prompt, renderer provenance, text mode, and seed match this scene.
                             existing_scene_vid = data.get("video_path")
                             seed_matches = (
                                 data.get("video_seed") == scene_seed
                                 or (data.get("video_seed") is None and total_seed_offset == 0)
+                            )
+                            text_matches = (
+                                data.get("video_has_text") is None
+                                or bool(data.get("video_has_text")) == bool(display_text)
                             )
                             reusable = (
                                 existing_scene_vid
@@ -1332,6 +1353,7 @@ class ContentPipeline:
                                 and data.get("video_provider") == "wan-diffusers"
                                 and data.get("video_model") == service.model_id
                                 and seed_matches
+                                and text_matches
                             )
                             if reusable:
                                 await log_manager.broadcast(
@@ -1410,7 +1432,7 @@ class ContentPipeline:
                                     display_text,
                                     target_size,
                                     caption_style=caption_style,
-                                    brand_handle=ctx.brand_handle,
+                                    brand_handle=brand_overlay,
                                     sfx_path=scene_sfx_path,
                                 )
                             finally:
@@ -1434,11 +1456,15 @@ class ContentPipeline:
                             data["video_provider"] = "wan-diffusers"
                             data["video_model"] = service.model_id
                             data["video_seed"] = scene_seed
+                            data["video_has_text"] = bool(display_text)
                             scene_video_paths.append(scene_vid)
 
                             if data.get("scene_id"):
                                 scene_row = await db.get(DBScene, data["scene_id"])
                                 if scene_row:
+                                    scene_meta = {"has_text": bool(display_text)}
+                                    if extracted:
+                                        scene_meta["preview_thumbnail"] = extracted
                                     scene_asset = DBAsset(
                                         content_id=ctx.content_id,
                                         scene_id=data["scene_id"],
@@ -1453,7 +1479,7 @@ class ContentPipeline:
                                         prompt=sanitized_prompt,
                                         seed=scene_seed,
                                         status="completed",
-                                        metadata_json={"preview_thumbnail": extracted} if extracted else None,
+                                        metadata_json=scene_meta,
                                     )
                                     db.add(scene_asset)
                                     await db.commit()
@@ -1494,6 +1520,7 @@ class ContentPipeline:
                 "mode": "per-scene",
                 "aspect_ratio": aspect_ratio,
                 "audio_muxed_locally": True,
+                "has_burned_text": bool(ctx.enable_text),
             },
         )
         db.add(final_asset)

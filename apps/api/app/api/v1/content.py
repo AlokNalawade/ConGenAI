@@ -293,6 +293,7 @@ class AudioMixRequest(BaseModel):
     enable_voice: bool = True
     enable_music: bool = True
     enable_sfx: bool = True
+    enable_text: Optional[bool] = None
     music_style: str = "auto"
     music_track: Optional[str] = None
     voice_name: Optional[str] = None
@@ -382,6 +383,7 @@ async def remix_content_audio(
 
     voice_segments: list[dict[str, Any]] = []
     sfx_timeline_items: list[dict[str, Any]] = []
+    text_segments: list[dict[str, Any]] = []
     cursor_sec = 0.0
     tts_service = TTSService()
 
@@ -396,6 +398,15 @@ async def remix_content_audio(
                 "visual_prompt": sc.visual_prompt or sc.visual_description or db_content.title or "",
             }
         )
+        caption_txt = (sc.onscreen_text or sc.narration or "").strip()
+        if caption_txt:
+            text_segments.append(
+                {
+                    "text": caption_txt,
+                    "start_seconds": cursor_sec,
+                    "duration": seg_dur,
+                }
+            )
 
         if body.enable_voice:
             existing_audio = audio_by_scene.get(sc.id)
@@ -447,8 +458,20 @@ async def remix_content_audio(
             aud_path = await tts_service.generate_voice(fallback_text, voice=requested_voice)
             voice_segments.append({"path": aud_path, "start_seconds": 0.0, "duration": total_video_dur})
 
+    source_meta = dict(source_video_asset.metadata_json or {})
+    had_burned_text = bool(
+        source_meta.get(
+            "has_burned_text",
+            prev_meta.get("enable_text", bool(scenes and any((s.onscreen_text or "").strip() for s in scenes))),
+        )
+    )
+    want_text = body.enable_text if body.enable_text is not None else bool(prev_meta.get("enable_text", False))
+    should_burn_text = bool(want_text and not had_burned_text and text_segments)
+    text_removal_requires_regen = bool(body.enable_text is False and had_burned_text)
+
     sfx_path: Optional[str] = None
     music_path: Optional[str] = None
+    subtitle_ass_path: Optional[str] = None
     try:
         if body.enable_sfx:
             if sfx_timeline_items:
@@ -470,6 +493,13 @@ async def remix_content_audio(
                 topic_hint=f"{db_content.title or ''} {db_content.description or ''}",
             )
 
+        if should_burn_text:
+            from app.services.kinetic_subtitle_service import KineticSubtitleService
+            sub_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
+            os.makedirs(sub_dir, exist_ok=True)
+            ass_candidate = os.path.join(sub_dir, f"mix_sub_{uuid.uuid4().hex[:8]}.ass")
+            subtitle_ass_path = KineticSubtitleService.generate_timeline_ass(text_segments, ass_candidate)
+
         video_service = VideoService()
         new_video_path = await asyncio.to_thread(
             video_service.remix_video_audio,
@@ -477,6 +507,7 @@ async def remix_content_audio(
             voice_segments=voice_segments if body.enable_voice else None,
             sfx_path=sfx_path,
             music_path=music_path,
+            subtitle_ass_path=subtitle_ass_path,
         )
     finally:
         for temp_wav in (sfx_path, music_path):
@@ -487,6 +518,11 @@ async def remix_content_audio(
                         os.remove(temp_wav)
                     except OSError:
                         pass
+        if subtitle_ass_path and os.path.exists(subtitle_ass_path):
+            try:
+                os.remove(subtitle_ass_path)
+            except OSError:
+                pass
 
     # Remove previous final video rows and orphaned final MP4 files while preserving scene clips
     for old_vid in existing_videos:
@@ -497,6 +533,7 @@ async def remix_content_audio(
                 pass
     await db.execute(delete(DBAsset).where(DBAsset.content_id == content_id, DBAsset.asset_type == "video"))
 
+    new_has_burned_text = bool(had_burned_text or should_burn_text)
     new_asset = DBAsset(
         content_id=content_id,
         pipeline_run_id=target_run_id,
@@ -509,11 +546,13 @@ async def remix_content_audio(
         model=source_video_asset.model,
         status="completed",
         metadata_json={
-            **(source_video_asset.metadata_json or {}),
+            **source_meta,
+            "has_burned_text": new_has_burned_text,
             "audio_mix": {
                 "enable_voice": body.enable_voice,
                 "enable_music": body.enable_music,
                 "enable_sfx": body.enable_sfx,
+                "enable_text": want_text,
                 "music_style": body.music_style,
                 "music_track": body.music_track,
                 "voice_name": requested_voice,
@@ -527,6 +566,7 @@ async def remix_content_audio(
             "enable_voice": body.enable_voice,
             "enable_music": body.enable_music,
             "enable_sfx": body.enable_sfx,
+            "enable_text": want_text,
             "music_style": body.music_style,
             "music_track": body.music_track,
             "voice_name": requested_voice,
@@ -542,6 +582,9 @@ async def remix_content_audio(
         "enable_voice": body.enable_voice,
         "enable_music": body.enable_music,
         "enable_sfx": body.enable_sfx,
+        "enable_text": want_text,
+        "has_burned_text": new_has_burned_text,
+        "text_removal_requires_regen": text_removal_requires_regen,
         "music_style": body.music_style,
         "music_track": body.music_track,
     }

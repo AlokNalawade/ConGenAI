@@ -207,8 +207,8 @@ async def test_batch_strategy_dna_and_atomic_creation():
             contents = c_res.scalars().all()
             assert len(contents) == 2
 
-            # Check strategic DNA in metadata_json
-            dna0 = contents[0].metadata_json
+            # Check strategic DNA in metadata_json (look up by title since SELECT is unordered)
+            dna0 = next(c for c in contents if c.title == "Humanoid Robots at Home").metadata_json
             assert dna0["angle"] == "Consumer adoption and lifestyle disruption"
             assert dna0["hook_strategy"] == "Emotional / Shock factor"
             assert dna0["differentiator"] == "Focuses on domestic chore automation"

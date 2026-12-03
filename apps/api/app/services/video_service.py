@@ -449,8 +449,9 @@ class VideoService:
         music_path: Optional[str] = None,
         sfx_volume: float = 0.42,
         music_volume: float = 0.22,
+        subtitle_ass_path: Optional[str] = None,
     ) -> str:
-        """Replace the audio track on an already-rendered MP4 without re-encoding video frames."""
+        """Replace audio and optionally burn subtitles onto an already-rendered MP4."""
         if not video_path or not os.path.exists(video_path):
             raise ValueError("Source video file not found for audio remix")
 
@@ -512,27 +513,41 @@ class VideoService:
             )
             audio_buses.append(music_bus)
 
+        video_stream = input_vid.video
+        video_kwargs: dict = {"vcodec": "copy"}
+        sub_cwd: Optional[str] = None
+        if subtitle_ass_path and os.path.exists(subtitle_ass_path):
+            abs_ass = os.path.abspath(subtitle_ass_path)
+            sub_cwd = os.path.dirname(abs_ass)
+            video_stream = video_stream.filter("subtitles", os.path.basename(abs_ass))
+            video_kwargs = {
+                "vcodec": "libx264",
+                "crf": 18,
+                "preset": "medium",
+                "pix_fmt": "yuv420p",
+            }
+
         try:
             if not audio_buses:
                 stream = ffmpeg.output(
-                    input_vid.video,
+                    video_stream,
                     filepath,
-                    vcodec="copy",
                     an=None,
                     t=round(total_dur, 3),
                     movflags="+faststart",
+                    **video_kwargs,
                 )
             elif len(audio_buses) == 1:
                 stream = ffmpeg.output(
-                    input_vid.video,
+                    video_stream,
                     audio_buses[0],
                     filepath,
-                    vcodec="copy",
                     acodec="aac",
                     ar="44100",
                     ac=2,
                     t=round(total_dur, 3),
                     movflags="+faststart",
+                    **video_kwargs,
                 )
             else:
                 mixed_bus = ffmpeg.filter(
@@ -544,17 +559,23 @@ class VideoService:
                     normalize=0,
                 )
                 stream = ffmpeg.output(
-                    input_vid.video,
+                    video_stream,
                     mixed_bus,
                     filepath,
-                    vcodec="copy",
                     acodec="aac",
                     ar="44100",
                     ac=2,
                     t=round(total_dur, 3),
                     movflags="+faststart",
+                    **video_kwargs,
                 )
-            ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
+            if sub_cwd:
+                cmd = stream.compile(cmd=self.ffmpeg_cmd, overwrite_output=True)
+                proc = subprocess.run(cmd, cwd=sub_cwd, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"FFmpeg audio remix error: {proc.stderr or proc.stdout}")
+            else:
+                ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
             return filepath
         except ffmpeg.Error as e:
             err_msg = e.stderr.decode("utf8") if e.stderr else str(e)

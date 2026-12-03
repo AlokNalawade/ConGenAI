@@ -466,3 +466,102 @@ async def test_audio_options_and_remix_endpoint(tmp_path, monkeypatch):
         del_resp = await client.delete(f"/api/v1/content/{cid}")
         assert del_resp.status_code == 200
         assert not os.path.exists(out_path_2)
+
+
+@pytest.mark.asyncio
+async def test_optional_onscreen_text_off_by_default_and_remixable(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from app.core.config import settings
+    from app.quality.evaluator import run_ffprobe_inspection
+    from app.services.video_service import resolve_ffmpeg_exe
+    from app.workflows.workflow_context import WorkflowContext
+
+    # Standard videos default to no burned-in text
+    assert WorkflowContext(content_id=uuid.uuid4()).enable_text is False
+
+    await init_db()
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    clean_vid = videos_dir / "clean_source.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-y",
+            "-f", "lavfi", "-i", "color=c=#101018:s=320x576:d=2.0",
+            "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+            str(clean_vid),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Clean Space Video",
+            description="No captions by default",
+            content_type="Educational",
+            platform="Reels",
+            status="awaiting_approval",
+            metadata_json={"enable_voice": False, "enable_music": True, "enable_sfx": True, "enable_text": False},
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        run = DBPipelineRun(content_id=cid, status="completed", current_stage="DONE", is_current=True)
+        db.add(run)
+        await db.flush()
+        db.add(
+            DBScene(
+                content_id=cid,
+                pipeline_run_id=run.id,
+                scene_number=1,
+                duration=2.0,
+                narration="Silence near the horizon.",
+                onscreen_text="Optional Caption Text",
+                visual_prompt="Spaceship gliding near black hole",
+                sound_effect="deep sub-bass drone",
+            )
+        )
+        db.add(
+            DBAsset(
+                content_id=cid,
+                pipeline_run_id=run.id,
+                asset_type="video",
+                path=str(clean_vid),
+                metadata_json={"has_burned_text": False},
+            )
+        )
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Default keep text OFF -> stays text-free
+        no_text_resp = await client.post(
+            f"/api/v1/content/{cid}/audio-mix",
+            json={"enable_voice": False, "enable_music": True, "enable_sfx": True, "enable_text": False},
+        )
+        assert no_text_resp.status_code == 200
+        no_text_data = no_text_resp.json()
+        assert no_text_data["enable_text"] is False
+        assert no_text_data["has_burned_text"] is False
+        assert no_text_data["text_removal_requires_regen"] is False
+
+        # 2. Optionally add captions onto the clean video
+        add_text_resp = await client.post(
+            f"/api/v1/content/{cid}/audio-mix",
+            json={"enable_voice": False, "enable_music": True, "enable_sfx": True, "enable_text": True},
+        )
+        assert add_text_resp.status_code == 200
+        add_text_data = add_text_resp.json()
+        assert add_text_data["enable_text"] is True
+        assert add_text_data["has_burned_text"] is True
+        probe = await run_ffprobe_inspection(add_text_data["video_path"])
+        assert probe["has_video"] is True and probe["has_audio"] is True
+
+        # Clean up test content
+        await client.delete(f"/api/v1/content/{cid}")
