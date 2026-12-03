@@ -459,7 +459,7 @@ class QualityAgent:
         # A music-led reel must contain an actual music/audio stream even though it has no narration.
         if audio_mode in {"music-led", "hybrid"}:
             if tech_info.get("has_audio"):
-                audio_score = 100.0 if audio_mode == "music-led" else round((audio_score + 100.0) / 2.0, 1)
+                audio_score = 100.0 if audio_mode == "music-led" else round((audio_score * 0.70) + 30.0, 1)
             else:
                 audio_score = 0.0
                 feedback.append("Expected music/audio track is missing from the rendered video.")
