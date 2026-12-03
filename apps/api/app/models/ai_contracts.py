@@ -120,6 +120,10 @@ class QualityResult(BaseModel):
     video_score: float = Field(default=0.0, ge=0.0, le=100.0)
     visual_score: float = Field(default=0.0, ge=0.0, le=100.0)
     visual_qa_enabled: bool = Field(default=False)
+    story_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    story_qa_enabled: bool = Field(default=False)
+    story_feedback: List[str] = Field(default_factory=list)
+    audio_mode: str = Field(default="narration-led")
     passed: bool = Field(default=False)  # Fail closed by default
     feedback: List[str] = Field(default_factory=list)
     suggestions: List[str] = Field(default_factory=list)
