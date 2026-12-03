@@ -124,7 +124,7 @@ RULES:
        - `"scene"` + `regenerate_scene_number` when 1 specific scene needs re-rendering (fastest!).
        - `"visuals"` when multiple scenes' visuals/prompts or captions/audio changed.
        - `"full"` ONLY if the user asks to redo everything from scratch.
-3. LEARN CREATOR PREFERENCES:
+4. LEARN CREATOR PREFERENCES:
    - Whenever the user states a standing preference ("never use X", "always keep hooks short", "avoid cartoonish look", "prefer dark moody lighting"), add concise rule(s) to `taste_rules` so future videos improve automatically.
 
 Return ONLY valid JSON matching:
