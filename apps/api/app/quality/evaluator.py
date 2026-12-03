@@ -341,10 +341,10 @@ class QualityAgent:
         suggestions = []
         from app.core.config import settings
         visual_qa_enabled = bool(settings.ENABLE_VISUAL_QA)
-        audio_mode = (audio_mode or ("narration-led" if require_audio else "music-led")).strip().lower()
-        if audio_mode not in {"narration-led", "music-led", "hybrid"}:
-            audio_mode = "narration-led" if require_audio else "music-led"
-        story_result = await _evaluate_story_quality(script, scene_plan, description, research, audio_mode)
+        audio_mode = (audio_mode or ("narration-led" if require_audio else "silent")).strip().lower()
+        if audio_mode not in {"narration-led", "music-led", "hybrid", "silent"}:
+            audio_mode = "narration-led" if require_audio else "silent"
+        story_result = await _evaluate_story_quality(script, scene_plan, description, research, audio_mode=audio_mode)
         story_score = float(story_result.get("score", 0.0)) if story_result.get("enabled") else 0.0
         feedback.extend(story_result.get("feedback", []))
         suggestions.extend(story_result.get("suggestions", []))
@@ -414,7 +414,9 @@ class QualityAgent:
         expected_audio_duration = 0.0
 
         expects_audio = require_audio or audio_mode in {"music-led", "hybrid"}
-        if audio_mode == "music-led":
+        if audio_mode == "silent":
+            audio_score = 100.0
+        elif audio_mode == "music-led":
             audio_score = 0.0  # Verified against the final rendered audio stream below.
         elif scene_assets and total_scenes > 0:
             for scene_num, assets in scene_assets.items():

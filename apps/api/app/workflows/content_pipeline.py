@@ -1555,6 +1555,14 @@ class ContentPipeline:
 
         async with self.semaphores.qa:
             async with AgentTracker(db, ctx.content_id, "QUALITY_CHECK", "QualityAgent", provider="internal", model="evaluator-v1", pipeline_run_id=ctx.pipeline_run_id):
+                if ctx.enable_voice and (ctx.enable_music or ctx.enable_sfx):
+                    eval_audio_mode = "hybrid"
+                elif ctx.enable_voice:
+                    eval_audio_mode = "narration-led"
+                elif ctx.enable_music or ctx.enable_sfx:
+                    eval_audio_mode = "music-led"
+                else:
+                    eval_audio_mode = "silent"
                 quality_res = await self.quality_agent.evaluate(
                     script=ctx.script,
                     scene_plan=ctx.scene_plan,
@@ -1563,7 +1571,7 @@ class ContentPipeline:
                     research=ctx.research,
                     description=ctx.description,
                     require_audio=ctx.enable_voice,
-                    audio_mode="hybrid" if ctx.enable_voice else "music-led",
+                    audio_mode=eval_audio_mode,
                 )
         ctx.quality_result = quality_res
         if _is_verbose_dev_logs():
