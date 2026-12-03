@@ -1471,13 +1471,14 @@ class ContentPipeline:
                     research=ctx.research,
                     description=ctx.description,
                     require_audio=ctx.enable_voice,
+                    audio_mode="hybrid" if ctx.enable_voice else "music-led",
                 )
         ctx.quality_result = quality_res
         if _is_verbose_dev_logs():
             status_word = "PASSED" if quality_res.passed else "FAILED"
             await log_manager.broadcast(
                 f"🛡️ QualityAgent {status_word} — overall={quality_res.overall_score} "
-                f"(script={quality_res.script_score}, audio={quality_res.audio_score}, video={quality_res.video_score}, visual={quality_res.visual_score})\n"
+                f"(story={quality_res.story_score}, script={quality_res.script_score}, audio={quality_res.audio_score}, video={quality_res.video_score}, visual={quality_res.visual_score}, audio_mode={quality_res.audio_mode})\n"
                 f"Feedback:\n{_format_bullets(quality_res.feedback)}\n"
                 f"Suggestions:\n{_format_bullets(quality_res.suggestions)}",
                 agent="QualityAgent",
