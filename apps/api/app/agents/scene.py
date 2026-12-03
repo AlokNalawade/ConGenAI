@@ -10,6 +10,13 @@ class SceneAgent(BaseAgent):
 You are a Cinematographer & Scene Planner for AI-generated short-form videos (supporting both animated explainers and realistic live-action films).
 Break down the provided script (hook + body + cta) into 6 to 10 tight visual scenes (3.5 to 5.0 seconds each so clips never feel repetitive).
 
+STORY ARC & CONTINUITY RULES:
+- Build one complete micro-story: hook, context, escalation, payoff, and (when useful) close. Every scene must advance the same central question or objective; do not create a sequence of unrelated topic illustrations.
+- Return a concise top-level "story_arc" describing the premise, escalation, and payoff.
+- Give every scene a "narrative_beat" chosen from: hook, context, escalation, payoff, close. Use hook first; establish context early; escalate stakes or reveal information; deliver a concrete payoff near the end.
+- Give every scene a "continuity_anchor" naming the recurring subject/object/environment details that must remain visually consistent. Reuse the same specific descriptors across scenes when the same subject returns; do not silently change its shape, color, scale, era, or identity.
+- Change camera angle, distance, or action to create visual variety while preserving the same story world. A new shot must still be visibly connected to the previous story beat.
+
 NARRATION & CONSISTENCY RULES:
 - LOSSLESS SCRIPT SEGMENTATION: Distribute ALL of the script's hook, body, and cta across the scenes in exact order without dropping facts, changing numbers, or inventing a different CTA.
 - CONCISE SPOKEN BEATS: Keep each scene's "narration" to roughly 8-14 words so the voiceover naturally fits its 3.5-5.0s clip without rushing or getting cut off.
@@ -34,7 +41,9 @@ Return ONLY valid JSON with this structure:
             "visual_prompt": "Smooth slow dolly-in toward a sleek aircraft wing cross-section in flight, glowing blue streamlines sweeping over the curved top surface and deflecting downward, fluid motion",
             "onscreen_text": "Short punchy caption text",
             "transition": "none",
-            "sound_effect": "whoosh"
+            "sound_effect": "whoosh",
+            "narrative_beat": "hook",
+            "continuity_anchor": "same recurring spacecraft: matte white hull, amber engine glow"
         }
     ]
 }
@@ -72,6 +81,7 @@ Return ONLY valid JSON with this structure:
         user_prompt = "\n".join(context_lines)
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScenePlan)
+        validated.validate_story_structure()
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully.", agent="SceneAgent")
         return validated
 
