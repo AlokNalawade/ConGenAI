@@ -101,6 +101,100 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
 
 
 
+async def _evaluate_story_quality(
+    script: Optional[ScriptResult],
+    scene_plan: Optional[ScenePlan],
+    description: Optional[str],
+    research: Optional[Any],
+    audio_mode: str,
+) -> Dict[str, Any]:
+    """Evaluate narrative structure with the configured local Ollama model."""
+    from app.core.config import settings
+
+    if not scene_plan or not scene_plan.scenes:
+        return {
+            "enabled": False, "score": 0.0, "feedback": ["Story QA has no scene plan to evaluate."],
+            "suggestions": ["Generate a scene plan before evaluating story quality."],
+        }
+
+    scenes = []
+    for scene in sorted(scene_plan.scenes, key=lambda item: item.scene_number):
+        scenes.append({
+            "scene": scene.scene_number,
+            "duration_seconds": scene.duration,
+            "narration": scene.narration,
+            "visual_description": scene.visual_description,
+            "visual_prompt": scene.visual_prompt,
+            "on_screen_text": scene.onscreen_text,
+            "transition": scene.transition,
+        })
+
+    script_text = None
+    if script:
+        script_text = {"hook": script.hook, "body": script.body, "cta": script.cta}
+    research_summary = ""
+    if research is not None:
+        research_summary = str(getattr(research, "summary", "") or "")[:3000]
+
+    prompt = (
+        "You are a senior short-form video story editor. Evaluate STORYTELLING, not production polish. "
+        "Score each dimension from 0 to 100: hook_strength, narrative_arc, scene_progression, payoff. "
+        "A strong arc has a clear opening, meaningful development, and satisfying ending; every scene "
+        "must advance or deliberately reinforce the central idea. Penalize repetition, unrelated beats, "
+        "abrupt logic jumps, unsupported claims, and an ending that does not pay off the opening. "
+        "Be specific and identify scene numbers in feedback. Do not reward merely beautiful but irrelevant "
+        "visuals. For narration-led or hybrid content, assess narration flow and narration/visual alignment. "
+        "For music-led content, narration may be empty by design: do NOT penalize its absence. Instead judge "
+        "whether visual descriptions and on-screen text form a comprehensible visual sequence with a beginning, "
+        "development, and ending. Do not assume a music track's beat sync from text alone; only assess whether "
+        "the scene durations/transitions suggest coherent pacing. Mixed style means judge fit to the brief, "
+        "not adherence to one aesthetic. Return ONLY JSON with keys: story_score, hook_strength, "
+        "narrative_arc, scene_progression, payoff, feedback (array of concise strings), "
+        "suggestions (array of actionable strings).\n"
+        f"Audio/story mode: {audio_mode}\n"
+        f"Creative brief/topic: {description or ''}\n"
+        f"Verified research context: {research_summary}\n"
+        f"Script: {json.dumps(script_text, ensure_ascii=False)}\n"
+        f"Ordered scenes: {json.dumps(scenes, ensure_ascii=False)}"
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(
+                f"{settings.OLLAMA_HOST.rstrip('/')}/api/chat",
+                json={
+                    "model": settings.DEFAULT_MODEL,
+                    "stream": False,
+                    "format": "json",
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        raw = (payload.get("message") or {}).get("content", "")
+        match = re.search(r"\\{.*\\}", raw, flags=re.DOTALL)
+        if not match:
+            raise ValueError("Local story evaluator returned non-JSON output.")
+        result = json.loads(match.group(0))
+        dimensions = [
+            max(0.0, min(100.0, float(result[key])))
+            for key in ("hook_strength", "narrative_arc", "scene_progression", "payoff")
+        ]
+        score = max(0.0, min(100.0, float(result.get("story_score", sum(dimensions) / 4.0))))
+        feedback = [str(item)[:300] for item in result.get("feedback", [])[:8]]
+        suggestions = [str(item)[:300] for item in result.get("suggestions", [])[:8]]
+        return {"enabled": True, "score": round(score, 1), "feedback": feedback, "suggestions": suggestions}
+    except Exception as exc:
+        logger.warning("Local story QA unavailable: %s", exc)
+        return {
+            "enabled": False, "score": 0.0,
+            "feedback": [f"Story QA unavailable: {type(exc).__name__}."],
+            "suggestions": [
+                "Check the local Ollama service and configured DEFAULT_MODEL; story quality was not scored."
+            ],
+        }
+
+
 async def run_ffprobe_inspection(file_path: str, allow_fallback: Optional[bool] = None) -> Dict[str, Any]:
     """
     Executes ffprobe (or bundled ffmpeg inspection) to extract technical video/audio metadata.
@@ -241,11 +335,19 @@ class QualityAgent:
         research: Optional[Any] = None,
         description: Optional[str] = None,
         require_audio: bool = True,
+        audio_mode: Optional[str] = None,
     ) -> QualityResult:
         feedback = []
         suggestions = []
         from app.core.config import settings
         visual_qa_enabled = bool(settings.ENABLE_VISUAL_QA)
+        audio_mode = (audio_mode or ("narration-led" if require_audio else "music-led")).strip().lower()
+        if audio_mode not in {"narration-led", "music-led", "hybrid"}:
+            audio_mode = "narration-led" if require_audio else "music-led"
+        story_result = await _evaluate_story_quality(script, scene_plan, description, research, audio_mode)
+        story_score = float(story_result.get("score", 0.0)) if story_result.get("enabled") else 0.0
+        feedback.extend(story_result.get("feedback", []))
+        suggestions.extend(story_result.get("suggestions", []))
         visual_score = 0.0
         if visual_qa_enabled:
             try:
@@ -299,6 +401,9 @@ class QualityAgent:
 
             if research is not None and not getattr(research, "sources", None):
                 suggestions.append("Research returned no external sources; verify numerical claims manually.")
+        elif audio_mode == "music-led":
+            # Music-led reels intentionally have no spoken script; story is judged from the scene sequence.
+            script_score = 100.0
         else:
             feedback.append("No script data found.")
 
@@ -308,8 +413,9 @@ class QualityAgent:
         audio_count = 0
         expected_audio_duration = 0.0
 
-        if not require_audio:
-            audio_score = 100.0
+        expects_audio = require_audio or audio_mode in {"music-led", "hybrid"}
+        if audio_mode == "music-led":
+            audio_score = 0.0  # Verified against the final rendered audio stream below.
         elif scene_assets and total_scenes > 0:
             for scene_num, assets in scene_assets.items():
                 audio_path = assets.get("audio_path")
@@ -333,7 +439,7 @@ class QualityAgent:
                 video_score = 60.0
                 if tech_info.get("has_video"):
                     video_score += 20.0
-                if tech_info.get("has_audio") or not require_audio:
+                if tech_info.get("has_audio") or not expects_audio:
                     video_score += 20.0
                 if tech_info.get("width", 0) > 0 and tech_info.get("height", 0) > 0:
                     video_score = min(100.0, video_score + 10.0)
@@ -350,13 +456,29 @@ class QualityAgent:
         else:
             feedback.append("Final video file missing or non-existent.")
 
-        # Fail-closed overall evaluation logic
-        if visual_qa_enabled:
+        # A music-led reel must contain an actual music/audio stream even though it has no narration.
+        if audio_mode in {"music-led", "hybrid"}:
+            if tech_info.get("has_audio"):
+                audio_score = 100.0 if audio_mode == "music-led" else round((audio_score + 100.0) / 2.0, 1)
+            else:
+                audio_score = 0.0
+                feedback.append("Expected music/audio track is missing from the rendered video.")
+                suggestions.append("Add or restore the selected music track and verify the final muxed audio stream.")
+
+        # Story contributes to the overall score only when the local evaluator returned a valid assessment.
+        if story_result.get("enabled"):
+            if visual_qa_enabled:
+                overall = round((script_score * 0.20) + (audio_score * 0.20) + (video_score * 0.20) + (visual_score * 0.15) + (story_score * 0.25), 1)
+                passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (story_score >= 55.0) and (audio_score >= 50.0)
+            else:
+                overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (story_score * 0.25), 1)
+                passed = (overall >= 60.0) and (video_score >= 60.0) and (story_score >= 55.0) and (audio_score >= 50.0)
+        elif visual_qa_enabled:
             overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (visual_score * 0.25), 1)
-            passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and ((not require_audio) or audio_score >= 50.0)
+            passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (audio_score >= 50.0)
         else:
             overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)
-            passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0)
+            passed = (overall >= 60.0) and (video_score >= 60.0) and (audio_score >= 50.0)
 
         return QualityResult(
             overall_score=overall,
@@ -365,6 +487,10 @@ class QualityAgent:
             video_score=video_score,
             visual_score=visual_score,
             visual_qa_enabled=visual_qa_enabled,
+            story_score=story_score,
+            story_qa_enabled=bool(story_result.get("enabled")),
+            story_feedback=story_result.get("feedback", []),
+            audio_mode=audio_mode,
             passed=passed,
             feedback=feedback,
             suggestions=suggestions
