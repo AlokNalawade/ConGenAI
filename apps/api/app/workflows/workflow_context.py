@@ -16,6 +16,7 @@ class WorkflowContext:
     platform: str = "Shorts"
     target_duration: Optional[int] = None
     enable_voice: bool = True
+    audio_mode: str = "hybrid"
     reel_format: str = "standard"
     brand_handle: Optional[str] = None
     pipeline_run_id: Optional[uuid.UUID] = None
