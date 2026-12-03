@@ -51,10 +51,47 @@ class Scene(BaseModel):
     onscreen_text: Optional[str] = None
     transition: Optional[str] = "none"
     sound_effect: Optional[str] = None
+    # Story role and recurring visual identity shared across adjacent scenes.
+    narrative_beat: Optional[str] = None
+    continuity_anchor: Optional[str] = None
 
 
 class ScenePlan(BaseModel):
     scenes: List[Scene] = Field(..., min_length=1)
+    story_arc: Optional[str] = Field(default=None, description="One-sentence premise-to-payoff arc for the complete video")
+
+    def validate_story_structure(self) -> bool:
+        """Validate the presence and ordering of a readable short-form story arc.
+
+        Existing stored plans without beat labels remain compatible; the validator
+        assigns conservative positional labels so old fixtures and saved plans load.
+        Newly generated plans are instructed to provide semantic labels themselves.
+        """
+        if len(self.scenes) < 4:
+            return True
+
+        allowed = {"hook", "context", "escalation", "payoff", "close"}
+        default_beats = ["hook", "context", "escalation", "payoff", "close"]
+        for index, scene in enumerate(self.scenes):
+            if not scene.narrative_beat:
+                scene.narrative_beat = default_beats[min(index, len(default_beats) - 1)]
+            scene.narrative_beat = scene.narrative_beat.strip().lower()
+            if scene.narrative_beat not in allowed:
+                raise ValueError(
+                    f"Scene {scene.scene_number} has unsupported narrative_beat "
+                    f"{scene.narrative_beat!r}; expected one of {sorted(allowed)}"
+                )
+            if not (scene.visual_description or scene.visual_prompt).strip():
+                raise ValueError(f"Scene {scene.scene_number} has no visual description or prompt")
+
+        beats = [scene.narrative_beat for scene in self.scenes]
+        if beats[0] != "hook":
+            raise ValueError("The first scene must serve as the hook")
+        if "payoff" not in beats:
+            raise ValueError("The story arc must contain a payoff scene")
+        if beats[-1] not in {"payoff", "close"}:
+            raise ValueError("The final scene must deliver the payoff or close the story")
+        return True
 
     def validate_consistency(self, target_duration: Optional[float] = None) -> bool:
         """
