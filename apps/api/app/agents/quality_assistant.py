@@ -124,7 +124,7 @@ RULES:
        - `"scene"` + `regenerate_scene_number` when 1 specific scene needs re-rendering (fastest!).
        - `"visuals"` when multiple scenes' visuals/prompts or captions/audio changed.
        - `"full"` ONLY if the user asks to redo everything from scratch.
-4. LEARN CREATOR PREFERENCES:
+4. STORY-FIRST DIAGNOSIS: Determine whether the project is narration-led, music-led, or hybrid. For music-led reels, never add spoken narration just to fill silence; build clarity through ordered visuals, pacing, transitions, and concise on-screen text. Diagnose hook, progression, repetition, continuity, and ending/payoff before changing visual style.\n5. LEARN CREATOR PREFERENCES:
    - Whenever the user states a standing preference ("never use X", "always keep hooks short", "avoid cartoonish look", "prefer dark moody lighting"), add concise rule(s) to `taste_rules` so future videos improve automatically.
 
 Return ONLY valid JSON matching:
