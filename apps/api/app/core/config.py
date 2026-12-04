@@ -41,7 +41,9 @@ class Settings(BaseSettings):
 
     # Local-only semantic video inspection; opt in with a vision-capable Ollama model.
     ENABLE_VISUAL_QA: bool = False
-    VISION_QA_MODEL: str = ""
+    # Inspect every Wan scene locally after rendering; failed clips get one targeted retry.
+    ENABLE_RENDERED_SCENE_REVIEW: bool = True
+    VISION_QA_MODEL: str = "qwen3.8:27b"
     VISION_QA_TIMEOUT_SECONDS: int = 60
 
     ALLOW_QA_FALLBACK: bool = False
