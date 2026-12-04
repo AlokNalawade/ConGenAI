@@ -299,6 +299,9 @@ class ContentPipeline:
             if requested_audio_mode in {"voice", "music", "silent"}:
                 ctx.audio_mode = requested_audio_mode
                 ctx.enable_voice = requested_audio_mode == "voice"
+            else:
+                # Preserve legacy enable_voice/include_narration settings.
+                ctx.audio_mode = "voice" if ctx.enable_voice else "silent"
             ctx.background_music_path = ctx.strategy_dna.get("background_music_path")
 
         # Issue #2: Distinguish start_new_run vs resume_run
