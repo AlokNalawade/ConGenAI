@@ -349,3 +349,197 @@ async def test_pipeline_streams_stage_prompts_only_outside_production():
             assert broadcast_calls == []
     finally:
         settings.ENV = orig_env
+
+
+@pytest.mark.parametrize(
+    "beats",
+    [
+        ["hook", "context", "escalation", "payoff"],
+        ["hook", "context", "escalation", "payoff", "close"],
+    ],
+)
+def test_scene_plan_accepts_coherent_story_beats(beats):
+    scenes = [
+        Scene(
+            scene_number=i + 1,
+            duration=4.0,
+            narration=f"Beat {beat}",
+            visual_description=f"Visual for {beat}",
+            visual_prompt=f"Show {beat} clearly",
+            narrative_beat=beat,
+            continuity_anchor="same central subject, consistent appearance",
+        )
+        for i, beat in enumerate(beats)
+    ]
+    plan = ScenePlan(scenes=scenes, story_arc="A question is raised, escalated, and resolved.")
+    assert plan.validate_story_structure() is True
+
+
+def test_scene_plan_rejects_story_without_payoff():
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4.0, visual_description="A consistent subject", narrative_beat=beat)
+            for i, beat in enumerate(["hook", "context", "escalation", "context"])
+        ]
+    )
+    with pytest.raises(ValueError, match="payoff"):
+        plan.validate_story_structure()
+
+
+def test_legacy_scene_plan_gets_compatible_positional_story_beats():
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4.0, visual_description="A consistent subject")
+            for i in range(4)
+        ]
+    )
+    assert plan.validate_story_structure() is True
+    assert [scene.narrative_beat for scene in plan.scenes] == [
+        "hook", "context", "escalation", "payoff"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_local_background_music_mux_adds_audio_track(tmp_path):
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    video = tmp_path / "silent_video.mp4"
+    music = tmp_path / "local_music.wav"
+    subprocess.run(
+        [ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2",
+         "-an", "-c:v", "libx264", str(video)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        [ffmpeg_bin, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+         str(music)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    service = VideoService()
+    service.output_dir = str(tmp_path)
+    mixed = service.mux_background_music(str(video), str(music), duration=2.0)
+    assert os.path.isfile(mixed)
+    info = await __import__(
+        "app.quality.evaluator", fromlist=["run_ffprobe_inspection"]
+    ).run_ffprobe_inspection(mixed)
+    assert info.get("valid") is True
+    assert info.get("has_audio") is True
+
+
+@pytest.mark.asyncio
+async def test_music_track_satisfies_audio_quality_without_narration(tmp_path):
+    music = tmp_path / "music.wav"
+    music.write_bytes(b"local music fixture")
+    video = tmp_path / "render.mp4"
+    video.write_bytes(b"fixture")
+
+    qa = QualityAgent()
+    script = ScriptResult(
+        hook="A visual hook",
+        body="A short visual story with no spoken narration.",
+        cta="Watch the final reveal.",
+        estimated_duration=5,
+        word_count=12,
+    )
+    plan = ScenePlan(
+        scenes=[
+            Scene(
+                scene_number=1,
+                duration=5,
+                narration="",
+                visual_description="A single subject changes over time",
+                visual_prompt="A cinematic close-up showing a clear transformation",
+            )
+        ]
+    )
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True,
+                      "duration": 5.0, "width": 1080, "height": 1920},
+    ):
+        result = await qa.evaluate(
+            script=script,
+            scene_plan=plan,
+            scene_assets={1: {"audio_path": None, "duration": 5.0}},
+            final_video_path=str(video),
+            require_audio=True,
+            background_music_path=str(music),
+        )
+    assert result.audio_score == 100.0
+    assert result.passed is True
+
+
+
+@pytest.mark.asyncio
+async def test_quality_agent_rejects_storyboard_with_missing_arc_and_repeated_shots(tmp_path):
+    video = tmp_path / "story.mp4"
+    video.write_bytes(b"fixture")
+    script = ScriptResult(
+        hook="A ship is pulled toward a black hole.",
+        body="The engines fail, the crew makes a choice, and the ship escapes with an unexpected consequence.",
+        cta="Follow for the next mission.",
+        estimated_duration=20,
+        word_count=22,
+    )
+    repeated = "Slow push-in on the same spaceship against a glowing black hole."
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4, visual_description=repeated,
+                  visual_prompt=repeated, narrative_beat=beat,
+                  continuity_anchor="same matte-white exploration ship, amber engine glow")
+            for i, beat in enumerate(["hook", "context", "escalation", "payoff"])
+        ]
+    )
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True,
+                      "duration": 16.0, "width": 1080, "height": 1920},
+    ):
+        result = await QualityAgent().evaluate(
+            script=script, scene_plan=plan, scene_assets={}, final_video_path=str(video),
+            require_audio=True,
+        )
+    assert result.passed is False
+    assert any("story arc" in item for item in result.feedback)
+    assert any("near-identical visual prompts" in item for item in result.feedback)
+
+
+@pytest.mark.asyncio
+async def test_quality_agent_accepts_distinct_story_beats_with_payoff(tmp_path):
+    video = tmp_path / "story.mp4"
+    video.write_bytes(b"fixture")
+    script = ScriptResult(
+        hook="A ship is pulled toward a black hole.",
+        body="The engines fail, the crew makes a choice, and the ship escapes with an unexpected consequence.",
+        cta="Follow for the next mission.",
+        estimated_duration=20,
+        word_count=22,
+    )
+    shots = [
+        ("Wide establishing shot of the ship approaching the black hole.", "hook"),
+        ("Close-up of navigation display failing on the bridge.", "context"),
+        ("Exterior tracking shot as the ship drifts toward the event horizon.", "escalation"),
+        ("Low-angle reveal of the ship emerging with a strange light following it.", "payoff"),
+    ]
+    plan = ScenePlan(
+        story_arc="A stranded ship must escape a black hole, but returns changed.",
+        scenes=[
+            Scene(scene_number=i + 1, duration=4, visual_description=shot,
+                  visual_prompt=shot, narrative_beat=beat,
+                  continuity_anchor="same matte-white exploration ship, amber engine glow")
+            for i, (shot, beat) in enumerate(shots)
+        ],
+    )
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True,
+                      "duration": 16.0, "width": 1080, "height": 1920},
+    ):
+        result = await QualityAgent().evaluate(
+            script=script, scene_plan=plan, scene_assets={}, final_video_path=str(video),
+            require_audio=True,
+        )
+    assert result.passed is True

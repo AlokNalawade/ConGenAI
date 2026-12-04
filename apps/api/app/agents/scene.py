@@ -12,6 +12,16 @@ class SceneAgent(BaseAgent):
 You are a Cinematographer & Scene Planner for AI-generated short-form videos (supporting both animated explainers and realistic live-action films).
 Break down the provided script (hook + body + cta) into 6 to 10 tight visual scenes (3.5 to 5.0 seconds each so clips never feel repetitive). The Core Topic and User Creative Brief are binding constraints. Every scene must depict the exact subject, entity, process, place, or event named in its own narration. Do not substitute a generic technology, science, business, or cinematic visual.
 
+STORY ARC & CONTINUITY RULES:
+- Build one complete micro-story: hook, context, escalation, payoff, and (when useful) close. Every scene must advance the same central question or objective; do not create a sequence of unrelated topic illustrations.
+- Return a concise top-level "story_arc" describing the premise, escalation, and payoff.
+- Give every scene a "narrative_beat" chosen from: hook, context, escalation, payoff, close. Use hook first; establish context early; escalate stakes or reveal information; deliver a concrete payoff near the end.
+- Give every scene a "continuity_anchor" naming the recurring subject/object/environment details that must remain visually consistent. Reuse the same specific descriptors across scenes when the same subject returns; do not silently change its shape, color, scale, era, or identity.
+- CAUSE AND EFFECT: Every scene after the hook must be a consequence of, response to, or meaningful next step from the previous scene. Do not jump to a new location or subject without a story reason.
+- SHOT GRAMMAR: Deliberately vary shot scale and purpose (establishing/wide, medium action, close-up detail, reaction, reveal). Adjacent scenes must not repeat the same framing and motion.
+- PAYOFF: Reserve a concrete reveal, decision, transformation, escape, answer, or consequence for the final one or two scenes. Resolve the opening question rather than ending on another attractive image.
+- Change camera angle, distance, or action to create visual variety while preserving the same story world. A new shot must still be visibly connected to the previous story beat.
+
 NARRATION & CONSISTENCY RULES:
 - LOSSLESS SCRIPT SEGMENTATION: Distribute ALL of the script's hook, body, and cta across the scenes in exact order without dropping facts, changing numbers, or inventing a different CTA.
 - CONCISE SPOKEN BEATS: Keep each scene's "narration" short (~6-10 flowing words per 4-5s scene, avoiding choppy fragment periods) so Edge TTS voiceover finishes inside its clip duration without forcing clip loops.
@@ -26,6 +36,8 @@ Each "visual_prompt" will be sent directly to a text-to-video diffusion model (W
    - If Visual style direction is ANIMATED (e.g. animated_explainer_2d, animated_3d_pixar, corporate_vector_25d): describe rich stylized 2D/3D animated scenes, characters, or mechanical cutaways directly illustrating the core topic — NEVER add live-action camera/35mm film/photorealistic buzzwords.
    - If Visual style direction is REALISTIC (e.g. cinematic_documentary, dark_tech_cyberpunk, retro_analog_35mm, minimal_monochrome): maintain authentic real-world lighting, rich filmic textures, and cinematic realism directly showing real-world subjects — NEVER write "2D flat-design", "vector illustration", "no photorealism", "geometric icon", or "8k"/"octane render".
 
+Before returning JSON, verify that every scene advances the same central question, each scene follows causally from the previous beat, the recurring subject remains identifiable, and the final scene delivers the payoff. Rewrite any decorative or interchangeable scene.
+
 Return ONLY valid JSON with this structure:
 {
     "scenes": [
@@ -37,7 +49,9 @@ Return ONLY valid JSON with this structure:
             "visual_prompt": "Smooth slow dolly-in toward a sleek aircraft wing cross-section in flight, glowing blue streamlines sweeping over the curved top surface and deflecting downward, fluid motion",
             "onscreen_text": "Short punchy caption text",
             "transition": "none",
-            "sound_effect": "whoosh"
+            "sound_effect": "whoosh",
+            "narrative_beat": "hook",
+            "continuity_anchor": "same recurring spacecraft: matte white hull, amber engine glow"
         }
     ]
 }
@@ -178,6 +192,7 @@ Return ONLY valid JSON with this structure:
                     sc.onscreen_text = cleaned_overlay or sc.onscreen_text
         if target_duration and target_duration > 0:
             validated = self._normalize_target_duration(validated, int(target_duration))
+        validated.validate_story_structure()
         coverage = validated.validate_script_coverage(script_data)
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully; narration sequence coverage {coverage:.0%}.", agent="SceneAgent")
         return validated

@@ -11,8 +11,9 @@ Based on verified research data and the user's creative brief, formulate a strat
 STRICT RULES:
 - GROUNDED IN THE ACTUAL SUBJECT: Keep the angle and visual plan anchored directly to the real topic and characters/mechanisms (e.g., historic leaders, forts, aircraft wings, jet turbines — NEVER invent cheesy prop analogies like hands out car windows, tug-of-war ropes, slamming textbooks, tiny pulsing dots on maps, or static black text cards).
 - OBEY THE LOCKED VISUAL STYLE: Follow the provided Locked Visual Style strictly. If realistic (e.g., cinematic_documentary), plan rich real-world historical/cinematic visuals and NEVER propose "2D flat-design" or "no photorealism". If animated (e.g., animated_explainer_2d, animated_3d_pixar), plan expressive full-scene animated storytelling or cutaways.
+- DIRECTOR'S PLAN: Define one central question, the stakes, progression from context to escalation, and a specific payoff. Every beat must create curiosity, answer part of the question, raise stakes, or deliver the payoff. Remove scenes that do none of these.
 - NO READABLE TEXT IN VIDEO SCENES: Never ask video generation scenes to render readable words, Devanagari script, titles, or labels on parchment/screens; keep text overlays solely in short 2-4 word UI captions.
-- CREDIBLE HOOK: Avoid cheap clickbait ("teachers lied to you", "one weird trick"); open with a powerful visual scene or compelling historical/technical tension.
+- CREDIBLE HOOK: Avoid cheap clickbait ("teachers lied to you", "one weird trick"); open with a powerful visual scene, fascinating question, or compelling historical/technical tension.
 
 Return ONLY valid JSON with the following structure:
 {

@@ -62,6 +62,31 @@ def _format_bullets(items: Optional[list], empty_label: str = "(none)") -> str:
     return "\n".join(f"  - {item}" for item in items)
 
 class ContentPipeline:
+    async def _apply_background_music(self, ctx: WorkflowContext, video_path: str) -> str:
+        """Apply an explicitly selected soundtrack stored inside local assets."""
+        if (getattr(ctx, "audio_mode", "voice") or "voice").lower() != "music":
+            return video_path
+        raw_path = getattr(ctx, "background_music_path", None)
+        if not raw_path:
+            raise ValueError("Music mode requires metadata_json.background_music_path.")
+        from app.core.config import settings
+        from app.services.video_service import VideoService, probe_media_duration
+        asset_root = os.path.realpath(settings.ASSETS_DIR)
+        music_path = os.path.realpath(raw_path)
+        try:
+            inside_assets = os.path.commonpath([asset_root, music_path]) == asset_root
+        except ValueError:
+            inside_assets = False
+        if not inside_assets:
+            raise ValueError("Background music must be stored inside the local ConGenAI assets directory.")
+        if not os.path.isfile(music_path) or os.path.getsize(music_path) <= 100:
+            raise FileNotFoundError("Selected local background music file is missing or empty.")
+        duration = probe_media_duration(video_path)
+        service = VideoService()
+        mixed_path = await asyncio.to_thread(service.mux_background_music, video_path, music_path, duration)
+        await log_manager.broadcast(f"Applied local background music: {os.path.basename(music_path)}", agent="ContentPipeline")
+        return mixed_path
+
     def __init__(
         self,
         model_manager: Optional[ModelManager] = None,
@@ -308,6 +333,15 @@ class ContentPipeline:
                 ctx.enable_voice = bool(ctx.strategy_dna["include_narration"])
             elif ctx.reel_format == "quote_reel":
                 ctx.enable_voice = False
+            requested_audio_mode = str(ctx.strategy_dna.get("audio_mode") or "").lower()
+            if requested_audio_mode in {"voice", "music", "silent"}:
+                ctx.audio_mode = requested_audio_mode
+                ctx.enable_voice = requested_audio_mode == "voice"
+                if requested_audio_mode == "music":
+                    ctx.enable_music = True
+                elif requested_audio_mode == "silent":
+                    ctx.enable_music = False
+                    ctx.enable_sfx = False
             if "enable_music" in ctx.strategy_dna:
                 ctx.enable_music = bool(ctx.strategy_dna["enable_music"])
             if "enable_sfx" in ctx.strategy_dna:
@@ -320,8 +354,13 @@ class ContentPipeline:
                 ctx.enable_text = True
             if ctx.strategy_dna.get("music_style"):
                 ctx.music_style = str(ctx.strategy_dna["music_style"]).strip() or "auto"
-            if ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music"):
-                ctx.music_track = str(ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music")).strip() or None
+            ctx.background_music_path = ctx.strategy_dna.get("background_music_path")
+            if ctx.strategy_dna.get("music_track") or ctx.strategy_dna.get("background_music") or ctx.background_music_path:
+                ctx.music_track = str(
+                    ctx.strategy_dna.get("music_track")
+                    or ctx.strategy_dna.get("background_music")
+                    or ctx.background_music_path
+                ).strip() or None
             if ctx.strategy_dna.get("voice_name"):
                 ctx.voice_name = str(ctx.strategy_dna["voice_name"]).strip() or None
             try:
@@ -841,9 +880,10 @@ class ContentPipeline:
                     editorial_guidelines=editorial_guidelines,
                 )
 
-        # Validate ScenePlan consistency
+        # Fail before media generation when the storyboard lacks consistency or coherent story arc.
         target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
         scene_plan.validate_consistency(target_duration=target_dur)
+        scene_plan.validate_story_structure()
         ctx.scene_plan = scene_plan
         if _is_verbose_dev_logs():
             scene_blocks = []
@@ -1150,6 +1190,7 @@ class ContentPipeline:
                 final_path = await video_agent.assemble_final(scene_video_paths)
                 final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
         
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
 
         final_asset = DBAsset(
@@ -1504,6 +1545,7 @@ class ContentPipeline:
         finally:
             service.unload()
 
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
         final_asset = DBAsset(
             content_id=ctx.content_id,
@@ -1558,6 +1600,7 @@ class ContentPipeline:
                 final_path = await video_agent.assemble_final(scene_video_paths)
                 final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
 
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
         final_asset = DBAsset(
             content_id=ctx.content_id,
@@ -1597,8 +1640,10 @@ class ContentPipeline:
                     final_video_path=ctx.final_video_path,
                     research=ctx.research,
                     description=ctx.description,
-                    require_audio=ctx.enable_voice,
+                    require_audio=(eval_audio_mode != "silent"),
                     audio_mode=eval_audio_mode,
+                    background_music_path=(ctx.background_music_path if not ctx.enable_voice else None),
+                    require_narration=ctx.enable_voice,
                 )
         ctx.quality_result = quality_res
         if _is_verbose_dev_logs():

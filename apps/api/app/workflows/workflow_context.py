@@ -22,6 +22,7 @@ class WorkflowContext:
     enable_text: bool = False
     music_style: str = "auto"
     music_track: Optional[str] = None
+    background_music_path: Optional[str] = None
     voice_name: Optional[str] = None
     reel_format: str = "standard"
     brand_handle: Optional[str] = None
