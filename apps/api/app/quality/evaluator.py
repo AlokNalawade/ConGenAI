@@ -192,6 +192,24 @@ class QualityAgent:
                         f"Scene narration ({scene_words} words) dropped substantial parts of the script ({script_words} words)."
                     )
 
+            # Deterministic story/continuity checks: no external model or service required.
+            if scene_plan and len(scene_plan.scenes) >= 4:
+                beats = [(getattr(scene, "narrative_beat", None) or "").strip().lower() for scene in scene_plan.scenes]
+                if not getattr(scene_plan, "story_arc", None) or not scene_plan.story_arc.strip():
+                    script_score = max(0.0, script_score - 8.0)
+                    feedback.append("Scene plan is missing its one-sentence story arc.")
+                if not beats or beats[0] != "hook" or "payoff" not in beats or beats[-1] not in {"payoff", "close"}:
+                    script_score = max(0.0, script_score - 12.0)
+                    feedback.append("Scene sequence does not have a complete hook-to-payoff story structure.")
+                anchors = [(getattr(scene, "continuity_anchor", None) or "").strip().casefold() for scene in scene_plan.scenes]
+                populated_anchors = [value for value in anchors if value]
+                if len(populated_anchors) < max(2, len(scene_plan.scenes) - 1):
+                    script_score = max(0.0, script_score - 5.0)
+                    suggestions.append("Add a continuity anchor to nearly every scene so recurring subjects retain consistent appearance.")
+                elif len(set(populated_anchors)) > 1:
+                    script_score = max(0.0, script_score - 5.0)
+                    suggestions.append("Review scene continuity anchors: multiple different anchor descriptions may indicate subject drift.")
+
             if research is not None and not getattr(research, "sources", None):
                 suggestions.append("Research returned no external sources; verify numerical claims manually.")
         else:
