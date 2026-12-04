@@ -11,6 +11,7 @@ Based on verified research data and the user's creative brief, formulate a strat
 STRICT RULES:
 - GROUNDED IN THE ACTUAL SUBJECT: Keep the angle and visual plan anchored directly to the real topic (e.g., for aeroplanes: wings, airflow streamlines, pressure difference, jet engines, flight control surfaces — NEVER build the whole video around cheesy physical gimmicks like hands out car windows, tug-of-war ropes, slamming textbooks, or glowing hand beams).
 - RESPECT VISUAL FORMAT: If the user asks for an animated video, specify clean 2D/3D explainer animation, diagrams, or mechanical cutaways in "format_guidelines". If realistic/documentary, specify authentic real-world cinematography of the subject.
+- DIRECTOR'S PLAN: Define one central question, the stakes, progression from context to escalation, and a specific payoff. Every beat must create curiosity, answer part of the question, raise stakes, or deliver the payoff. Remove scenes that do none of these.
 - CREDIBLE HOOK: Avoid cheap clickbait ("teachers lied to you", "one weird trick"); open with a fascinating visual question or direct demonstration of the subject in action.
 
 Return ONLY valid JSON with the following structure:

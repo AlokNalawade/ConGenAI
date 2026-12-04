@@ -4,6 +4,7 @@ import asyncio
 import logging
 import shutil
 import re
+from difflib import SequenceMatcher
 from typing import Optional, Dict, Any
 from app.models.ai_contracts import QualityResult, ScriptResult, ScenePlan
 
@@ -157,6 +158,7 @@ class QualityAgent:
 
         # 1. Script Quality, Grounding & Consistency Evaluation
         script_score = 0.0
+        story_gate_passed = True
         if script:
             script_score = 35.0
             if script.hook and len(script.hook.strip()) > 5:
@@ -193,20 +195,37 @@ class QualityAgent:
                         f"Scene narration ({scene_words} words) dropped substantial parts of the script ({script_words} words)."
                     )
 
-            # Deterministic story/continuity checks: no external model or service required.
+            # Deterministic director's QA: no external model or service required.
             if scene_plan and len(scene_plan.scenes) >= 4:
                 beats = [(getattr(scene, "narrative_beat", None) or "").strip().lower() for scene in scene_plan.scenes]
-                if not getattr(scene_plan, "story_arc", None) or not scene_plan.story_arc.strip():
-                    script_score = max(0.0, script_score - 8.0)
-                    feedback.append("Scene plan is missing its one-sentence story arc.")
-                if not beats or beats[0] != "hook" or "payoff" not in beats or beats[-1] not in {"payoff", "close"}:
+                has_arc = bool(getattr(scene_plan, "story_arc", None) and scene_plan.story_arc.strip())
+                valid_beats = bool(beats and beats[0] == "hook" and "payoff" in beats and beats[-1] in {"payoff", "close"})
+                if not has_arc:
                     script_score = max(0.0, script_score - 12.0)
+                    story_gate_passed = False
+                    feedback.append("Scene plan is missing its one-sentence story arc.")
+                if not valid_beats:
+                    script_score = max(0.0, script_score - 15.0)
+                    story_gate_passed = False
                     feedback.append("Scene sequence does not have a complete hook-to-payoff story structure.")
                 anchors = [(getattr(scene, "continuity_anchor", None) or "").strip().casefold() for scene in scene_plan.scenes]
                 populated_anchors = [value for value in anchors if value]
                 if len(populated_anchors) < max(2, len(scene_plan.scenes) - 1):
-                    script_score = max(0.0, script_score - 5.0)
-                    suggestions.append("Add a continuity anchor to nearly every scene so recurring subjects retain consistent appearance.")
+                    script_score = max(0.0, script_score - 8.0)
+                    story_gate_passed = False
+                    feedback.append("Visual continuity is under-specified: most scenes need a recurring-subject continuity anchor.")
+                prompts = [" ".join((getattr(scene, "visual_prompt", "") or getattr(scene, "visual_description", "") or "").casefold().split()) for scene in scene_plan.scenes]
+                prompts = [prompt for prompt in prompts if prompt]
+                duplicate_pairs = sum(
+                    1 for i in range(len(prompts)) for j in range(i + 1, len(prompts))
+                    if SequenceMatcher(None, prompts[i], prompts[j]).ratio() >= 0.88
+                )
+                max_pairs = max(1, len(prompts) * (len(prompts) - 1) // 2)
+                if duplicate_pairs / max_pairs > 0.20:
+                    script_score = max(0.0, script_score - 10.0)
+                    story_gate_passed = False
+                    feedback.append("Storyboard repeats near-identical visual prompts instead of advancing the action.")
+                    suggestions.append("Replace repeated shots with purposeful establishing, action, detail, reaction, and payoff shots.")
             if research is not None and not getattr(research, "sources", None):
                 suggestions.append("Research returned no external sources; verify numerical claims manually.")
         else:
@@ -264,7 +283,7 @@ class QualityAgent:
 
         # Fail-closed overall evaluation logic
         overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)
-        passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0)
+        passed = (overall >= 60.0) and (video_score >= 60.0) and ((not require_audio) or audio_score >= 50.0) and story_gate_passed
 
         return QualityResult(
             overall_score=overall,

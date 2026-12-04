@@ -15,7 +15,8 @@ STRICT QUALITY RULES:
 2. ZERO FABRICATION: Only state dates, numbers, and statistics that appear in the User Brief or Research Data. Never invent percentages or facts.
 3. SPOKEN CLARITY & NATURAL TONE: Write natural, engaging, grammatically clean English directly explaining the real subject step-by-step. Never use cliché filler ("in this video", "game changer", "let's dive in"), fake contrarian gimmicks ("here's the lie you learned in school"), or cheesy recurring physical metaphors (do NOT drag an analogy like hands/ropes/books across multiple sentences).
 4. MONETIZABLE RETENTION PACING: For Shorts/Reels/TikTok, keep total script (hook + body + cta) to ~95-125 words (~40-50 seconds spoken at ~2.5 words/sec). Make every sentence describe a concrete, easy-to-visualize beat about the actual topic.
-5. CLEAN CTA: Keep the CTA direct, consistent with the topic, and easy to read aloud (avoid emojis inside spoken narration if TTS will read them literally or skip them).
+5. STORY DESIGN: Establish one central viewer question, the stakes, escalation, and a concrete payoff. The hook opens the question; each body beat adds information or raises stakes; the ending resolves the question before the CTA. Avoid disconnected facts that would become unrelated stock footage.
+6. CLEAN CTA: Keep the CTA direct, consistent with the topic, and easy to read aloud (avoid emojis inside spoken narration if TTS will read them literally or skip them).
 
 Return ONLY valid JSON with the following structure:
 {

@@ -464,3 +464,78 @@ async def test_music_track_satisfies_audio_quality_without_narration(tmp_path):
         )
     assert result.audio_score == 100.0
     assert result.passed is True
+
+
+
+@pytest.mark.asyncio
+async def test_quality_agent_rejects_storyboard_with_missing_arc_and_repeated_shots(tmp_path):
+    video = tmp_path / "story.mp4"
+    video.write_bytes(b"fixture")
+    script = ScriptResult(
+        hook="A ship is pulled toward a black hole.",
+        body="The engines fail, the crew makes a choice, and the ship escapes with an unexpected consequence.",
+        cta="Follow for the next mission.",
+        estimated_duration=20,
+        word_count=22,
+    )
+    repeated = "Slow push-in on the same spaceship against a glowing black hole."
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4, visual_description=repeated,
+                  visual_prompt=repeated, narrative_beat=beat,
+                  continuity_anchor="same matte-white exploration ship, amber engine glow")
+            for i, beat in enumerate(["hook", "context", "escalation", "payoff"])
+        ]
+    )
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True,
+                      "duration": 16.0, "width": 1080, "height": 1920},
+    ):
+        result = await QualityAgent().evaluate(
+            script=script, scene_plan=plan, scene_assets={}, final_video_path=str(video),
+            require_audio=True,
+        )
+    assert result.passed is False
+    assert any("story arc" in item for item in result.feedback)
+    assert any("near-identical visual prompts" in item for item in result.feedback)
+
+
+@pytest.mark.asyncio
+async def test_quality_agent_accepts_distinct_story_beats_with_payoff(tmp_path):
+    video = tmp_path / "story.mp4"
+    video.write_bytes(b"fixture")
+    script = ScriptResult(
+        hook="A ship is pulled toward a black hole.",
+        body="The engines fail, the crew makes a choice, and the ship escapes with an unexpected consequence.",
+        cta="Follow for the next mission.",
+        estimated_duration=20,
+        word_count=22,
+    )
+    shots = [
+        ("Wide establishing shot of the ship approaching the black hole.", "hook"),
+        ("Close-up of navigation display failing on the bridge.", "context"),
+        ("Exterior tracking shot as the ship drifts toward the event horizon.", "escalation"),
+        ("Low-angle reveal of the ship emerging with a strange light following it.", "payoff"),
+    ]
+    plan = ScenePlan(
+        story_arc="A stranded ship must escape a black hole, but returns changed.",
+        scenes=[
+            Scene(scene_number=i + 1, duration=4, visual_description=shot,
+                  visual_prompt=shot, narrative_beat=beat,
+                  continuity_anchor="same matte-white exploration ship, amber engine glow")
+            for i, (shot, beat) in enumerate(shots)
+        ],
+    )
+    with patch(
+        "app.quality.evaluator.run_ffprobe_inspection",
+        new_callable=AsyncMock,
+        return_value={"valid": True, "has_video": True, "has_audio": True,
+                      "duration": 16.0, "width": 1080, "height": 1920},
+    ):
+        result = await QualityAgent().evaluate(
+            script=script, scene_plan=plan, scene_assets={}, final_video_path=str(video),
+            require_audio=True,
+        )
+    assert result.passed is True

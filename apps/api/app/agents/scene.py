@@ -15,6 +15,9 @@ STORY ARC & CONTINUITY RULES:
 - Return a concise top-level "story_arc" describing the premise, escalation, and payoff.
 - Give every scene a "narrative_beat" chosen from: hook, context, escalation, payoff, close. Use hook first; establish context early; escalate stakes or reveal information; deliver a concrete payoff near the end.
 - Give every scene a "continuity_anchor" naming the recurring subject/object/environment details that must remain visually consistent. Reuse the same specific descriptors across scenes when the same subject returns; do not silently change its shape, color, scale, era, or identity.
+- CAUSE AND EFFECT: Every scene after the hook must be a consequence of, response to, or meaningful next step from the previous scene. Do not jump to a new location or subject without a story reason.
+- SHOT GRAMMAR: Deliberately vary shot scale and purpose (establishing/wide, medium action, close-up detail, reaction, reveal). Adjacent scenes must not repeat the same framing and motion.
+- PAYOFF: Reserve a concrete reveal, decision, transformation, escape, answer, or consequence for the final one or two scenes. Resolve the opening question rather than ending on another attractive image.
 - Change camera angle, distance, or action to create visual variety while preserving the same story world. A new shot must still be visibly connected to the previous story beat.
 
 NARRATION & CONSISTENCY RULES:
@@ -29,6 +32,8 @@ Each "visual_prompt" will be sent directly to a text-to-video diffusion model (W
 4. CORE SUBJECT & MEDIUM FIDELITY: Match the requested visual medium strictly:
    - If the brief or visual style is ANIMATED (e.g. animated_explainer_2d, animated_3d_pixar, corporate_vector_25d): describe stylized 2D vector or 3D animated visuals, clean diagrams, mechanical cutaways, and bright color-coded motion directly illustrating the core topic — NEVER add live-action camera/35mm film/photorealistic buzzwords.
    - If the brief or visual style is REALISTIC (e.g. cinematic_documentary, dark_tech_cyberpunk, retro_analog_35mm, minimal_monochrome): maintain authentic real-world lighting, rich filmic textures, and cinematic realism directly showing real-world subjects without buzzwords like "8k" or "octane render".
+
+Before returning JSON, verify that every scene advances the same central question, each scene follows causally from the previous beat, the recurring subject remains identifiable, and the final scene delivers the payoff. Rewrite any decorative or interchangeable scene.
 
 Return ONLY valid JSON with this structure:
 {
