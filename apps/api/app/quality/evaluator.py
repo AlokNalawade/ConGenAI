@@ -149,6 +149,7 @@ class QualityAgent:
         research: Optional[Any] = None,
         description: Optional[str] = None,
         require_audio: bool = True,
+        background_music_path: Optional[str] = None,
     ) -> QualityResult:
         feedback = []
         suggestions = []
@@ -203,6 +204,8 @@ class QualityAgent:
         expected_audio_duration = 0.0
 
         if not require_audio:
+            audio_score = 100.0
+        elif background_music_path and os.path.isfile(background_music_path) and os.path.getsize(background_music_path) > 0:
             audio_score = 100.0
         elif scene_assets and total_scenes > 0:
             for scene_num, assets in scene_assets.items():
