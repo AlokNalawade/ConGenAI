@@ -54,6 +54,12 @@ class Scene(BaseModel):
     # Story role and recurring visual identity shared across adjacent scenes.
     narrative_beat: Optional[str] = None
     continuity_anchor: Optional[str] = None
+    action: Optional[str] = None
+    cause: Optional[str] = None
+    state_change: Optional[str] = None
+    shot_type: Optional[str] = None
+    visual_state_before: Optional[str] = None
+    visual_state_after: Optional[str] = None
 
 
 class ScenePlan(BaseModel):
@@ -91,6 +97,40 @@ class ScenePlan(BaseModel):
             raise ValueError("The story arc must contain a payoff scene")
         if beats[-1] not in {"payoff", "close"}:
             raise ValueError("The final scene must deliver the payoff or close the story")
+        return True
+
+    def validate_director_progression(self) -> bool:
+        """Validate distinct causal actions and an exact visual-state hand-off."""
+        if len(self.scenes) < 4:
+            return True
+        allowed_shots = {"extreme_wide", "wide", "medium", "close_up", "extreme_close_up", "overhead", "tracking", "point_of_view", "insert", "reaction", "reveal"}
+        ordered = sorted(self.scenes, key=lambda scene: scene.scene_number)
+        seen_actions = set()
+        for index, scene in enumerate(ordered):
+            fields = {"action": scene.action, "cause": scene.cause, "state_change": scene.state_change, "shot_type": scene.shot_type, "visual_state_before": scene.visual_state_before, "visual_state_after": scene.visual_state_after}
+            missing = [key for key, value in fields.items() if not (value or "").strip()]
+            if missing:
+                raise ValueError(f"Scene {scene.scene_number} is missing director contract fields: {', '.join(missing)}")
+            shot = scene.shot_type.strip().lower()
+            if shot not in allowed_shots:
+                raise ValueError(f"Scene {scene.scene_number} has unsupported shot_type {shot!r}")
+            before = " ".join(scene.visual_state_before.casefold().split())
+            after = " ".join(scene.visual_state_after.casefold().split())
+            if before == after:
+                raise ValueError(f"Scene {scene.scene_number} does not change the visual state")
+            action = " ".join(scene.action.casefold().split())
+            if action in seen_actions:
+                raise ValueError(f"Scene {scene.scene_number} repeats a physical action")
+            seen_actions.add(action)
+            if index:
+                previous = ordered[index - 1]
+                previous_after = " ".join((previous.visual_state_after or "").casefold().split())
+                if before != previous_after:
+                    raise ValueError(f"Scene {scene.scene_number} visual_state_before must match Scene {previous.scene_number} visual_state_after")
+                if shot == (previous.shot_type or "").strip().lower():
+                    raise ValueError("Adjacent scenes must vary shot_type")
+        if len(seen_actions) < max(3, len(ordered) - 1):
+            raise ValueError("The sequence does not contain enough distinct physical actions")
         return True
 
     def validate_consistency(self, target_duration: Optional[float] = None) -> bool:

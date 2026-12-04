@@ -753,6 +753,7 @@ class ContentPipeline:
         target_dur = ctx.script.estimated_duration if ctx.script else None
         scene_plan.validate_consistency(target_duration=target_dur)
         scene_plan.validate_story_structure()
+        scene_plan.validate_director_progression()
         ctx.scene_plan = scene_plan
         if _is_verbose_dev_logs():
             scene_blocks = []
@@ -762,7 +763,8 @@ class ContentPipeline:
                     f"    Narration: {sc.narration}\n"
                     f"    On-screen Text: {sc.onscreen_text}\n"
                     f"    Visual Description: {sc.visual_description}\n"
-                    f"    Visual Prompt: {sc.visual_prompt}"
+                    f"    Visual Prompt: {sc.visual_prompt}\n"
+                    f"    Director Contract: action={sc.action}; cause={sc.cause}; state_change={sc.state_change}; shot_type={sc.shot_type}; before={sc.visual_state_before}; after={sc.visual_state_after}"
                 )
             await log_manager.broadcast(
                 f"🎬 SceneAgent output -> Media & Render ({len(scene_plan.scenes)} scenes, style={resolved_style}, target={target_dur}s):\n"
@@ -778,7 +780,12 @@ class ContentPipeline:
                 duration=sc.duration,
                 narration=sc.narration,
                 visual_description=sc.visual_description,
-                visual_prompt=sc.visual_prompt,
+                visual_prompt=(
+                    f"{sc.visual_prompt}\nDIRECTOR ACTION: {sc.action}. CAUSE: {sc.cause}. "
+                    f"VISIBLE STATE CHANGE: {sc.state_change}. SHOT TYPE: {sc.shot_type}. "
+                    f"STATE BEFORE: {sc.visual_state_before}. STATE AFTER: {sc.visual_state_after}."
+                    if sc.action else sc.visual_prompt
+                ),
                 onscreen_text=sc.onscreen_text,
                 transition=sc.transition,
                 sound_effect=sc.sound_effect,

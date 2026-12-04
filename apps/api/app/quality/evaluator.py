@@ -200,6 +200,21 @@ class QualityAgent:
                 beats = [(getattr(scene, "narrative_beat", None) or "").strip().lower() for scene in scene_plan.scenes]
                 has_arc = bool(getattr(scene_plan, "story_arc", None) and scene_plan.story_arc.strip())
                 valid_beats = bool(beats and beats[0] == "hook" and "payoff" in beats and beats[-1] in {"payoff", "close"})
+                has_director_contract = any(
+                    getattr(scene, "action", None)
+                    or getattr(scene, "cause", None)
+                    or getattr(scene, "visual_state_before", None)
+                    or getattr(scene, "visual_state_after", None)
+                    for scene in scene_plan.scenes
+                )
+                try:
+                    if has_director_contract:
+                        scene_plan.validate_director_progression()
+                except ValueError as director_error:
+                    script_score = max(0.0, script_score - 15.0)
+                    story_gate_passed = False
+                    feedback.append(f"Director progression failed: {director_error}")
+                    suggestions.append("Rewrite with distinct physical actions, causal state changes, exact scene-to-scene state hand-offs, and varied shot types.")
                 if not has_arc:
                     script_score = max(0.0, script_score - 12.0)
                     story_gate_passed = False

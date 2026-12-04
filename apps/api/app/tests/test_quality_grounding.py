@@ -539,3 +539,38 @@ async def test_quality_agent_accepts_distinct_story_beats_with_payoff(tmp_path):
             require_audio=True,
         )
     assert result.passed is True
+
+
+
+def _director_scene(number, beat, action, before, after, shot):
+    return Scene(scene_number=number, duration=4.0, narration=f"Scene {number}", visual_description=f"Visual for {action}", visual_prompt=f"Show {action}", narrative_beat=beat, continuity_anchor="same matte-white exploration ship", action=action, cause=f"Cause for {action}", state_change=f"Changes from {before} to {after}", shot_type=shot, visual_state_before=before, visual_state_after=after)
+
+
+def test_director_progression_accepts_causal_state_handoffs():
+    states = ["ship approaches event horizon, bow level, engines idle", "ship pitches nose upward, engines still idle", "ship rotates sideways, port engine damaged", "ship accelerates outward, both engines firing", "ship clears the event horizon, hull scorched"]
+    actions = ["ship pitches its nose upward", "ship rolls to expose its port engine", "ship vents damaged fuel lines", "ship fires both engines and accelerates outward"]
+    shots = ["wide", "close_up", "tracking", "reveal"]
+    beats = ["hook", "context", "escalation", "payoff"]
+    plan = ScenePlan(scenes=[_director_scene(i+1, beats[i], actions[i], states[i], states[i+1], shots[i]) for i in range(4)], story_arc="A ship fights its way out of a black hole.")
+    assert plan.validate_director_progression() is True
+
+
+def test_director_progression_rejects_broken_state_handoff():
+    scenes = [_director_scene(1, "hook", "ship pitches upward", "ship level", "ship pitched", "wide"), _director_scene(2, "context", "ship rolls sideways", "ship still level", "ship rolled", "close_up"), _director_scene(3, "escalation", "ship vents fuel", "ship rolled", "fuel venting", "tracking"), _director_scene(4, "payoff", "ship accelerates outward", "fuel venting", "ship escaping", "reveal")]
+    with pytest.raises(ValueError, match="visual_state_before must match"):
+        ScenePlan(scenes=scenes).validate_director_progression()
+
+
+def test_director_progression_rejects_repeated_action_and_adjacent_shot():
+    states = ["state one", "state two", "state three", "state four", "state five"]
+    actions = ["ship turns", "ship turns", "ship vents fuel", "ship accelerates"]
+    shots = ["wide", "wide", "tracking", "reveal"]
+    scenes = [_director_scene(i+1, ["hook", "context", "escalation", "payoff"][i], actions[i], states[i], states[i+1], shots[i]) for i in range(4)]
+    with pytest.raises(ValueError, match="repeats a physical action|Adjacent scenes"):
+        ScenePlan(scenes=scenes).validate_director_progression()
+
+
+def test_director_progression_rejects_missing_contract_fields():
+    scenes = [Scene(scene_number=i+1, duration=4, narrative_beat=beat, visual_description="A spaceship", visual_prompt="A spaceship") for i, beat in enumerate(["hook", "context", "escalation", "payoff"])]
+    with pytest.raises(ValueError, match="missing director contract fields"):
+        ScenePlan(scenes=scenes).validate_director_progression()

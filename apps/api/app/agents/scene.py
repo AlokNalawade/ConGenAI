@@ -14,7 +14,11 @@ STORY ARC & CONTINUITY RULES:
 - Build one complete micro-story: hook, context, escalation, payoff, and (when useful) close. Every scene must advance the same central question or objective; do not create a sequence of unrelated topic illustrations.
 - Return a concise top-level "story_arc" describing the premise, escalation, and payoff.
 - Give every scene a "narrative_beat" chosen from: hook, context, escalation, payoff, close. Use hook first; establish context early; escalate stakes or reveal information; deliver a concrete payoff near the end.
-- Give every scene a "continuity_anchor" naming the recurring subject/object/environment details that must remain visually consistent. Reuse the same specific descriptors across scenes when the same subject returns; do not silently change its shape, color, scale, era, or identity.
+- Give every scene a "continuity_anchor" naming the recurring subject/object/environment details that must remain visually consistent.
+- DIRECTOR ACTION CONTRACT: every scene must include "action" (one observable physical event), "cause" (why it happens now), "state_change" (what visibly changes), "shot_type" (extreme_wide, wide, medium, close_up, extreme_close_up, overhead, tracking, point_of_view, insert, reaction, reveal), "visual_state_before", and "visual_state_after".
+- State hand-off is exact: each scene's visual_state_before must describe the same concrete state as the previous scene's visual_state_after. Each scene must end in a materially different state. Never repeat the same physical action in different words.
+- Track the recurring subject's position, orientation, condition/damage, and immediate environment where relevant. Keep details physically plausible and cumulative.
+- Adjacent scenes should use different shot types; shot variety must serve the story, not be decorative. Reuse the same specific descriptors across scenes when the same subject returns; do not silently change its shape, color, scale, era, or identity.
 - CAUSE AND EFFECT: Every scene after the hook must be a consequence of, response to, or meaningful next step from the previous scene. Do not jump to a new location or subject without a story reason.
 - SHOT GRAMMAR: Deliberately vary shot scale and purpose (establishing/wide, medium action, close-up detail, reaction, reveal). Adjacent scenes must not repeat the same framing and motion.
 - PAYOFF: Reserve a concrete reveal, decision, transformation, escape, answer, or consequence for the final one or two scenes. Resolve the opening question rather than ending on another attractive image.
@@ -48,7 +52,13 @@ Return ONLY valid JSON with this structure:
             "transition": "none",
             "sound_effect": "whoosh",
             "narrative_beat": "hook",
-            "continuity_anchor": "same recurring spacecraft: matte white hull, amber engine glow"
+            "continuity_anchor": "same recurring spacecraft: matte white hull, amber engine glow",
+            "action": "the ship fires its starboard thrusters to rotate away from the event horizon",
+            "cause": "gravity has turned the bow toward the black hole",
+            "state_change": "the bow rotates away while the ship continues drifting inward",
+            "shot_type": "tracking",
+            "visual_state_before": "matte white ship bow points toward black hole; starboard thrusters idle",
+            "visual_state_after": "matte white ship bow rotated away; starboard thrusters glow; ship still drifts inward"
         }
     ]
 }
@@ -87,6 +97,20 @@ Return ONLY valid JSON with this structure:
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScenePlan)
         validated.validate_story_structure()
+        if len(validated.scenes) >= 4:
+            try:
+                validated.validate_director_progression()
+            except ValueError as first_error:
+                repair_prompt = (
+                    f"{user_prompt}\\n\\nDIRECTOR QA REPAIR REQUIRED: {first_error}. "
+                    "Rewrite the complete storyboard while preserving the script and story arc. "
+                    "Give every scene a distinct physical action, cause, visible state change, "
+                    "valid shot_type, and exact state hand-off. Return only JSON."
+                )
+                repaired = await self.run(self.SYSTEM_PROMPT, repair_prompt, json_mode=True)
+                validated = validate_ai_response(repaired, ScenePlan)
+                validated.validate_story_structure()
+                validated.validate_director_progression()
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully.", agent="SceneAgent")
         return validated
 
