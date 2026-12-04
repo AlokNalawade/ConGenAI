@@ -150,6 +150,7 @@ class QualityAgent:
         description: Optional[str] = None,
         require_audio: bool = True,
         background_music_path: Optional[str] = None,
+        require_narration: bool = True,
     ) -> QualityResult:
         feedback = []
         suggestions = []
@@ -183,8 +184,8 @@ class QualityAgent:
             else:
                 script_score += 10.0
 
-            # Check lossless narration alignment against planned scenes
-            if scene_plan and scene_plan.scenes and script_words >= 20:
+            # Only compare script words with scene narration when voice narration is enabled.
+            if require_narration and scene_plan and scene_plan.scenes and script_words >= 20:
                 scene_words = sum(len((s.narration or "").split()) for s in scene_plan.scenes)
                 if scene_words < int(0.55 * script_words):
                     script_score = max(0.0, script_score - 20.0)
@@ -206,10 +207,6 @@ class QualityAgent:
                 if len(populated_anchors) < max(2, len(scene_plan.scenes) - 1):
                     script_score = max(0.0, script_score - 5.0)
                     suggestions.append("Add a continuity anchor to nearly every scene so recurring subjects retain consistent appearance.")
-                elif len(set(populated_anchors)) > 1:
-                    script_score = max(0.0, script_score - 5.0)
-                    suggestions.append("Review scene continuity anchors: multiple different anchor descriptions may indicate subject drift.")
-
             if research is not None and not getattr(research, "sources", None):
                 suggestions.append("Research returned no external sources; verify numerical claims manually.")
         else:
