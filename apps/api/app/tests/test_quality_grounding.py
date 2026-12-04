@@ -345,3 +345,51 @@ async def test_pipeline_streams_stage_prompts_only_outside_production():
             assert broadcast_calls == []
     finally:
         settings.ENV = orig_env
+
+
+@pytest.mark.parametrize(
+    "beats",
+    [
+        ["hook", "context", "escalation", "payoff"],
+        ["hook", "context", "escalation", "payoff", "close"],
+    ],
+)
+def test_scene_plan_accepts_coherent_story_beats(beats):
+    scenes = [
+        Scene(
+            scene_number=i + 1,
+            duration=4.0,
+            narration=f"Beat {beat}",
+            visual_description=f"Visual for {beat}",
+            visual_prompt=f"Show {beat} clearly",
+            narrative_beat=beat,
+            continuity_anchor="same central subject, consistent appearance",
+        )
+        for i, beat in enumerate(beats)
+    ]
+    plan = ScenePlan(scenes=scenes, story_arc="A question is raised, escalated, and resolved.")
+    assert plan.validate_story_structure() is True
+
+
+def test_scene_plan_rejects_story_without_payoff():
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4.0, visual_description="A consistent subject", narrative_beat=beat)
+            for i, beat in enumerate(["hook", "context", "escalation", "context"])
+        ]
+    )
+    with pytest.raises(ValueError, match="payoff"):
+        plan.validate_story_structure()
+
+
+def test_legacy_scene_plan_gets_compatible_positional_story_beats():
+    plan = ScenePlan(
+        scenes=[
+            Scene(scene_number=i + 1, duration=4.0, visual_description="A consistent subject")
+            for i in range(4)
+        ]
+    )
+    assert plan.validate_story_structure() is True
+    assert [scene.narrative_beat for scene in plan.scenes] == [
+        "hook", "context", "escalation", "payoff"
+    ]
