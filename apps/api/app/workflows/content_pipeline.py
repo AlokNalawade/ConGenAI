@@ -71,7 +71,11 @@ class ContentPipeline:
         from app.services.video_service import VideoService, probe_media_duration
         asset_root = os.path.realpath(settings.ASSETS_DIR)
         music_path = os.path.realpath(raw_path)
-        if os.path.commonpath([asset_root, music_path]) != asset_root:
+        try:
+            inside_assets = os.path.commonpath([asset_root, music_path]) == asset_root
+        except ValueError:
+            inside_assets = False
+        if not inside_assets:
             raise ValueError("Background music must be stored inside the local ConGenAI assets directory.")
         if not os.path.isfile(music_path) or os.path.getsize(music_path) <= 100:
             raise FileNotFoundError("Selected local background music file is missing or empty.")
@@ -1315,6 +1319,7 @@ class ContentPipeline:
                     description=ctx.description,
                     require_audio=(ctx.audio_mode != "silent"),
                     background_music_path=(ctx.background_music_path if ctx.audio_mode == "music" else None),
+                    require_narration=ctx.enable_voice,
                 )
         ctx.quality_result = quality_res
         if _is_verbose_dev_logs():
