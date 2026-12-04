@@ -182,15 +182,20 @@ class VideoService:
         filename = f"muxed_{uuid.uuid4()}.mp4"
         filepath = os.path.join(self.output_dir, filename)
         target_w, target_h = target_size
-        # Loop video if narration exceeds generated clip duration, then trim to exact duration
-        input_video = ffmpeg.input(video_path, stream_loop=-1) if (duration and float(duration) > 0) else ffmpeg.input(video_path)
+        # Never loop a short generated clip to fill narration: repetition is visibly
+        # distracting. If the requested duration is longer, hold the final frame
+        # instead; a later editorial pass can replace this hold with generated B-roll.
+        input_video = ffmpeg.input(video_path)
 
-        vf_filters = [
+        vf_filters = []
+        if duration and float(duration) > 0:
+            vf_filters.append(f"tpad=stop_mode=clone:stop_duration={float(duration):.3f}")
+        vf_filters.extend([
             f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos",
             f"crop={target_w}:{target_h}",
             "setsar=1",
             "format=yuv420p",
-        ]
+        ])
         if text and text.strip():
             try:
                 ass_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
