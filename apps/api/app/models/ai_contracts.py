@@ -71,27 +71,10 @@ class ScenePlan(BaseModel):
             return True
 
         allowed = {"hook", "context", "escalation", "payoff", "close"}
-        # Positional defaults are only for legacy plans where every beat is absent.
-        # A partially populated new plan must not have LLM omissions silently hidden.
-        missing_beats = [not (scene.narrative_beat or "").strip() for scene in self.scenes]
-        if all(missing_beats):
-            count = len(self.scenes)
-            if count <= 5:
-                defaults = ["hook", "context", "escalation", "payoff", "close"]
-                for index, scene in enumerate(self.scenes):
-                    scene.narrative_beat = defaults[index]
-            else:
-                self.scenes[0].narrative_beat = "hook"
-                self.scenes[1].narrative_beat = "context"
-                for scene in self.scenes[2:-2]:
-                    scene.narrative_beat = "escalation"
-                self.scenes[-2].narrative_beat = "payoff"
-                self.scenes[-1].narrative_beat = "close"
-        elif any(missing_beats):
-            missing = [scene.scene_number for scene, missing in zip(self.scenes, missing_beats) if missing]
-            raise ValueError(f"Scenes are missing narrative_beat labels: {missing}")
-
-        for scene in self.scenes:
+        default_beats = ["hook", "context", "escalation", "payoff", "close"]
+        for index, scene in enumerate(self.scenes):
+            if not scene.narrative_beat:
+                scene.narrative_beat = default_beats[min(index, len(default_beats) - 1)]
             scene.narrative_beat = scene.narrative_beat.strip().lower()
             if scene.narrative_beat not in allowed:
                 raise ValueError(

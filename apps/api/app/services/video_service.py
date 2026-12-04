@@ -252,8 +252,8 @@ class VideoService:
         mixed = ffmpeg.filter(music.audio, "aformat", sample_rates=44100, channel_layouts="stereo")
         mixed = ffmpeg.filter(mixed, "volume", volume=max(0.0, min(float(volume), 1.0)))
         fade_start = max(0.0, duration - min(1.5, duration * 0.15))
-            mixed = ffmpeg.filter(mixed, "atrim", duration=duration)
-            mixed = ffmpeg.filter(mixed, "afade", t="out", st=fade_start, d=duration - fade_start)
+        mixed = ffmpeg.filter(mixed, "atrim", duration=duration)
+        mixed = ffmpeg.filter(mixed, "afade", t="out", st=fade_start, d=duration - fade_start)
         kwargs = {"vcodec": "copy", "acodec": "aac", "ar": "44100", "ac": 2, "movflags": "+faststart", "t": duration}
         try:
             stream = ffmpeg.output(video.video, mixed, filepath, **kwargs)
