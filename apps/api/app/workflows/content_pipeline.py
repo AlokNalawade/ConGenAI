@@ -60,6 +60,27 @@ def _format_bullets(items: Optional[list], empty_label: str = "(none)") -> str:
     return "\n".join(f"  - {item}" for item in items)
 
 class ContentPipeline:
+    async def _apply_background_music(self, ctx: WorkflowContext, video_path: str) -> str:
+        """Apply an explicitly selected soundtrack stored inside local assets."""
+        if (getattr(ctx, "audio_mode", "voice") or "voice").lower() != "music":
+            return video_path
+        raw_path = getattr(ctx, "background_music_path", None)
+        if not raw_path:
+            raise ValueError("Music mode requires metadata_json.background_music_path.")
+        from app.core.config import settings
+        from app.services.video_service import VideoService, probe_media_duration
+        asset_root = os.path.realpath(settings.ASSETS_DIR)
+        music_path = os.path.realpath(raw_path)
+        if os.path.commonpath([asset_root, music_path]) != asset_root:
+            raise ValueError("Background music must be stored inside the local ConGenAI assets directory.")
+        if not os.path.isfile(music_path) or os.path.getsize(music_path) <= 100:
+            raise FileNotFoundError("Selected local background music file is missing or empty.")
+        duration = probe_media_duration(video_path)
+        service = VideoService()
+        mixed_path = await asyncio.to_thread(service.mux_background_music, video_path, music_path, duration)
+        await log_manager.broadcast(f"Applied local background music: {os.path.basename(music_path)}", agent="ContentPipeline")
+        return mixed_path
+
     def __init__(
         self,
         model_manager: Optional[ModelManager] = None,
@@ -274,6 +295,11 @@ class ContentPipeline:
                 ctx.enable_voice = bool(ctx.strategy_dna["enable_voice"])
             elif "include_narration" in ctx.strategy_dna:
                 ctx.enable_voice = bool(ctx.strategy_dna["include_narration"])
+            requested_audio_mode = str(ctx.strategy_dna.get("audio_mode") or "").lower()
+            if requested_audio_mode in {"voice", "music", "silent"}:
+                ctx.audio_mode = requested_audio_mode
+                ctx.enable_voice = requested_audio_mode == "voice"
+            ctx.background_music_path = ctx.strategy_dna.get("background_music_path")
 
         # Issue #2: Distinguish start_new_run vs resume_run
         if resume and pipeline_run_id:
@@ -1003,6 +1029,7 @@ class ContentPipeline:
 
                 final_path = await video_agent.assemble_final(scene_video_paths)
         
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
 
         final_asset = DBAsset(
@@ -1199,6 +1226,7 @@ class ContentPipeline:
         finally:
             service.unload()
 
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
         final_asset = DBAsset(
             content_id=ctx.content_id,
@@ -1250,6 +1278,7 @@ class ContentPipeline:
 
                 final_path = await video_agent.assemble_final(scene_video_paths)
 
+        final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
         final_asset = DBAsset(
             content_id=ctx.content_id,
@@ -1281,7 +1310,8 @@ class ContentPipeline:
                     final_video_path=ctx.final_video_path,
                     research=ctx.research,
                     description=ctx.description,
-                    require_audio=ctx.enable_voice,
+                    require_audio=(ctx.audio_mode != "silent"),
+                    background_music_path=(ctx.background_music_path if ctx.audio_mode == "music" else None),
                 )
         ctx.quality_result = quality_res
         if _is_verbose_dev_logs():
