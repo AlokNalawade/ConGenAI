@@ -6,7 +6,7 @@ from app.core.logging import log_manager
 
 
 class LLMService:
-    """Native Ollama client. Uses Ollama's /api endpoints; no OpenAI SDK or API."""
+    """Native Ollama client. Uses Ollama's /api endpoints locally."""
 
     def __init__(self):
         self.host = settings.OLLAMA_HOST.rstrip("/")

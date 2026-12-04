@@ -94,40 +94,6 @@ def load_compute_config() -> ComputeConfig:
             tts=ProviderConfig(provider=os.getenv("GPU_TTS_PROVIDER", "kokoro"), model=os.getenv("GPU_TTS_MODEL", "kokoro-v1.0"), device="cuda"),
             video=ProviderConfig(provider="ffmpeg", model="default", device="cpu")
         )
-    elif profile == "cloud":
-        return ComputeConfig(
-            dev_mode=False,
-            profile="cloud",
-            allow_ephemeral_jobs=allow_ephemeral,
-            image_concurrency=img_conc,
-            tts_concurrency=tts_conc,
-            llm_concurrency=8,
-            image_gpu_concurrency=4,  # cloud API parallelism
-            tts_concurrency_cap=4,
-            ffmpeg_concurrency=4,
-            research_concurrency=8,
-            llm=ProviderConfig(provider="openai", model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"), device="cloud"),
-            image=ProviderConfig(provider="openai", model="dall-e-3", device="cloud"),
-            tts=ProviderConfig(provider="openai", model="tts-1", device="cloud"),
-            video=ProviderConfig(provider="ffmpeg", model="default", device="cpu")
-        )
-    elif profile == "hybrid":
-        return ComputeConfig(
-            dev_mode=False,
-            profile="hybrid",
-            allow_ephemeral_jobs=allow_ephemeral,
-            image_concurrency=img_conc,
-            tts_concurrency=tts_conc,
-            llm_concurrency=4,
-            image_gpu_concurrency=1,
-            tts_concurrency_cap=2,
-            ffmpeg_concurrency=2,
-            research_concurrency=4,
-            llm=ProviderConfig(provider="openai", model="gpt-4o-mini", device="cloud"),
-            image=ProviderConfig(provider="comfyui", model="flux", device="cuda"),
-            tts=ProviderConfig(provider="kokoro", model="kokoro-v1.0", device="cuda"),
-            video=ProviderConfig(provider="ffmpeg", model="default", device="cpu")
-        )
     else:  # mac / default dev
         return ComputeConfig(
             dev_mode=True,

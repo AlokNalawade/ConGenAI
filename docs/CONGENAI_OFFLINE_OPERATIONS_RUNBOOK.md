@@ -171,7 +171,7 @@ pip install --upgrade pip
 pip install -r apps/api/requirements.txt
 ```
 
-The current requirements include FastAPI, Uvicorn, SQLAlchemy, async PostgreSQL support, Redis/ARQ, OpenAI-compatible client support, Edge TTS, FFmpeg bindings, Higgsfield client, and HTTPX.
+The current requirements include FastAPI, Uvicorn, SQLAlchemy, async PostgreSQL support, Redis/ARQ, native Ollama HTTP integration via HTTPX, Edge TTS, FFmpeg bindings, and Higgsfield client.
 
 Verify:
 

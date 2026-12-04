@@ -11,13 +11,10 @@ class Settings(BaseSettings):
     ENV: str = "development"
     PROFILE: str = "5090"
 
-    # Native local Ollama API; no OpenAI-compatible endpoint or SDK.
+    # Native local Ollama API configuration.
     OLLAMA_HOST: str = "http://localhost:11434"
     DEFAULT_MODEL: str = "qwen3.8:27b"
     LLM_DEFAULT_MODEL: str = "qwen3.8:27b"
-
-    # Optional external provider credentials (unused in local-only mode).
-    GEMINI_API_KEY: str = ""
 
     # Admin key protects destructive/admin-only operations and diagnostics.
     # Leave empty for local development; production must configure it.
