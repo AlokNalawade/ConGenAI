@@ -238,22 +238,23 @@ class VideoService:
 
     def mux_background_music(self, video_path: str, music_path: str, duration: float = None, volume: float = 0.18) -> str:
         """Mix a local soundtrack under a finished video; loop and trim music."""
+        if not video_path or not os.path.isfile(video_path):
+            raise FileNotFoundError(f"Video file not found: {video_path}")
         if not music_path or not os.path.isfile(music_path):
             raise FileNotFoundError(f"Background music file not found: {music_path}")
+        if duration is None or float(duration) <= 0:
+            raise ValueError("A valid rendered-video duration is required to trim looping background music safely.")
+        duration = float(duration)
         filename = f"music_muxed_{uuid.uuid4()}.mp4"
         filepath = os.path.join(self.output_dir, filename)
         video = ffmpeg.input(video_path)
         music = ffmpeg.input(music_path, stream_loop=-1)
         mixed = ffmpeg.filter(music.audio, "aformat", sample_rates=44100, channel_layouts="stereo")
         mixed = ffmpeg.filter(mixed, "volume", volume=max(0.0, min(float(volume), 1.0)))
-        if duration and float(duration) > 0:
-            duration = float(duration)
-            fade_start = max(0.0, duration - min(1.5, duration * 0.15))
+        fade_start = max(0.0, duration - min(1.5, duration * 0.15))
             mixed = ffmpeg.filter(mixed, "atrim", duration=duration)
             mixed = ffmpeg.filter(mixed, "afade", t="out", st=fade_start, d=duration - fade_start)
-        kwargs = {"vcodec": "copy", "acodec": "aac", "ar": "44100", "ac": 2, "movflags": "+faststart"}
-        if duration and float(duration) > 0:
-            kwargs["t"] = float(duration)
+        kwargs = {"vcodec": "copy", "acodec": "aac", "ar": "44100", "ac": 2, "movflags": "+faststart", "t": duration}
         try:
             stream = ffmpeg.output(video.video, mixed, filepath, **kwargs)
             ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
