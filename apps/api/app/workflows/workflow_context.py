@@ -15,6 +15,8 @@ class WorkflowContext:
     target_audience: str = "General"
     platform: str = "Shorts"
     enable_voice: bool = True
+    audio_mode: str = "voice"
+    background_music_path: Optional[str] = None
     pipeline_run_id: Optional[uuid.UUID] = None
     model_overrides: Dict[str, str] = field(default_factory=dict)
     strategy_dna: Dict[str, Any] = field(default_factory=dict)
