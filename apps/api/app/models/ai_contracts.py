@@ -63,20 +63,22 @@ class ScenePlan(BaseModel):
     story_arc: Optional[str] = Field(default=None, description="One-sentence premise-to-payoff arc for the complete video")
 
     def validate_story_structure(self) -> bool:
-        """Validate the presence and ordering of a readable short-form story arc.
-
-        Existing stored plans without beat labels remain compatible; the validator
-        assigns conservative positional labels so old fixtures and saved plans load.
-        Newly generated plans are instructed to provide semantic labels themselves.
-        """
-        if len(self.scenes) < 4:
+        """Validate a duration-adaptive hook-to-payoff arc without imposing a fixed scene count."""
+        count = len(self.scenes)
+        if count < 2:
             return True
-
         allowed = {"hook", "context", "escalation", "payoff", "close"}
-        default_beats = ["hook", "context", "escalation", "payoff", "close"]
+        if count == 2:
+            defaults = ["hook", "payoff"]
+        elif count == 3:
+            defaults = ["hook", "escalation", "payoff"]
+        elif count == 4:
+            defaults = ["hook", "context", "escalation", "payoff"]
+        else:
+            defaults = ["hook", "context"] + ["escalation"] * (count - 4) + ["payoff", "close"]
         for index, scene in enumerate(self.scenes):
             if not scene.narrative_beat:
-                scene.narrative_beat = default_beats[min(index, len(default_beats) - 1)]
+                scene.narrative_beat = defaults[index]
             scene.narrative_beat = scene.narrative_beat.strip().lower()
             if scene.narrative_beat not in allowed:
                 raise ValueError(
@@ -85,7 +87,6 @@ class ScenePlan(BaseModel):
                 )
             if not (scene.visual_description or scene.visual_prompt).strip():
                 raise ValueError(f"Scene {scene.scene_number} has no visual description or prompt")
-
         beats = [scene.narrative_beat for scene in self.scenes]
         if beats[0] != "hook":
             raise ValueError("The first scene must serve as the hook")

@@ -880,6 +880,26 @@ class ContentPipeline:
                     editorial_guidelines=editorial_guidelines,
                 )
 
+                from app.core.config import settings
+                if (
+                    len(scene_plan.scenes) > 1
+                    and getattr(settings, "ENABLE_STORY_DIRECTOR", True)
+                    and not os.getenv("TESTING")
+                ):
+                    from app.services.story_director import StoryDirectorService
+                    await log_manager.broadcast(
+                        "Local Story Director: checking cause/effect, action contracts, and visual state continuity before media generation.",
+                        agent="StoryDirector",
+                    )
+                    director = StoryDirectorService(model=scene_model)
+                    scene_plan = await director.direct(
+                        scene_plan=scene_plan,
+                        script_data=script_dict,
+                        topic=ctx.title,
+                        description=ctx.description,
+                        visual_style=resolved_style,
+                    )
+
         # Fail before media generation when the storyboard lacks consistency or coherent story arc.
         target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
         scene_plan.validate_consistency(target_duration=target_dur)
@@ -1544,6 +1564,110 @@ class ContentPipeline:
                         final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
         finally:
             service.unload()
+
+        # Review the actual rendered clips with local Ollama vision after Wan releases VRAM.
+        # Failed clips are selectively regenerated once; unrelated scenes are kept intact.
+        if getattr(__import__("app.core.config", fromlist=["settings"]).settings, "ENABLE_RENDERED_SCENE_REVIEW", False) and not os.getenv("TESTING"):
+            from app.services.rendered_scene_review import RenderedSceneReviewService
+            reviewer = RenderedSceneReviewService()
+            previous_path = None
+            reviewed_paths = []
+            for idx, sc_num in enumerate(sorted_scenes):
+                await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+                data = ctx.scene_assets[sc_num]
+                current_path = data.get("video_path") or scene_video_paths[idx]
+                review = await reviewer.review_clip(
+                    video_path=current_path,
+                    scene_number=int(sc_num),
+                    narration=data.get("narration") or "",
+                    visual_prompt=data.get("visual_prompt") or ctx.title,
+                    previous_video_path=previous_path,
+                    previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
+                )
+                await log_manager.broadcast(
+                    f"{'✅' if review.get('passed') else '⚠️'} Scene {sc_num} rendered review: "
+                    f"{review.get('score', 0):.0f}/100 — {review.get('summary', 'review complete')}",
+                    agent="RenderedSceneReview",
+                )
+                if not review.get("passed"):
+                    correction = (review.get("repair_prompt") or "").strip()
+                    if not correction:
+                        raise RuntimeError(
+                            f"Rendered scene review rejected Scene {sc_num} but supplied no safe repair prompt: "
+                            f"{review.get('summary', 'visual mismatch')}"
+                        )
+                    repair_prompt = (
+                        f"{data.get('visual_prompt') or ctx.title}. "
+                        f"RENDERED-SCENE CORRECTION: {correction}. "
+                        "Show one clearly readable physical action in one continuous shot; "
+                        "avoid repeating the previous scene's composition or action."
+                    )
+                    dna = VisualDNAService.decorate_prompt(repair_prompt, style_pack_name=style_pack.name)
+                    repaired_prompt = sanitize_video_prompt(
+                        dna["positive_prompt"], aspect_ratio=aspect_ratio,
+                        is_animated=VisualDNAService.is_animated_pack(style_pack.name),
+                    )
+                    base_seed = int(data.get("video_seed") or style_pack.default_seed)
+                    retry_seed = base_seed + 7919
+                    await log_manager.broadcast(
+                        f"♻️ Scene {sc_num}: selective Wan retry 1/1 after rendered-scene review.",
+                        agent="RenderedSceneReview",
+                    )
+                    retry_result = await service.generate(
+                        prompt=repaired_prompt,
+                        duration=min(max(1.0, float(data.get("duration") or 5.0)), 5.0),
+                        aspect_ratio=aspect_ratio,
+                        seed=retry_seed,
+                        negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
+                        cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                    )
+                    service.unload()
+                    retry_path = await asyncio.to_thread(
+                        video_agent.service.mux_audio,
+                        retry_result["path"], data.get("audio_path"), data.get("duration"),
+                        (data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)) if ctx.enable_text else None,
+                        target_size, caption_style=caption_style,
+                        brand_handle=(ctx.brand_handle if ctx.enable_text else None),
+                    )
+                    retry_review = await reviewer.review_clip(
+                        video_path=retry_path,
+                        scene_number=int(sc_num),
+                        narration=data.get("narration") or "",
+                        visual_prompt=repair_prompt,
+                        previous_video_path=previous_path,
+                        previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
+                    )
+                    if not retry_review.get("passed"):
+                        raise RuntimeError(
+                            f"Scene {sc_num} still fails rendered-scene review after one selective retry: "
+                            f"{retry_review.get('summary', 'visual mismatch')}"
+                        )
+                    old_path = current_path
+                    data["video_path"] = retry_path
+                    data["video_prompt"] = repaired_prompt
+                    data["video_seed"] = retry_seed
+                    current_path = retry_path
+                    if old_path and old_path != retry_path and os.path.isfile(old_path):
+                        try:
+                            os.remove(old_path)
+                        except OSError:
+                            pass
+                    if data.get("scene_id"):
+                        db.add(DBAsset(
+                            content_id=ctx.content_id, scene_id=data["scene_id"],
+                            pipeline_run_id=ctx.pipeline_run_id, asset_type="scene_video",
+                            path=retry_path, filename=os.path.basename(retry_path), mime_type="video/mp4",
+                            duration=float(data.get("duration") or 5.0), provider="wan-diffusers",
+                            model=service.model_id, prompt=repaired_prompt, seed=retry_seed,
+                            status="completed", metadata_json={"rendered_scene_review_retry": True},
+                        ))
+                        await db.commit()
+                reviewed_paths.append(current_path)
+                previous_path = current_path
+            scene_video_paths = reviewed_paths
+
+        final_path = await video_agent.assemble_final(scene_video_paths)
+        final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
 
         final_path = await self._apply_background_music(ctx, final_path)
         ctx.final_video_path = final_path
