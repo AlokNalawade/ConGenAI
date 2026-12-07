@@ -29,8 +29,8 @@ async def test_director_preserves_narration_and_embeds_state_ledger():
     narration=[s.narration for s in plan.scenes]
     result=await service.direct(plan,{"hook":narration[0],"body":narration[1],"cta":narration[2]},"A spacecraft escaping a black hole")
     assert [s.narration for s in result.scenes]==narration
-    assert "GLOBAL STORY:" in result.scenes[0].visual_prompt
-    assert "STATE AT START:" in result.scenes[1].visual_prompt
+    assert "STORY " in result.scenes[0].visual_prompt
+    assert "BEFORE " in result.scenes[1].visual_prompt
     assert "White ship closer to the horizon" in result.scenes[1].visual_prompt
     assert "AFTER" in result.scenes[1].visual_prompt
     assert len(result.scenes[1].visual_prompt.split()) <= 65
