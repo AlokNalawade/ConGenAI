@@ -880,6 +880,26 @@ class ContentPipeline:
                     editorial_guidelines=editorial_guidelines,
                 )
 
+                from app.core.config import settings
+                if (
+                    len(scene_plan.scenes) > 1
+                    and getattr(settings, "ENABLE_STORY_DIRECTOR", True)
+                    and not os.getenv("TESTING")
+                ):
+                    from app.services.story_director import StoryDirectorService
+                    await log_manager.broadcast(
+                        "Local Story Director: checking cause/effect, action contracts, and visual state continuity before media generation.",
+                        agent="StoryDirector",
+                    )
+                    director = StoryDirectorService(model=scene_model)
+                    scene_plan = await director.direct(
+                        scene_plan=scene_plan,
+                        script_data=script_dict,
+                        topic=ctx.title,
+                        description=ctx.description,
+                        visual_style=resolved_style,
+                    )
+
         # Fail before media generation when the storyboard lacks consistency or coherent story arc.
         target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
         scene_plan.validate_consistency(target_duration=target_dur)

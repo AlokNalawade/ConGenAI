@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     ENABLE_VISUAL_QA: bool = False
     # Inspect every Wan scene locally after rendering; failed clips get one targeted retry.
     ENABLE_RENDERED_SCENE_REVIEW: bool = True
+    # Run a local Ollama story director before media generation; fail closed on incoherent plans.
+    ENABLE_STORY_DIRECTOR: bool = True
     VISION_QA_MODEL: str = "qwen3.8:27b"
     VISION_QA_TIMEOUT_SECONDS: int = 60
 

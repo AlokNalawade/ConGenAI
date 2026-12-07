@@ -10,7 +10,7 @@ from app.models.ai_contracts import ScenePlan, validate_ai_response
 class SceneAgent(BaseAgent):
     SYSTEM_PROMPT = """
 You are a Cinematographer & Scene Planner for AI-generated short-form videos (supporting both animated explainers and realistic live-action films).
-Break down the provided script (hook + body + cta) into 6 to 10 tight visual scenes (3.5 to 5.0 seconds each so clips never feel repetitive). The Core Topic and User Creative Brief are binding constraints. Every scene must depict the exact subject, entity, process, place, or event named in its own narration. Do not substitute a generic technology, science, business, or cinematic visual.
+Break down the provided script (hook + body + cta) into the exact number of scenes specified by the target-duration instructions. When no target duration is supplied, choose only as many scenes as the story needs (normally 3 to 8); never pad the storyboard with decorative shots. Each generated clip should be one coherent action, normally 3.5 to 5.0 seconds. The Core Topic and User Creative Brief are binding constraints. Every scene must depict the exact subject, entity, process, place, or event named in its own narration. Do not substitute a generic technology, science, business, or cinematic visual.
 
 STORY ARC & CONTINUITY RULES:
 - Build one complete micro-story: hook, context, escalation, payoff, and (when useful) close. Every scene must advance the same central question or objective; do not create a sequence of unrelated topic illustrations.
@@ -59,29 +59,19 @@ Return ONLY valid JSON with this structure:
 
     @staticmethod
     def _normalize_target_duration(plan: ScenePlan, target_duration: int) -> ScenePlan:
-        """Merge excess scenes when needed and align scene durations cleanly to target_duration."""
-        target_dur = max(3.0, float(target_duration))
+        """Allocate target duration without merging away distinct visual story beats."""
+        target_dur = max(1.0, float(target_duration))
         scenes = sorted(plan.scenes, key=lambda s: s.scene_number)
         max_clip = 5.0
         target_count = max(1, math.ceil(target_dur / max_clip))
-        max_allowed_scenes = max(target_count, int(round(target_dur / 3.0)))
-
-        if len(scenes) > max_allowed_scenes:
-            merged = []
-            chunk_size = math.ceil(len(scenes) / target_count)
-            for idx in range(0, len(scenes), chunk_size):
-                chunk = scenes[idx:idx + chunk_size]
-                base = chunk[0].model_copy()
-                base.narration = " ".join(s.narration.strip() for s in chunk if s.narration and s.narration.strip()).strip()
-                onscreen_parts = [s.onscreen_text.strip() for s in chunk if s.onscreen_text and s.onscreen_text.strip()]
-                if onscreen_parts:
-                    base.onscreen_text = onscreen_parts[0]
-                merged.append(base)
-            scenes = merged
-
-        # Allocate durations proportionally while keeping each Wan scene within [1.0, 5.0] when possible
+        if len(scenes) != target_count:
+            raise ValueError(
+                f"Storyboard must contain exactly {target_count} scenes for {target_dur:.1f}s "
+                f"(maximum {max_clip:.1f}s per clip); received {len(scenes)}. "
+                "Regenerate the storyboard instead of merging scenes and discarding their visual prompts."
+            )
         raw_total = sum(max(1.0, float(s.duration or 4.0)) for s in scenes)
-        per_clip_cap = max_clip if len(scenes) * max_clip >= target_dur - 0.1 else (target_dur / len(scenes))
+        per_clip_cap = max_clip
         allocated: list[float] = []
         for s in scenes:
             scaled = (max(1.0, float(s.duration or 4.0)) / raw_total) * target_dur
@@ -100,7 +90,10 @@ Return ONLY valid JSON with this structure:
                 if abs(diff) < 0.05:
                     break
             if abs(diff) >= 0.05:
-                allocated[-1] = round(max(1.0, allocated[-1] + diff), 1)
+                raise ValueError(
+                    f"Could not allocate {target_dur:.1f}s across {len(scenes)} clips without exceeding "
+                    f"the {max_clip:.1f}s per-clip limit (remaining {diff:.1f}s)."
+                )
 
         for idx, (s, dur) in enumerate(zip(scenes, allocated), start=1):
             s.scene_number = idx
@@ -129,7 +122,7 @@ Return ONLY valid JSON with this structure:
             if reel_format == "quote_reel":
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
-                    f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (~{est_scenes} atmospheric slow-motion scene(s), up to 5.0s per scene).",
+                    f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (EXACTLY {est_scenes} atmospheric slow-motion scene(s), up to 5.0s per scene).",
                     "Keep 'onscreen_text' strictly limited to the clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if multiple scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene(s) — NEVER break words awkwardly and NEVER put 'Save this.' or 'Follow' in onscreen_text).",
                     "Set each scene's 'narration' cleanly across the quote words so script coverage holds.",
                     "Write 'visual_prompt' starting with the main atmospheric subject in dark cinematic slow motion with NO text inside the image.",
@@ -144,7 +137,7 @@ Return ONLY valid JSON with this structure:
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
                     f"STRICT TARGET DURATION OVERRIDE: {int(target_duration)}.0 SECONDS TOTAL (overrides default 6-10 scene count).",
-                    f"Return {est_scenes} scene(s) (each 3.5 to 5.0 seconds) whose durations sum cleanly to {float(target_duration):.1f} seconds.",
+                    f"Return EXACTLY {est_scenes} scene(s), no more and no fewer, each no longer than 5.0 seconds, whose durations sum cleanly to {float(target_duration):.1f} seconds. Do not add cutaway or filler scenes.",
                 ]
         elif reel_format == "quote_reel":
             context_lines = [
