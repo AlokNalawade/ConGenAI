@@ -63,7 +63,7 @@ def test_target_duration_normalization_preserves_each_visual_prompt():
     from app.agents.scene import SceneAgent
     plan=SceneAgent._normalize_target_duration(_plan(),15)
     assert [s.duration for s in plan.scenes]==[5.0,5.0,5.0]
-    assert "drifts toward black hole" in plan.scenes[0].visual_prompt
+    assert "Ship near black hole" in plan.scenes[0].visual_prompt
     assert "Engine sputters" in plan.scenes[1].visual_prompt
     assert "Ship escapes" in plan.scenes[2].visual_prompt
 

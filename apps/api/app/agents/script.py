@@ -39,6 +39,7 @@ Return ONLY valid JSON with the following structure:
         critique_feedback: Optional[List[str]] = None,
         reel_format: str = "standard",
         target_duration: Optional[int] = None,
+        avoid_quotes: Optional[List[str]] = None,
     ) -> ScriptResult:
         from app.services.visual_dna_service import VisualDNAService
 
@@ -51,19 +52,35 @@ Return ONLY valid JSON with the following structure:
                 "- Do NOT invent contrary trivia twists or replace the subject with something else."
             )
         if reel_format == "quote_reel":
+            import random
             q_dur = int(target_duration) if (target_duration and target_duration > 0) else 6
-            sections.append(
-                f"REEL FORMAT: TIMELESS MOTIVATIONAL / STOIC QUOTE REEL ({q_dur}s ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
-                "- Write ONE iconic, punchy 2-line quote about HUMAN COURAGE, DISCIPLINE, URGENCY, SILENT WORK, OR SELF-MASTERY (6-16 words total across hook + body).\n"
-                "- CRITICAL: Do NOT narrate or describe the background video props/weather in the quote (NEVER use words like 'blades', 'ridge', 'armor', 'chainmail', 'rain', 'spear', 'helmet', 'mud', or 'fog' inside hook or body — let the visuals carry the storm while the words speak directly to the viewer's life and discipline).\n"
-                "- Model the cadence and impact on sharp rhetorical contrast like:\n"
-                "  * hook: \"If not you, then who?\" | body: \"If not now, then when?\"\n"
-                "  * hook: \"No one is coming to save you.\" | body: \"Become the person who does.\"\n"
-                "  * hook: \"Work in complete silence.\" | body: \"Let discipline make the noise.\"\n"
-                "- Put Line 1 in 'hook', Line 2 (the punchline) in 'body', and set 'cta' to \"\" (EMPTY STRING — NEVER write 'Save this.', 'Follow for more.', or any social CTA).\n"
-                "- If the User Brief supplies an explicit quote, use that exact quote verbatim.\n"
+            lens = random.choice([
+                "Use a concrete physical or elemental metaphor (time, iron, tide, shadow, weight, echo) — NOT a 'you don't need X' contrast.",
+                "Use a blunt, unexpected one-breath truth followed by a calm consequence.",
+                "Use an inverted expectation or paradox where stillness/restraint proves louder than force.",
+                "Use a stark, memorable imperative addressed directly to craft, mastery, or endurance.",
+                "Use an unsentimental observation about price, patience, or unseen preparation.",
+            ])
+            quote_rules = (
+                f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
+                "- Write ONE original, vivid 2-line quote specifically rooted in the Topic and User Brief (6-16 words total across hook + body).\n"
+                f"- CREATIVE ANGLE FOR THIS REEL: {lens}\n"
+                "- ANTI-CLICHE RULE: NEVER use recycled AI stoic formulas or templates like "
+                "'You don't need...', 'You just need...', 'No one is coming to save you', "
+                "'You were not made to...', 'The world demands...', 'Work in silence', or 'If not you, then who?'.\n"
+                "- Vary sentence syntax and imagery from generic hustle slogans, while keeping the words crisp enough to read in seconds.\n"
+                "- CRITICAL: Do NOT narrate background props/weather (NEVER use words like 'blades', 'ridge', 'armor', 'chainmail', 'rain', 'spear', 'helmet', 'mud', or 'fog' inside hook or body — let the visuals show the scene while the quote captures its meaning).\n"
+                "- Put Line 1 in 'hook', Line 2 (the punchline/turn) in 'body', and set 'cta' to \"\" (EMPTY STRING — NEVER write 'Save this.' or social CTAs).\n"
+                "- If the User Brief supplies an explicit quote verbatim, use that exact quote.\n"
                 f"- Set \"estimated_duration\": {q_dur}."
             )
+            if avoid_quotes:
+                formatted_avoid = "\n".join(f"  - {q}" for q in avoid_quotes[:10])
+                quote_rules += (
+                    "\n- DO NOT REUSE OR CLOSELY PARAPHRASE ANY RECENT QUOTE BELOW (write a completely new structure and idea):\n"
+                    + formatted_avoid
+                )
+            sections.append(quote_rules)
         elif target_duration and target_duration > 0:
             word_min = max(3, int(round(target_duration * 1.25)))
             word_max = max(word_min + 2, int(round(target_duration * 1.75)))

@@ -6,7 +6,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from app.core.config import settings
 
@@ -324,6 +324,12 @@ class WanVideoService:
                                 except Exception:
                                     pass
                                 raise PipelineCancelledError("Pipeline stopped by user during Wan2.2 render.")
+                            cb = getattr(self, "_progress_callback", None)
+                            if cb is not None:
+                                try:
+                                    cb(int(step_idx) + 1, int(self.steps))
+                                except Exception:
+                                    pass
                             return callback_kwargs
 
                         call_kwargs["callback_on_step_end"] = _on_step_end
@@ -380,6 +386,7 @@ class WanVideoService:
         seed: int = 42,
         negative_prompt: Optional[str] = None,
         cancel_check: Optional[Any] = None,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> dict:
         if not prompt or not prompt.strip():
             raise ValueError("Wan video prompt must not be empty")
@@ -392,6 +399,7 @@ class WanVideoService:
 
         self._cancel_event = threading.Event()
         self._cancel_check = cancel_check
+        self._progress_callback = progress_callback
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(
             None,
@@ -416,6 +424,7 @@ class WanVideoService:
         finally:
             self._cancel_event = None
             self._cancel_check = None
+            self._progress_callback = None
 
         if not output_path.exists() or output_path.stat().st_size == 0:
             raise RuntimeError("Wan2.2 pipeline completed without producing an MP4")

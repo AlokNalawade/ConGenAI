@@ -1,4 +1,7 @@
 # ConGen AI Content Factory Windows Startup Script
+param(
+    [int]$Port = 8000
+)
 $ErrorActionPreference = "Continue"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -109,14 +112,14 @@ $WorkerProc = Start-Process -FilePath $VenvPython -ArgumentList "-m", "app.workf
 
 Write-Host "=================================================="
 Write-Host "All services online!"
-Write-Host "Web Dashboard:   http://127.0.0.1:8000"
-Write-Host "API Docs:        http://127.0.0.1:8000/docs"
+Write-Host "Web Dashboard:   http://127.0.0.1:$Port"
+Write-Host "API Docs:        http://127.0.0.1:$Port/docs"
 Write-Host "Worker PID:      $($WorkerProc.Id)"
 Write-Host "Press Ctrl+C to stop all services."
 Write-Host "=================================================="
 
 try {
-    & $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    & $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port $Port
 } finally {
     Write-Host "Shutting down ConGen AI Content Factory..."
     if ($WorkerProc -and -not $WorkerProc.HasExited) {

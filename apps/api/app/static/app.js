@@ -142,8 +142,10 @@ function updateBannerStatus(contents) {
         const activeContent = contents.find(c => !['idea', 'planning', 'awaiting_approval', 'approved', 'completed', 'failed', 'cancelled'].includes(c.status));
         if (activeContent) {
             const badge = getStageBadge(activeContent.status);
+            const pct = resolveContentProgress(activeContent, badge) || 50;
+            const detail = activeContent.stage_detail ? ` · ${activeContent.stage_detail}` : '';
             activeBannerContentId = activeContent.id;
-            textEl.innerText = `"${activeContent.title || 'Video'}": ${badge.label} (${badge.percent || 50}%)`;
+            textEl.innerText = `"${activeContent.title || 'Video'}": ${badge.label}${detail} (${pct}%)`;
             banner.style.display = 'inline-flex';
             if (killBtn) killBtn.style.display = 'inline-flex';
         } else {
@@ -190,14 +192,14 @@ function getStageBadge(status) {
     const map = {
         'idea': { label: '💡 Idea', color: 'rgba(255,255,255,0.1)', text: '#a0a5b5' },
         'planning': { label: '💡 Planning', color: 'rgba(255,255,255,0.1)', text: '#a0a5b5' },
-        'researching': { label: '🔬 Researching', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 15 },
-        'strategizing': { label: '🎯 Strategizing', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 30 },
-        'scripting': { label: '📝 Scriptwriting', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 45 },
-        'planning_scenes': { label: '🎬 Scene Planning', color: 'rgba(162, 155, 254, 0.2)', text: '#a29bfe', spin: true, percent: 60 },
-        'generating_assets': { label: '🎨 Generating Media', color: 'rgba(253, 203, 110, 0.2)', text: '#fdcb6e', spin: true, percent: 75 },
-        'media': { label: '🎨 Media Assets', color: 'rgba(253, 203, 110, 0.2)', text: '#fdcb6e', spin: true, percent: 75 },
-        'rendering_video': { label: '⚡ Rendering Video', color: 'rgba(253, 203, 110, 0.25)', text: '#fdcb6e', spin: true, percent: 90 },
-        'assembly': { label: '⚡ Assembling Video', color: 'rgba(253, 203, 110, 0.25)', text: '#fdcb6e', spin: true, percent: 90 },
+        'researching': { label: '🔬 Researching', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 6 },
+        'strategizing': { label: '🎯 Strategizing', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 12 },
+        'scripting': { label: '📝 Scriptwriting', color: 'rgba(108, 92, 231, 0.2)', text: '#a29bfe', spin: true, percent: 18 },
+        'planning_scenes': { label: '🎬 Scene Planning', color: 'rgba(162, 155, 254, 0.2)', text: '#a29bfe', spin: true, percent: 24 },
+        'generating_assets': { label: '🎨 Generating Media', color: 'rgba(253, 203, 110, 0.2)', text: '#fdcb6e', spin: true, percent: 30 },
+        'media': { label: '🎨 Media Assets', color: 'rgba(253, 203, 110, 0.2)', text: '#fdcb6e', spin: true, percent: 30 },
+        'rendering_video': { label: '⚡ Rendering Video', color: 'rgba(253, 203, 110, 0.25)', text: '#fdcb6e', spin: true, percent: 35 },
+        'assembly': { label: '⚡ Assembling Video', color: 'rgba(253, 203, 110, 0.25)', text: '#fdcb6e', spin: true, percent: 89 },
         'quality_check': { label: '🔍 Quality Scoring', color: 'rgba(0, 206, 201, 0.2)', text: '#00cec9', spin: true, percent: 95 },
         'awaiting_approval': { label: '👁️ Ready for Review', color: 'rgba(0, 184, 148, 0.25)', text: '#00b894', percent: 100 },
         'approved': { label: '✅ Approved', color: 'rgba(0, 184, 148, 0.25)', text: '#00b894', percent: 100 },
@@ -206,6 +208,13 @@ function getStageBadge(status) {
         'cancelled': { label: '🛑 Stopped', color: 'rgba(255, 118, 117, 0.2)', text: '#ff7675', percent: 0 }
     };
     return map[status] || { label: status || 'Pending', color: 'rgba(255,255,255,0.1)', text: '#fff' };
+}
+
+function resolveContentProgress(content, badge) {
+    if (content && typeof content.progress_percent === 'number' && content.progress_percent > 0) {
+        return Math.max(0, Math.min(100, content.progress_percent));
+    }
+    return (badge && typeof badge.percent === 'number') ? badge.percent : 0;
 }
 
 function renderKanban(contents) {
@@ -262,11 +271,19 @@ function renderKanban(contents) {
                 </div>`;
         }
 
+        const pct = resolveContentProgress(content, badge);
         let progressBar = '';
-        if (badge.percent !== undefined && badge.percent > 0 && badge.percent < 100) {
+        if (pct > 0 && pct < 100) {
+            const stageLabel = content.stage_detail ? escapeHtml(content.stage_detail) : badge.label;
             progressBar = `
-                <div style="width: 100%; background: rgba(255,255,255,0.06); height: 4px; border-radius: 2px; margin-bottom: 12px; overflow: hidden;">
-                    <div style="width: ${badge.percent}%; background: linear-gradient(90deg, #6c5ce7, #00b894); height: 100%; transition: width 0.4s ease;"></div>
+                <div style="margin-bottom: 12px;">
+                    <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-muted); margin-bottom: 4px; gap: 6px;">
+                        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${stageLabel}</span>
+                        <span style="flex-shrink: 0; font-weight: 600;">${pct}%</span>
+                    </div>
+                    <div style="width: 100%; background: rgba(255,255,255,0.06); height: 4px; border-radius: 2px; overflow: hidden;">
+                        <div style="width: ${pct}%; background: linear-gradient(90deg, #6c5ce7, #00b894); height: 100%; transition: width 0.4s ease;"></div>
+                    </div>
                 </div>
             `;
         }
@@ -1536,7 +1553,9 @@ function _buildInspectorHTML(d, contentId) {
     function stageStatus(done, stageTag) {
         if (done) return 'done';
         const tags = { research:'RESEARCH', strategy:'STRATEGY', script:'SCRIPT', scenes:'SCENES', media:'GENERATING_ASSETS', render:'RENDER' };
-        if (isRunning && currentStage && currentStage.includes(tags[stageTag] || stageTag.toUpperCase())) return 'running';
+        const statuses = { research:'researching', strategy:'strategizing', script:'scripting', scenes:'planning_scenes', media:'generating_assets', render:'rendering_video' };
+        const liveStage = ((job && job.current_stage && job.current_stage !== 'NEW') ? job.current_stage : '') || currentStage || '';
+        if (isRunning && (liveStage.includes(tags[stageTag] || stageTag.toUpperCase()) || (stageTag === 'media' && liveStage.includes('ASSETS')) || d.status === statuses[stageTag])) return 'running';
         if (isFailed && !done) return 'failed';
         return 'pending';
     }
@@ -1643,19 +1662,29 @@ function _buildInspectorHTML(d, contentId) {
     // --- Status bar ---
     let statusBar = '';
     if (isRunning) {
+        const badge = getStageBadge(d.status);
+        const stageText = ((job && job.current_stage && job.current_stage !== 'NEW') ? job.current_stage : '') || (currentStage && currentStage !== 'INIT' ? currentStage : '') || badge.label;
+        const pct = (job && typeof job.progress_percent === 'number' && job.progress_percent > 0)
+            ? job.progress_percent
+            : (badge.percent || 5);
         statusBar = `
-        <div class="glass" style="border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(162,155,254,0.3);">
-            <div style="display:flex;align-items:center;gap:12px;">
-                <i class="ri-loader-4-line spin" style="color:#a29bfe;font-size:18px;"></i>
-                <div>
-                    <div style="font-size:13px;font-weight:700;color:#a29bfe;">${(job && job.current_stage) || currentStage || 'Running'}</div>
-                    <div style="font-size:11px;color:var(--text-muted);">Progress: ${(job && job.progress_percent) || 0}% · Job: ${(job && job.job_id) || 'active'}</div>
+        <div class="glass" style="border-radius:12px;padding:12px 16px;border:1px solid rgba(162,155,254,0.3);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                    <i class="ri-loader-4-line spin" style="color:#a29bfe;font-size:18px;"></i>
+                    <div>
+                        <div style="font-size:13px;font-weight:700;color:#a29bfe;">${escapeHtml(stageText)}</div>
+                        <div style="font-size:11px;color:var(--text-muted);">Progress: ${pct}% · Job: ${(job && job.job_id) || 'active'}</div>
+                    </div>
                 </div>
+                <button onclick="killPipeline('${contentId}', '${escapeHtml(d.title || '')}')"
+                    style="padding:7px 14px;font-size:12px;border-radius:8px;border:1px solid rgba(255,118,117,0.5);background:rgba(214,48,49,0.25);color:#ff7675;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
+                    <i class="ri-stop-circle-fill"></i> Kill Pipeline
+                </button>
             </div>
-            <button onclick="killPipeline('${contentId}', '${escapeHtml(d.title || '')}')"
-                style="padding:7px 14px;font-size:12px;border-radius:8px;border:1px solid rgba(255,118,117,0.5);background:rgba(214,48,49,0.25);color:#ff7675;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
-                <i class="ri-stop-circle-fill"></i> Kill Pipeline
-            </button>
+            <div style="width:100%;background:rgba(255,255,255,0.06);height:5px;border-radius:3px;margin-top:10px;overflow:hidden;">
+                <div style="width:${pct}%;background:linear-gradient(90deg,#6c5ce7,#00b894);height:100%;transition:width 0.4s ease;"></div>
+            </div>
         </div>`;
     } else if (isCancelled) {
         statusBar = `

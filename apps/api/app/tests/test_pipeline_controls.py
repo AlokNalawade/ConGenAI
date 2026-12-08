@@ -195,7 +195,8 @@ async def test_target_duration_5s_and_10s_planning_and_normalization():
     _, usr_prompt_5s = mock_script_run.call_args.args[:2]
     assert "STRICT TARGET DURATION OVERRIDE: 5 SECONDS" in usr_prompt_5s
 
-    # Even if LLM proposes 4 scenes totaling 16s for a 5s reel, normalizer merges down to 1 scene x 5.0s cleanly
+    # SceneAgent preserves distinct visual beats instead of silently merging mismatched counts;
+    # exact-count scenes normalize cleanly to target duration (<=5.0s per clip).
     scene_agent = SceneAgent(model="qwen3.8:27b")
     oversized_scenes = {
         "scenes": [
@@ -207,6 +208,29 @@ async def test_target_duration_5s_and_10s_planning_and_normalization():
     }
     script_dict = script_5s.model_dump()
     with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=oversized_scenes):
+        with pytest.raises(ValueError, match="instead of merging scenes"):
+            await scene_agent.plan_scenes(
+                script_data=script_dict,
+                platform="Reels",
+                visual_style="dark_monochrome_epic",
+                topic="Discipline",
+                target_duration=5,
+            )
+
+    single_scene = {
+        "scenes": [
+            {
+                "scene_number": 1,
+                "duration": 4.0,
+                "narration": "Discipline beats motivation every single morning. Keep showing up. Follow.",
+                "visual_description": "Armored warrior standing at dawn",
+                "visual_prompt": "Armored warrior standing steady in misty battlefield dawn",
+                "onscreen_text": "Discipline",
+                "narrative_beat": "hook",
+            }
+        ]
+    }
+    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=single_scene):
         plan_5s = await scene_agent.plan_scenes(
             script_data=script_dict,
             platform="Reels",
@@ -217,7 +241,29 @@ async def test_target_duration_5s_and_10s_planning_and_normalization():
     assert len(plan_5s.scenes) == 1
     assert plan_5s.scenes[0].duration == 5.0
 
-    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=oversized_scenes):
+    two_scenes = {
+        "scenes": [
+            {
+                "scene_number": 1,
+                "duration": 3.0,
+                "narration": "Discipline beats motivation every single morning.",
+                "visual_description": "Warrior preparing at dawn",
+                "visual_prompt": "Armored warrior gripping sword in misty dawn light",
+                "onscreen_text": "Discipline",
+                "narrative_beat": "hook",
+            },
+            {
+                "scene_number": 2,
+                "duration": 4.0,
+                "narration": "Keep showing up. Follow.",
+                "visual_description": "Warrior marching forward",
+                "visual_prompt": "Armored warrior marching across muddy field at sunrise",
+                "onscreen_text": "",
+                "narrative_beat": "payoff",
+            },
+        ]
+    }
+    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=two_scenes):
         plan_10s = await scene_agent.plan_scenes(
             script_data=script_dict,
             platform="Reels",
@@ -565,3 +611,165 @@ async def test_optional_onscreen_text_off_by_default_and_remixable(tmp_path, mon
 
         # Clean up test content
         await client.delete(f"/api/v1/content/{cid}")
+
+
+@pytest.mark.asyncio
+async def test_hydrate_context_restores_story_arc_beats_and_anchors():
+    from app.workflows.workflow_context import WorkflowContext
+
+    await init_db()
+    pipeline = ContentPipeline(
+        model_manager=ModelManager.for_profile("5090"),
+        model_router=ModelRouter.for_profile("5090"),
+    )
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Black Hole Escape",
+            description="Ship escapes black hole gravity",
+            content_type="Educational",
+            platform="Reels",
+            status="failed",
+            metadata_json={
+                "story_arc": "A stranded ship pushes past event-horizon pull and escapes.",
+                "scene_story_meta": {
+                    "1": {"narrative_beat": "hook", "continuity_anchor": "matte-white starship"},
+                    "2": {"narrative_beat": "context", "continuity_anchor": "matte-white starship"},
+                    "3": {"narrative_beat": "escalation", "continuity_anchor": "matte-white starship"},
+                    "4": {"narrative_beat": "payoff", "continuity_anchor": "matte-white starship"},
+                },
+            },
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        run = DBPipelineRun(content_id=cid, status="failed", current_stage="QUALITY_CHECK", is_current=True)
+        db.add(run)
+        await db.flush()
+        for num in range(1, 5):
+            db.add(
+                DBScene(
+                    content_id=cid,
+                    pipeline_run_id=run.id,
+                    scene_number=num,
+                    duration=5.0,
+                    narration=f"Beat {num}",
+                    visual_description=f"Scene {num} desc",
+                    visual_prompt=f"Distinct visual shot {num}",
+                    status="completed",
+                )
+            )
+        await db.commit()
+
+        ctx = WorkflowContext(
+            content_id=cid,
+            title=content.title,
+            pipeline_run_id=run.id,
+            strategy_dna=content.metadata_json,
+        )
+        await pipeline.hydrate_context(ctx, db)
+        assert ctx.scene_plan is not None
+        assert ctx.scene_plan.story_arc == "A stranded ship pushes past event-horizon pull and escapes."
+        assert [s.narrative_beat for s in ctx.scene_plan.scenes] == ["hook", "context", "escalation", "payoff"]
+        assert all(s.continuity_anchor == "matte-white starship" for s in ctx.scene_plan.scenes)
+
+        # Verify legacy scenes lacking scene_story_meta also recover cleanly on resume
+        ctx_legacy = WorkflowContext(
+            content_id=cid,
+            title=content.title,
+            pipeline_run_id=run.id,
+            strategy_dna={},
+        )
+        await pipeline.hydrate_context(ctx_legacy, db)
+        assert ctx_legacy.scene_plan is not None
+        assert ctx_legacy.scene_plan.story_arc == "Black Hole Escape"
+        assert ctx_legacy.scene_plan.scenes[0].narrative_beat == "hook"
+        assert ctx_legacy.scene_plan.scenes[-1].narrative_beat == "payoff"
+        assert all(s.continuity_anchor for s in ctx_legacy.scene_plan.scenes)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        await client.delete(f"/api/v1/content/{cid}")
+
+
+@pytest.mark.asyncio
+async def test_live_render_progress_exposed_by_content_api():
+    from app.db.models import PipelineJobDB
+    from app.workflows.workflow_context import WorkflowContext
+
+    await init_db()
+    pipeline = ContentPipeline(
+        model_manager=ModelManager.for_profile("5090"),
+        model_router=ModelRouter.for_profile("5090"),
+    )
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Live Progress Check",
+            description="Test incremental render progress",
+            content_type="Educational",
+            platform="Reels",
+            status="rendering_video",
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        run = DBPipelineRun(content_id=cid, status="running", current_stage="RENDER", is_current=True)
+        db.add(run)
+        await db.flush()
+
+        job = PipelineJobDB(
+            id=f"job_prog_{cid.hex[:8]}",
+            content_id=cid,
+            pipeline_run_id=run.id,
+            status="running",
+            current_stage="NEW",
+            progress_percent=0,
+        )
+        db.add(job)
+        await db.commit()
+
+        ctx = WorkflowContext(content_id=cid, title=content.title, pipeline_run_id=run.id)
+        await pipeline._update_job_progress(db, ctx, 52, "RENDER · Scene 2/3 (step 14/28)")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/v1/content/")
+        assert res.status_code == 200
+        rows = [r for r in res.json() if r["id"] == str(cid)]
+        assert len(rows) == 1
+        assert rows[0]["progress_percent"] == 52
+        assert rows[0]["stage_detail"] == "RENDER · Scene 2/3 (step 14/28)"
+
+        await client.delete(f"/api/v1/content/{cid}")
+
+
+@pytest.mark.asyncio
+async def test_quote_reel_anti_cliche_and_avoid_quotes():
+    agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "Rust settles only on iron left idle.",
+            "body": "Keep the edge sharp.",
+            "cta": "",
+            "estimated_duration": 10,
+        },
+    ) as mock_run:
+        res = await agent.generate_script(
+            research_data={"summary": "Resilience under pressure"},
+            platform="Reels",
+            topic="Warriors waiting in rain",
+            reel_format="quote_reel",
+            target_duration=10,
+            avoid_quotes=["You don't need the world to be ready. / You just need to be."],
+        )
+
+    assert res.cta == ""
+    _, usr_prompt = mock_run.call_args.args[:2]
+    assert "ANTI-CLICHE RULE" in usr_prompt
+    assert "You don't need the world to be ready." in usr_prompt

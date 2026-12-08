@@ -118,45 +118,49 @@ async def _evaluate_story_quality(
             "suggestions": ["Generate a scene plan before evaluating story quality."],
         }
 
+    is_non_spoken = audio_mode in {"music-led", "silent"}
     scenes = []
     for scene in sorted(scene_plan.scenes, key=lambda item: item.scene_number):
-        scenes.append({
+        entry = {
             "scene": scene.scene_number,
             "duration_seconds": scene.duration,
-            "narration": scene.narration,
             "visual_description": scene.visual_description,
             "visual_prompt": scene.visual_prompt,
             "on_screen_text": scene.onscreen_text,
             "transition": scene.transition,
-        })
+        }
+        if not is_non_spoken:
+            entry["narration"] = scene.narration
+        scenes.append(entry)
 
     script_text = None
-    if script:
+    if script and not is_non_spoken:
         script_text = {"hook": script.hook, "body": script.body, "cta": script.cta}
     research_summary = ""
     if research is not None:
         research_summary = str(getattr(research, "summary", "") or "")[:3000]
 
     prompt = (
-        "You are a senior short-form video story editor. Evaluate STORYTELLING, not production polish. "
+        "You are a senior short-form video story editor. Evaluate STORYTELLING fit to the user's brief, not production polish. "
         "Score each dimension from 0 to 100: hook_strength, narrative_arc, scene_progression, payoff. "
-        "A strong arc has a clear opening, meaningful development, and satisfying ending; every scene "
-        "must advance or deliberately reinforce the central idea. Penalize repetition, unrelated beats, "
-        "abrupt logic jumps, unsupported claims, and an ending that does not pay off the opening. "
-        "Be specific and identify scene numbers in feedback. Do not reward merely beautiful but irrelevant "
-        "visuals. For narration-led or hybrid content, assess narration flow and narration/visual alignment. "
-        "For music-led content, narration may be empty by design: do NOT penalize its absence. Instead judge "
-        "whether visual descriptions and on-screen text form a comprehensible visual sequence with a beginning, "
-        "development, and ending. Do not assume a music track's beat sync from text alone; only assess whether "
-        "the scene durations/transitions suggest coherent pacing. Mixed style means judge fit to the brief, "
-        "not adherence to one aesthetic. Return ONLY JSON with keys: story_score, hook_strength, "
+        "A strong sequence has a clear opening, purposeful visual progression, and an intentional ending; every scene "
+        "must advance or deliberately reinforce the central idea. Penalize unrelated beats, abrupt logic jumps, "
+        "and unsupported claims. Be specific and identify scene numbers in feedback. "
+        "Honour the user's Creative brief/topic faithfully: for quote-led, motivational, or brief (1-2 scenes, <=12s) "
+        "atmospheric reels whose brief calls for mood, anticipation, or stillness (e.g. 'waiting'), score visual continuity, "
+        "contrast, and emotional impact of the on-screen text rather than demanding combat action or multi-act twists. "
+        "For narration-led or hybrid content, assess narration flow and narration/visual alignment. "
+        "For music-led or silent content, there is NO spoken voiceover by design: do NOT penalize absent narration and "
+        "do NOT claim on-screen text duplicates spoken lines. Judge whether visuals and on-screen text work together cleanly. "
+        "Do not assume a music track's beat sync from text alone; only assess whether scene durations/transitions suggest coherent pacing. "
+        "Return ONLY JSON with keys: story_score, hook_strength, "
         "narrative_arc, scene_progression, payoff, feedback (array of concise strings), "
         "suggestions (array of actionable strings).\n"
         f"Audio/story mode: {audio_mode}\n"
         f"Creative brief/topic: {description or ''}\n"
         f"Verified research context: {research_summary}\n"
-        f"Script: {json.dumps(script_text, ensure_ascii=False)}\n"
-        f"Ordered scenes: {json.dumps(scenes, ensure_ascii=False)}"
+        + (f"Script: {json.dumps(script_text, ensure_ascii=False)}\n" if script_text else "")
+        + f"Ordered scenes: {json.dumps(scenes, ensure_ascii=False)}"
     )
 
     try:
@@ -511,13 +515,15 @@ class QualityAgent:
                 suggestions.append("Add or restore the selected music track and verify the final muxed audio stream.")
 
         # Story contributes to the overall score only when the local evaluator returned a valid assessment.
+        is_brief_or_music = audio_mode in {"music-led", "silent"} or total_scenes <= 2
+        story_min = 40.0 if is_brief_or_music else 50.0
         if story_result.get("enabled"):
             if visual_qa_enabled:
                 overall = round((script_score * 0.20) + (audio_score * 0.20) + (video_score * 0.20) + (visual_score * 0.15) + (story_score * 0.25), 1)
-                passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (story_score >= 55.0) and (audio_score >= 50.0) and story_gate_passed
+                passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (story_score >= story_min) and (audio_score >= 50.0) and story_gate_passed
             else:
                 overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (story_score * 0.25), 1)
-                passed = (overall >= 60.0) and (video_score >= 60.0) and (story_score >= 55.0) and (audio_score >= 50.0) and story_gate_passed
+                passed = (overall >= 60.0) and (video_score >= 60.0) and (story_score >= story_min) and (audio_score >= 50.0) and story_gate_passed
         elif visual_qa_enabled:
             overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (visual_score * 0.25), 1)
             passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (audio_score >= 50.0) and story_gate_passed

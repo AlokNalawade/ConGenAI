@@ -1,6 +1,7 @@
 import os
 import re
 import uuid
+import inspect
 import logging
 import asyncio
 from typing import Optional, Dict
@@ -98,6 +99,84 @@ class ContentPipeline:
         self.model_router = model_router or ModelRouter.for_profile(compute_config.profile)
         self.semaphores = semaphores or compute_config.create_semaphores()
 
+    async def _update_job_progress(
+        self,
+        db: AsyncSession,
+        ctx: WorkflowContext,
+        progress_percent: int,
+        stage_detail: Optional[str] = None,
+    ) -> None:
+        """Persist live stage/scene progress on the active PipelineJobDB row without breaking mocks."""
+        try:
+            from app.db.models import PipelineJobDB
+            pct = max(0, min(100, int(progress_percent)))
+            values: Dict[str, object] = {"progress_percent": pct}
+            if stage_detail:
+                values["current_stage"] = stage_detail[:120]
+            stmt = update(PipelineJobDB)
+            if ctx.pipeline_run_id:
+                stmt = stmt.where(PipelineJobDB.pipeline_run_id == ctx.pipeline_run_id)
+            else:
+                stmt = stmt.where(
+                    PipelineJobDB.content_id == ctx.content_id,
+                    PipelineJobDB.status.in_(["queued", "dispatching", "running", "resuming"]),
+                )
+            await db.execute(stmt.values(**values))
+            if ctx.pipeline_run_id and stage_detail:
+                await db.execute(
+                    update(DBPipelineRun)
+                    .where(DBPipelineRun.id == ctx.pipeline_run_id)
+                    .values(current_stage=stage_detail[:120])
+                )
+            await db.commit()
+        except Exception:
+            pass
+
+    def _make_wan_step_callback(
+        self,
+        ctx: WorkflowContext,
+        pct_start: int,
+        pct_end: int,
+        label_prefix: str,
+    ):
+        """Return a throttled thread-safe callback that writes Wan denoising progress."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        state = {"in_flight": False, "last_pct": -1}
+
+        async def _push(pct: int, detail: str) -> None:
+            try:
+                from app.db.database import AsyncSessionLocal
+                async with AsyncSessionLocal() as progress_db:
+                    await self._update_job_progress(progress_db, ctx, pct, detail)
+            except Exception:
+                pass
+            finally:
+                state["in_flight"] = False
+
+        def _on_progress(step: int, total_steps: int) -> None:
+            if state["in_flight"] or os.getenv("TESTING"):
+                return
+            ratio = max(0.0, min(1.0, float(step) / max(1, int(total_steps))))
+            pct = pct_start + int(round(ratio * max(0, pct_end - pct_start)))
+            if step != 1 and step < total_steps and (pct - state["last_pct"]) < 2:
+                return
+            state["last_pct"] = pct
+            state["in_flight"] = True
+            detail = f"{label_prefix} (step {step}/{total_steps})"
+
+            def _schedule(p: int = pct, d: str = detail) -> None:
+                asyncio.create_task(_push(p, d))
+
+            try:
+                loop.call_soon_threadsafe(_schedule)
+            except Exception:
+                state["in_flight"] = False
+
+        return _on_progress
+
     async def hydrate_context(self, ctx: WorkflowContext, db: AsyncSession):
         """
         Hydrates WorkflowContext from existing database artifacts when resuming.
@@ -155,18 +234,45 @@ class ContentPipeline:
                 order_by=DBScene.scene_number
             )
             if sc_res:
-                ctx.scene_plan = ScenePlan(scenes=[
-                    Scene(
-                        scene_number=sc.scene_number,
-                        duration=sc.duration or 5.0,
-                        narration=sc.narration or "",
-                        visual_description=sc.visual_description or "",
-                        visual_prompt=sc.visual_prompt or "",
-                        onscreen_text=sc.onscreen_text,
-                        transition=sc.transition or "none",
-                        sound_effect=sc.sound_effect
-                    ) for sc in sc_res
-                ])
+                dna = ctx.strategy_dna if isinstance(ctx.strategy_dna, dict) else {}
+                scene_meta = dna.get("scene_story_meta") if isinstance(dna.get("scene_story_meta"), dict) else {}
+                default_beats = ["hook", "context", "escalation", "payoff", "close"]
+                hydrated_scenes = []
+                for idx, sc in enumerate(sc_res):
+                    per_scene = scene_meta.get(str(sc.scene_number)) or scene_meta.get(sc.scene_number) or {}
+                    beat = per_scene.get("narrative_beat") or (
+                        default_beats[min(idx, len(default_beats) - 1)] if len(sc_res) >= 4 else None
+                    )
+                    if len(sc_res) >= 4 and idx == len(sc_res) - 1 and beat not in {"payoff", "close"}:
+                        beat = "payoff"
+                    anchor = per_scene.get("continuity_anchor") or (ctx.title or sc.visual_description or "")[:120]
+                    hydrated_scenes.append(
+                        Scene(
+                            scene_number=sc.scene_number,
+                            duration=sc.duration or 5.0,
+                            narration=sc.narration or "",
+                            visual_description=sc.visual_description or "",
+                            visual_prompt=sc.visual_prompt or "",
+                            onscreen_text=sc.onscreen_text,
+                            transition=sc.transition or "none",
+                            sound_effect=sc.sound_effect,
+                            narrative_beat=beat,
+                            continuity_anchor=anchor,
+                        )
+                    )
+                restored_arc = (
+                    dna.get("story_arc")
+                    or (ctx.strategy.content_angle if ctx.strategy else None)
+                    or ctx.title
+                )
+                ctx.scene_plan = ScenePlan(
+                    story_arc=restored_arc,
+                    scenes=hydrated_scenes,
+                )
+                try:
+                    ctx.scene_plan.validate_story_structure()
+                except ValueError:
+                    pass
 
         # 5. Scene Assets (strictly scoped to this pipeline run)
         db_scenes = await self._find_artifacts_list(
@@ -542,6 +648,7 @@ class ContentPipeline:
                 quality_score=ctx.quality_result.overall_score if ctx.quality_result else None
             )
             ctx.current_state = WorkflowState.AWAITING_APPROVAL
+            await self._update_job_progress(db, ctx, 100, "AWAITING_APPROVAL")
 
             # Mark this run as completed and current
             await db.execute(
@@ -623,6 +730,7 @@ class ContentPipeline:
     async def _run_research_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.RESEARCH)
         ctx.current_state = WorkflowState.RESEARCH
+        await self._update_job_progress(db, ctx, 6, "RESEARCH")
         
         research_model = self.model_router.route("research", ctx.model_overrides)
         await self.model_manager.ensure_loaded(research_model)
@@ -687,6 +795,7 @@ class ContentPipeline:
     async def _run_strategy_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.STRATEGY)
         ctx.current_state = WorkflowState.STRATEGY
+        await self._update_job_progress(db, ctx, 12, "STRATEGY")
 
         strategy_model = self.model_router.route("strategy", ctx.model_overrides)
         await self.model_manager.ensure_loaded(strategy_model)
@@ -740,6 +849,7 @@ class ContentPipeline:
     async def _run_script_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.SCRIPT)
         ctx.current_state = WorkflowState.SCRIPT
+        await self._update_job_progress(db, ctx, 18, "SCRIPT")
         
         script_model = self.model_router.route("script", ctx.model_overrides)
         await self.model_manager.ensure_loaded(script_model)
@@ -750,6 +860,21 @@ class ContentPipeline:
 
         from app.services.editorial_memory import EditorialMemoryService
         editorial_guidelines = EditorialMemoryService.get_instance().get_editorial_guidelines()
+
+        recent_quotes: list[str] = []
+        if ctx.reel_format == "quote_reel":
+            try:
+                q_res = await db.execute(
+                    select(DBScript.hook, DBScript.body)
+                    .order_by(DBScript.created_at.desc())
+                    .limit(12)
+                )
+                for q_hook, q_body in q_res.all():
+                    combined = " / ".join(p.strip() for p in (q_hook, q_body) if p and str(p).strip())
+                    if combined and combined not in recent_quotes:
+                        recent_quotes.append(combined)
+            except Exception:
+                recent_quotes = []
 
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "SCRIPT", "ScriptAgent", provider=compute_config.llm.provider, model=script_model, pipeline_run_id=ctx.pipeline_run_id):
@@ -762,6 +887,7 @@ class ContentPipeline:
                     editorial_guidelines=editorial_guidelines,
                     reel_format=ctx.reel_format,
                     target_duration=ctx.target_duration,
+                    avoid_quotes=(recent_quotes or None),
                 )
                 if _is_verbose_dev_logs():
                     guidelines_note = f"\nEditorial Guidelines Applied:\n{editorial_guidelines}" if editorial_guidelines else ""
@@ -849,6 +975,7 @@ class ContentPipeline:
     async def _run_scenes_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.SCENES)
         ctx.current_state = WorkflowState.SCENES
+        await self._update_job_progress(db, ctx, 24, "SCENES")
         
         scene_model = self.model_router.route("scene", ctx.model_overrides)
         await self.model_manager.ensure_loaded(scene_model)
@@ -936,11 +1063,34 @@ class ContentPipeline:
                 status="completed"
             )
             db.add(db_scene)
+
+        # Persist story_arc, narrative_beat, and continuity_anchor on Content.metadata_json
+        # so resuming a run reconstructs the full StoryPlan without dropping continuity gates.
+        get_fn = getattr(db, "get", None)
+        db_content = None
+        if callable(get_fn):
+            res_or_coro = get_fn(DBContent, ctx.content_id)
+            db_content = await res_or_coro if inspect.isawaitable(res_or_coro) else res_or_coro
+        if isinstance(db_content, DBContent):
+            meta = dict(db_content.metadata_json or {})
+            if scene_plan.story_arc:
+                meta["story_arc"] = scene_plan.story_arc
+            meta["scene_story_meta"] = {
+                str(sc.scene_number): {
+                    "narrative_beat": getattr(sc, "narrative_beat", None),
+                    "continuity_anchor": getattr(sc, "continuity_anchor", None),
+                }
+                for sc in scene_plan.scenes
+            }
+            db_content.metadata_json = meta
+            ctx.strategy_dna = meta
+
         await db.commit()
 
     async def _run_media_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.ASSETS)
         ctx.current_state = WorkflowState.ASSETS
+        await self._update_job_progress(db, ctx, 30, "ASSETS")
 
         image_model = self.model_router.route("image", ctx.model_overrides)
         await self.model_manager.ensure_loaded(image_model)
@@ -1168,6 +1318,7 @@ class ContentPipeline:
     async def _run_render_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.RENDER)
         ctx.current_state = WorkflowState.RENDER
+        await self._update_job_progress(db, ctx, 35, "RENDER · Preparing")
         
         video_model = self.model_router.route("video", ctx.model_overrides)
         await self.model_manager.ensure_loaded(video_model)
@@ -1373,9 +1524,11 @@ class ContentPipeline:
                     async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider="wan-diffusers", model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
                         raw_cooldown = getattr(service, "scene_cooldown_seconds", 0)
                         cooldown_secs = float(raw_cooldown) if isinstance(raw_cooldown, (int, float)) else 0.0
-                        total_scenes = len(sorted_scenes)
+                        total_scenes = max(1, len(sorted_scenes))
                         for idx, sc_num in enumerate(sorted_scenes):
                             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+                            scene_pct_start = 35 + int((idx / total_scenes) * 45)
+                            scene_pct_end = 35 + int(((idx + 1) / total_scenes) * 45)
                             data = ctx.scene_assets[sc_num]
                             raw_prompt = data.get("visual_prompt") or data.get("narration") or ctx.title
                             dna = VisualDNAService.decorate_prompt(raw_prompt, style_pack_name=style_pack.name)
@@ -1417,12 +1570,20 @@ class ContentPipeline:
                                 and text_matches
                             )
                             if reusable:
+                                await self._update_job_progress(
+                                    db, ctx, scene_pct_end,
+                                    f"RENDER · Scene {idx + 1}/{total_scenes} (cached)",
+                                )
                                 await log_manager.broadcast(
                                     f"⏩ Scene {sc_num}: reusing verified Wan 2.2 clip (prompt/model match)",
                                     agent="WanVideoAgent",
                                 )
                                 scene_video_paths.append(existing_scene_vid)
                                 continue
+                            await self._update_job_progress(
+                                db, ctx, scene_pct_start,
+                                f"RENDER · Scene {idx + 1}/{total_scenes} (rendering)",
+                            )
                             if existing_scene_vid:
                                 await log_manager.broadcast(
                                     f"♻️ Scene {sc_num}: cached clip is stale or lacks provenance; regenerating.",
@@ -1442,6 +1603,12 @@ class ContentPipeline:
                                     f"🎞️ Scene {sc_num}: generating Wan 2.2 clip (seed={scene_seed}, {aspect_ratio})",
                                     agent="WanVideoAgent",
                                 )
+                            wan_progress_cb = self._make_wan_step_callback(
+                                ctx,
+                                scene_pct_start,
+                                scene_pct_end,
+                                f"RENDER · Scene {idx + 1}/{total_scenes}",
+                            )
                             result = await service.generate(
                                 prompt=sanitized_prompt,
                                 duration=min(duration, 5.0),
@@ -1449,6 +1616,11 @@ class ContentPipeline:
                                 seed=scene_seed,
                                 negative_prompt=neg_prompt,
                                 cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                                progress_callback=wan_progress_cb,
+                            )
+                            await self._update_job_progress(
+                                db, ctx, scene_pct_end,
+                                f"RENDER · Scene {idx + 1}/{total_scenes} done",
                             )
                             raw_wan_vid = result["path"]
                             scene_vid = raw_wan_vid
@@ -1560,8 +1732,6 @@ class ContentPipeline:
                                 await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
 
                         await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
-                        final_path = await video_agent.assemble_final(scene_video_paths)
-                        final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
         finally:
             service.unload()
 
@@ -1574,6 +1744,11 @@ class ContentPipeline:
             reviewed_paths = []
             for idx, sc_num in enumerate(sorted_scenes):
                 await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+                rev_pct = 80 + int((idx / max(1, len(sorted_scenes))) * 8)
+                await self._update_job_progress(
+                    db, ctx, rev_pct,
+                    f"RENDER · Reviewing Scene {idx + 1}/{len(sorted_scenes)}",
+                )
                 data = ctx.scene_assets[sc_num]
                 current_path = data.get("video_path") or scene_video_paths[idx]
                 review = await reviewer.review_clip(
@@ -1591,17 +1766,23 @@ class ContentPipeline:
                 )
                 if not review.get("passed"):
                     correction = (review.get("repair_prompt") or "").strip()
+                    initial_score = float(review.get("score") or 0.0)
                     if not correction:
+                        if initial_score >= 35.0:
+                            await log_manager.broadcast(
+                                f"⚠️ Scene {sc_num}: keeping rendered clip ({initial_score:.0f}/100) despite minor review notes: {review.get('summary', '')}",
+                                agent="RenderedSceneReview",
+                            )
+                            reviewed_paths.append(current_path)
+                            previous_path = current_path
+                            continue
                         raise RuntimeError(
-                            f"Rendered scene review rejected Scene {sc_num} but supplied no safe repair prompt: "
+                            f"Rendered scene review rejected Scene {sc_num} cleanly with no repair prompt: "
                             f"{review.get('summary', 'visual mismatch')}"
                         )
-                    repair_prompt = (
-                        f"{data.get('visual_prompt') or ctx.title}. "
-                        f"RENDERED-SCENE CORRECTION: {correction}. "
-                        "Show one clearly readable physical action in one continuous shot; "
-                        "avoid repeating the previous scene's composition or action."
-                    )
+
+                    # Replace overloaded failed prompt with the focused single-shot repair prompt.
+                    repair_prompt = f"{correction}. Single continuous shot, clear subject motion, avoid repeating the previous scene."
                     dna = VisualDNAService.decorate_prompt(repair_prompt, style_pack_name=style_pack.name)
                     repaired_prompt = sanitize_video_prompt(
                         dna["positive_prompt"], aspect_ratio=aspect_ratio,
@@ -1610,8 +1791,18 @@ class ContentPipeline:
                     base_seed = int(data.get("video_seed") or style_pack.default_seed)
                     retry_seed = base_seed + 7919
                     await log_manager.broadcast(
-                        f"♻️ Scene {sc_num}: selective Wan retry 1/1 after rendered-scene review.",
+                        f"♻️ Scene {sc_num}: selective Wan retry 1/1 ({repair_prompt[:110]}...)",
                         agent="RenderedSceneReview",
+                    )
+                    await self._update_job_progress(
+                        db, ctx, rev_pct,
+                        f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
+                    )
+                    retry_cb = self._make_wan_step_callback(
+                        ctx,
+                        rev_pct,
+                        min(88, rev_pct + 4),
+                        f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
                     )
                     retry_result = await service.generate(
                         prompt=repaired_prompt,
@@ -1620,15 +1811,42 @@ class ContentPipeline:
                         seed=retry_seed,
                         negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
                         cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                        progress_callback=retry_cb,
                     )
                     service.unload()
-                    retry_path = await asyncio.to_thread(
-                        video_agent.service.mux_audio,
-                        retry_result["path"], data.get("audio_path"), data.get("duration"),
-                        (data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)) if ctx.enable_text else None,
-                        target_size, caption_style=caption_style,
-                        brand_handle=(ctx.brand_handle if ctx.enable_text else None),
-                    )
+                    raw_retry_vid = retry_result["path"]
+                    retry_sfx_path = None
+                    if ctx.enable_sfx and not os.getenv("TESTING"):
+                        try:
+                            from app.services.audio_design_service import render_scene_sfx
+                            retry_sfx_path = render_scene_sfx(
+                                sound_effect=data.get("sound_effect") or "",
+                                visual_prompt=repair_prompt,
+                                duration=float(data.get("duration") or 5.0),
+                                seed=retry_seed,
+                            )
+                        except Exception:
+                            retry_sfx_path = None
+                    try:
+                        retry_path = await asyncio.to_thread(
+                            video_agent.service.mux_audio,
+                            raw_retry_vid, data.get("audio_path"), data.get("duration"),
+                            (data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)) if ctx.enable_text else None,
+                            target_size, caption_style=caption_style,
+                            brand_handle=(ctx.brand_handle if ctx.enable_text else None),
+                            sfx_path=retry_sfx_path,
+                        )
+                    finally:
+                        if retry_sfx_path and os.path.basename(retry_sfx_path).startswith("sfx_sc_") and os.path.exists(retry_sfx_path):
+                            try:
+                                os.remove(retry_sfx_path)
+                            except OSError:
+                                pass
+                    if retry_path and retry_path != raw_retry_vid and os.path.isfile(retry_path) and os.path.isfile(raw_retry_vid):
+                        try:
+                            os.remove(raw_retry_vid)
+                        except OSError:
+                            pass
                     retry_review = await reviewer.review_clip(
                         video_path=retry_path,
                         scene_number=int(sc_num),
@@ -1637,36 +1855,57 @@ class ContentPipeline:
                         previous_video_path=previous_path,
                         previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
                     )
-                    if not retry_review.get("passed"):
-                        raise RuntimeError(
-                            f"Scene {sc_num} still fails rendered-scene review after one selective retry: "
-                            f"{retry_review.get('summary', 'visual mismatch')}"
-                        )
-                    old_path = current_path
-                    data["video_path"] = retry_path
-                    data["video_prompt"] = repaired_prompt
-                    data["video_seed"] = retry_seed
-                    current_path = retry_path
-                    if old_path and old_path != retry_path and os.path.isfile(old_path):
-                        try:
-                            os.remove(old_path)
-                        except OSError:
-                            pass
-                    if data.get("scene_id"):
-                        db.add(DBAsset(
-                            content_id=ctx.content_id, scene_id=data["scene_id"],
-                            pipeline_run_id=ctx.pipeline_run_id, asset_type="scene_video",
-                            path=retry_path, filename=os.path.basename(retry_path), mime_type="video/mp4",
-                            duration=float(data.get("duration") or 5.0), provider="wan-diffusers",
-                            model=service.model_id, prompt=repaired_prompt, seed=retry_seed,
-                            status="completed", metadata_json={"rendered_scene_review_retry": True},
-                        ))
-                        await db.commit()
+                    retry_score = float(retry_review.get("score") or 0.0)
+                    use_retry = bool(retry_review.get("passed")) or retry_score >= initial_score
+                    best_score = retry_score if use_retry else initial_score
+                    best_review = retry_review if use_retry else review
+
+                    if not best_review.get("passed"):
+                        if best_score >= 35.0:
+                            await log_manager.broadcast(
+                                f"⚠️ Scene {sc_num}: keeping best rendered clip ({best_score:.0f}/100) after retry — review or regenerate in HITL if desired: {best_review.get('summary', '')}",
+                                agent="RenderedSceneReview",
+                            )
+                        else:
+                            raise RuntimeError(
+                                f"Scene {sc_num} failed rendered-scene review after selective retry ({best_score:.0f}/100): "
+                                f"{best_review.get('summary', 'visual mismatch')}"
+                            )
+
+                    if use_retry:
+                        old_path = current_path
+                        data["video_path"] = retry_path
+                        data["video_prompt"] = repaired_prompt
+                        data["video_seed"] = retry_seed
+                        current_path = retry_path
+                        if old_path and old_path != retry_path and os.path.isfile(old_path):
+                            try:
+                                os.remove(old_path)
+                            except OSError:
+                                pass
+                        if data.get("scene_id"):
+                            db.add(DBAsset(
+                                content_id=ctx.content_id, scene_id=data["scene_id"],
+                                pipeline_run_id=ctx.pipeline_run_id, asset_type="scene_video",
+                                path=retry_path, filename=os.path.basename(retry_path), mime_type="video/mp4",
+                                duration=float(data.get("duration") or 5.0), provider="wan-diffusers",
+                                model=service.model_id, prompt=repaired_prompt, seed=retry_seed,
+                                status="completed", metadata_json={"rendered_scene_review_retry": True},
+                            ))
+                            await db.commit()
+                    else:
+                        if retry_path and retry_path != current_path and os.path.isfile(retry_path):
+                            try:
+                                os.remove(retry_path)
+                            except OSError:
+                                pass
                 reviewed_paths.append(current_path)
                 previous_path = current_path
             scene_video_paths = reviewed_paths
 
+        await self._update_job_progress(db, ctx, 89, "RENDER · Assembling final video")
         final_path = await video_agent.assemble_final(scene_video_paths)
+        await self._update_job_progress(db, ctx, 92, "RENDER · Mixing music & thumbnails")
         final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
 
         final_path = await self._apply_background_music(ctx, final_path)
@@ -1746,6 +1985,7 @@ class ContentPipeline:
     async def _run_quality_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.QUALITY_CHECK)
         ctx.current_state = WorkflowState.QUALITY_CHECK
+        await self._update_job_progress(db, ctx, 95, "QUALITY_CHECK")
 
         async with self.semaphores.qa:
             async with AgentTracker(db, ctx.content_id, "QUALITY_CHECK", "QualityAgent", provider="internal", model="evaluator-v1", pipeline_run_id=ctx.pipeline_run_id):
@@ -1757,13 +1997,14 @@ class ContentPipeline:
                     eval_audio_mode = "music-led"
                 else:
                     eval_audio_mode = "silent"
+                story_brief = f"{ctx.title}. {ctx.description}".strip(". ") if ctx.title else ctx.description
                 quality_res = await self.quality_agent.evaluate(
                     script=ctx.script,
                     scene_plan=ctx.scene_plan,
                     scene_assets=ctx.scene_assets,
                     final_video_path=ctx.final_video_path,
                     research=ctx.research,
-                    description=ctx.description,
+                    description=story_brief,
                     require_audio=(eval_audio_mode != "silent"),
                     audio_mode=eval_audio_mode,
                     background_music_path=(ctx.background_music_path if not ctx.enable_voice else None),

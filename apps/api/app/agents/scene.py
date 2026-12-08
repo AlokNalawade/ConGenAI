@@ -29,7 +29,7 @@ NARRATION & CONSISTENCY RULES:
 
 Each "visual_prompt" will be sent directly to a text-to-video diffusion model (Wan 2.2), so write every visual_prompt following these rules. Before returning, verify scene-by-scene that the visual_description and visual_prompt match the narration and Core Topic. A prompt that is cinematic but unrelated is invalid:
 1. SUBJECT FIRST & CONCISE DIFFUSION FOCUS (28-55 WORDS): Start every visual_prompt IMMEDIATELY with the PRIMARY visible subject, its exact action, and its setting in the first 12 words (e.g. "Heavily armored medieval knights standing in pouring rain on a muddy battlefield...", "Space shuttle orbiter gliding silently over the glowing cratered lunar horizon..."). Put camera movement concisely AFTER the subject. Keep total length 28-55 words — NEVER pad with 100+ word lens/color essays, and NEVER open with camera jargon ("Slow dolly-in...", "Extreme close-up shallow depth of field...", "Hard cut to...").
-2. ONE CONTINUOUS SHOT & ZERO MACRO DETOURS: Describe ONE primary subject, ONE clear physical motion, and ONE cohesive setting over 3.5 to 5.0 seconds. Never stack multi-stage transitions ("starts on hooves, tilts up, dollies back to reveal...") in one 5s clip. Scene 1 MUST clearly establish the user's primary requested subject in medium or wide shot — NEVER substitute an extreme close-up of a single raindrop, soil, hooves, or chainmail link.
+2. ONE CONTINUOUS SHOT & SINGLE CAMERA VIEWPOINT: Describe ONE primary subject, ONE clear physical motion, ONE camera angle, and ONE cohesive setting over 3.5 to 5.0 seconds. Never stack multi-stage transitions ("starts on hooves, tilts up, dollies back to reveal...") or mix mutually exclusive perspectives in one clip (e.g. never describe exterior rear engines inside a forward interior cockpit shot). Scene 1 MUST clearly establish the user's primary requested subject in medium or wide shot — NEVER substitute an extreme close-up of a single raindrop, soil, hooves, or chainmail link.
 3. LITERAL CORE SUBJECT & ERA FIDELITY: Match the exact requested subject and era (for historic/armored warriors, show plate/mail armored warriors unless modern tanks are explicitly requested; NEVER swap a requested vehicle or setting for an unrelated topic or orbital diagram). NEVER use split-screen, collages, side-by-side comparisons, VS badges, UI cards, tiny map dots, geometric icons, or on-screen text inside visual_prompt.
 4. MOTION & ORIENTATION: Specify one concrete physical motion happening over 3.5-5.0 seconds plus one gentle camera move (e.g. smooth tracking shot, slow push-in, gentle arc pan), composed cleanly for vertical portrait framing (for Shorts/Reels/TikTok) or widescreen framing (for YouTube). Do NOT put aspect ratio numbers like "16:9" or "9:16" in visual_prompt.
 5. STRICT STYLE LOCK & MEDIUM FIDELITY: Obey the provided "Visual style direction" above any conflicting wording:
@@ -171,20 +171,35 @@ Return ONLY valid JSON with this structure:
             context_lines.append(editorial_guidelines)
         context_lines.append(f"Script Data: {json.dumps(script_data)}")
         user_prompt = "\n".join(context_lines)
-        raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
-        validated = validate_ai_response(raw_res, ScenePlan)
-        if reel_format == "quote_reel":
-            for sc in validated.scenes:
-                if sc.onscreen_text:
-                    cleaned_overlay = re.sub(
-                        r"(?:\n|\s)*\b(?:save\s+this|follow\s+for\s+more|share\s+this|like\s+and\s+follow|subscribe)\.?$",
-                        "",
-                        sc.onscreen_text,
-                        flags=re.IGNORECASE,
-                    ).strip()
-                    sc.onscreen_text = cleaned_overlay or sc.onscreen_text
-        if target_duration and target_duration > 0:
-            validated = self._normalize_target_duration(validated, int(target_duration))
+        last_err: Optional[Exception] = None
+        validated: Optional[ScenePlan] = None
+        for attempt in range(2):
+            prompt_for_run = user_prompt if not last_err else (
+                f"{user_prompt}\nCORRECTION REQUIRED: {last_err} Return valid ScenePlan JSON with exact scene count."
+            )
+            raw_res = await self.run(self.SYSTEM_PROMPT, prompt_for_run, json_mode=True)
+            validated = validate_ai_response(raw_res, ScenePlan)
+            if reel_format == "quote_reel":
+                for sc in validated.scenes:
+                    if sc.onscreen_text:
+                        cleaned_overlay = re.sub(
+                            r"(?:\n|\s)*\b(?:save\s+this|follow\s+for\s+more|share\s+this|like\s+and\s+follow|subscribe)\.?$",
+                            "",
+                            sc.onscreen_text,
+                            flags=re.IGNORECASE,
+                        ).strip()
+                        sc.onscreen_text = cleaned_overlay or sc.onscreen_text
+            if not (target_duration and target_duration > 0):
+                break
+            try:
+                validated = self._normalize_target_duration(validated, int(target_duration))
+                last_err = None
+                break
+            except ValueError as exc:
+                last_err = exc
+                if attempt == 1:
+                    raise
+        assert validated is not None
         validated.validate_story_structure()
         coverage = validated.validate_script_coverage(script_data)
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully; narration sequence coverage {coverage:.0%}.", agent="SceneAgent")

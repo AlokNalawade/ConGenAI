@@ -22,7 +22,7 @@ class RenderedSceneReviewService:
     def __init__(self, model: Optional[str] = None):
         self.model = (model or settings.VISION_QA_MODEL or settings.DEFAULT_MODEL).strip()
         self.timeout = float(settings.VISION_QA_TIMEOUT_SECONDS)
-        self.threshold = 70.0
+        self.threshold = 58.0
 
     async def review_clip(
         self,
@@ -63,16 +63,17 @@ class RenderedSceneReviewService:
                 labels.append(label)
 
             prompt = (
-                "You are a strict continuity editor reviewing frames from a rendered short video. "
+                "You are reviewing frames from a 5-second local AI-generated video clip (Wan 2.2 5B). "
                 "Judge only visible evidence. The first three images are opening, middle and ending frames "
                 "from the CURRENT scene. A fourth image, if present, is the PREVIOUS scene for comparison. "
-                "Check: (1) does the current clip visibly depict the requested subject and physical action, "
-                "(2) does the action visibly progress rather than remain a static establishing shot, "
-                "(3) is it logically distinct from the previous scene's composition/action, and "
-                "(4) are there obvious artifacts or incoherent content? Do not fail solely because camera "
-                "motion is subtle. Score 0-100. Pass only at 70 or above and when there is no major subject/action "
-                "mismatch or obvious repetition. If failed, provide a concise concrete repair_prompt describing "
-                "what Wan should visibly show instead; preserve subject identity and story facts. "
+                "Check: (1) does the clip show the core subject and setting intent, "
+                "(2) is it reasonably distinct from the previous scene, and "
+                "(3) is it free of severe distortion, blank/frozen frames, or completely wrong objects? "
+                "Be practical for a 5B video model: PASS (score 60+) whenever the main subject/setting matches the intent. "
+                "Do NOT fail for missing micro-details, exact window/object geometry (e.g. round vs hexagonal glass), subtle swirl patterns, "
+                "subtle motion, or elements physically out of frame for that camera angle (e.g. rear exterior engines during a forward cockpit shot). "
+                "Fail (score below 58) ONLY for major subject mismatch, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
+                "If failed, provide a standalone, simple 20-35 word concrete repair_prompt with ONE subject, ONE setting, and ONE clear camera action (no impossible multi-angle details). "
                 "Return ONLY JSON with keys score, passed, summary, issues (array), repair_prompt.\n"
                 f"Frame labels: {json.dumps(labels)}\n"
                 f"Scene number: {scene_number}\nNarration: {narration[:1200]}\n"

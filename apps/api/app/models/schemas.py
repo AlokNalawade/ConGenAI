@@ -52,6 +52,8 @@ class Content(ContentBase):
     id: uuid.UUID
     created_at: datetime
     updated_at: Optional[datetime] = None
+    progress_percent: Optional[int] = None
+    stage_detail: Optional[str] = None
 
     class Config:
         from_attributes = True
