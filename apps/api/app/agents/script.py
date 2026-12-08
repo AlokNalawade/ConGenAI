@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 from app.agents.base import BaseAgent
 from app.core.logging import log_manager
 from app.models.ai_contracts import ScriptResult, validate_ai_response
@@ -40,6 +40,7 @@ Return ONLY valid JSON with the following structure:
         reel_format: str = "standard",
         target_duration: Optional[int] = None,
         avoid_quotes: Optional[List[str]] = None,
+        candidate_quotes: Optional[List[Dict[str, str]]] = None,
     ) -> ScriptResult:
         from app.services.visual_dna_service import VisualDNAService
 
@@ -74,6 +75,18 @@ Return ONLY valid JSON with the following structure:
                 "- If the User Brief supplies an explicit quote verbatim, use that exact quote.\n"
                 f"- Set \"estimated_duration\": {q_dur}."
             )
+            if candidate_quotes:
+                formatted_candidates = "\n".join(
+                    f"  {idx}. \"{c.get('quote', '')}\" — {c.get('author', 'Unknown')}"
+                    for idx, c in enumerate(candidate_quotes[:10], 1)
+                    if c.get("quote")
+                )
+                if formatted_candidates:
+                    quote_rules += (
+                        "\n- REAL CURATED ONLINE QUOTES RETRIEVED FOR THIS TOPIC (STRONGLY PREFER PICKING ONE BELOW):\n"
+                        + formatted_candidates
+                        + "\n  Pick the single strongest quote above matching the Topic/Brief (you may split it cleanly across Line 1 'hook' and Line 2 'body', or condense slightly to <= 18 words without losing its authentic voice). Do NOT substitute generic AI clichés when a real quote above fits."
+                    )
             if avoid_quotes:
                 formatted_avoid = "\n".join(f"  - {q}" for q in avoid_quotes[:10])
                 quote_rules += (
@@ -110,7 +123,10 @@ Return ONLY valid JSON with the following structure:
             )
 
         user_prompt = "\n\n".join(sections)
-        raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
+        if reel_format == "quote_reel":
+            raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True, temperature=0.85)
+        else:
+            raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ScriptResult)
         if reel_format == "quote_reel":
             # Keep quote reels free of generic social CTAs so 'SAVE THIS.' never gets burned over quotes

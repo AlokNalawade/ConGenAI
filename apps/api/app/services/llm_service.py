@@ -1,3 +1,4 @@
+from typing import Optional
 import json
 import httpx
 
@@ -53,6 +54,7 @@ class LLMService:
         user_prompt: str,
         model: str = None,
         json_mode: bool = False,
+        temperature: Optional[float] = None,
     ):
         model_to_use = await self._resolve_model(model or self.default_model)
         messages = [
@@ -66,6 +68,8 @@ class LLMService:
         }
         if json_mode:
             payload["format"] = "json"
+        if temperature is not None:
+            payload["options"] = {"temperature": float(temperature)}
 
         await log_manager.broadcast(
             f"🦙 [OLLAMA REQUEST] model={model_to_use}",

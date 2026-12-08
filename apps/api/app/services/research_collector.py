@@ -7,9 +7,10 @@ when offline or when TESTING is enabled.
 
 import logging
 import os
+import random
 import re
 import urllib.parse
-from typing import Dict, List
+from typing import Dict, List, Optional
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -126,3 +127,127 @@ async def collect_grounded_facts(topic: str, description: str = "", max_sources:
         logger.debug("ResearchCollector offline fallback: %s", exc)
 
     return results
+
+
+_CLICHE_QUOTE_SUBSTRINGS = (
+    "you don't need",
+    "you just need",
+    "no one is coming to save you",
+    "you were not made to",
+    "the world demands",
+    "work in silence",
+    "if not you, then who",
+)
+
+_THEME_SYNONYMS: Dict[str, tuple[str, ...]] = {
+    "warrior": ("battle", "fight", "courage", "brave", "fear", "strength", "war", "sword", "stand", "victor"),
+    "rain": ("storm", "weather", "thunder", "endure", "calm", "wait", "patience"),
+    "wait": ("patience", "prepare", "ready", "still", "moment", "time", "endure"),
+    "discipline": ("habit", "self", "control", "master", "focus", "persistence", "effort", "work"),
+    "motivational": ("courage", "strength", "mind", "action", "purpose", "life", "character", "will", "fail", "rise"),
+}
+
+
+def _norm_quote_text(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+
+async def collect_quotes(
+    topic: str,
+    description: str = "",
+    avoid_quotes: Optional[List[str]] = None,
+    max_quotes: int = 12,
+    allow_live_network: bool = False,
+) -> List[Dict[str, str]]:
+    """Fetch curated short quotes from public no-key APIs (DummyJSON + Stoic Quotes).
+
+    Returns [{"quote": ..., "author": ..., "source": ..., "url": ...}].
+    Returns [] cleanly when TESTING is enabled (unless allow_live_network is set) or offline.
+    """
+    if os.getenv("TESTING") and not allow_live_network:
+        return []
+
+    avoid_norms = [_norm_quote_text(q) for q in (avoid_quotes or []) if _norm_quote_text(q)]
+    raw_terms = set(re.findall(r"[a-z]{3,}", f"{topic} {description}".lower())) - _GENERIC_QUERY_WORDS
+    expanded_terms = set(raw_terms)
+    for term in list(raw_terms):
+        expanded_terms.update(_THEME_SYNONYMS.get(term, ()))
+    if not expanded_terms:
+        expanded_terms.update(("courage", "strength", "mind", "time", "fear", "life", "action"))
+
+    headers = {"User-Agent": "ConGenAI/1.0 (https://github.com/AlokNalawade/ConGenAI; local-agent)"}
+    raw_pool: List[Dict[str, str]] = []
+
+    try:
+        async with httpx.AsyncClient(timeout=4.5, headers=headers, follow_redirects=True) as client:
+            # 1. DummyJSON hosts 1,450+ attributed real quotes; pull two randomized slices each run.
+            skip_a = random.randint(0, 1380)
+            skip_b = (skip_a + random.randint(180, 700)) % 1380
+            for skip in (skip_a, skip_b):
+                try:
+                    resp = await client.get("https://dummyjson.com/quotes", params={"limit": 60, "skip": skip})
+                    if resp.status_code == 200:
+                        for item in resp.json().get("quotes", []):
+                            q_text = str(item.get("quote") or "").strip()
+                            author = str(item.get("author") or "Unknown").strip()
+                            if q_text:
+                                raw_pool.append({
+                                    "quote": q_text,
+                                    "author": author,
+                                    "source": "dummyjson",
+                                    "url": "https://dummyjson.com/quotes",
+                                })
+                except Exception as exc:
+                    logger.debug("DummyJSON quote fetch failed (skip=%s): %s", skip, exc)
+
+            # 2. Stoic Quotes API for classical philosophical quotes.
+            try:
+                resp = await client.get("https://stoic-quotes.com/api/quotes", params={"num": 10})
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if isinstance(payload, list):
+                        for item in payload:
+                            q_text = str(item.get("text") or item.get("quote") or "").strip()
+                            author = str(item.get("author") or "Stoic").strip()
+                            if q_text:
+                                raw_pool.append({
+                                    "quote": q_text,
+                                    "author": author,
+                                    "source": "stoic-quotes",
+                                    "url": "https://stoic-quotes.com",
+                                })
+            except Exception as exc:
+                logger.debug("Stoic quotes fetch failed: %s", exc)
+    except Exception as exc:
+        logger.debug("Quote collection offline fallback: %s", exc)
+
+    scored: List[tuple[float, Dict[str, str]]] = []
+    seen_norms: set[str] = set()
+    for entry in raw_pool:
+        q_text = " ".join(entry["quote"].split())
+        words = q_text.split()
+        if not (5 <= len(words) <= 22):
+            continue
+        low = q_text.lower()
+        if any(cliche in low for cliche in _CLICHE_QUOTE_SUBSTRINGS):
+            continue
+        norm = _norm_quote_text(q_text)
+        if not norm or norm in seen_norms:
+            continue
+        if any(norm in prev or prev in norm for prev in avoid_norms if len(prev) >= 12):
+            continue
+        seen_norms.add(norm)
+        q_words = set(re.findall(r"[a-z]{3,}", low))
+        overlap = len(q_words & expanded_terms)
+        # Concise 7-16 word quotes read cleanest on short vertical reels; jitter keeps repeated runs fresh.
+        concise_bonus = 1.0 if 7 <= len(words) <= 16 else 0.2
+        score = (overlap * 2.5) + concise_bonus + random.uniform(0.0, 1.8)
+        scored.append((score, {
+            "quote": q_text,
+            "author": entry["author"],
+            "source": entry["source"],
+            "url": entry["url"],
+        }))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:max_quotes]]

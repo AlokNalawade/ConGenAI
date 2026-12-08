@@ -771,5 +771,66 @@ async def test_quote_reel_anti_cliche_and_avoid_quotes():
 
     assert res.cta == ""
     _, usr_prompt = mock_run.call_args.args[:2]
+    assert mock_run.call_args.kwargs.get("temperature") == 0.85
     assert "ANTI-CLICHE RULE" in usr_prompt
     assert "You don't need the world to be ready." in usr_prompt
+
+
+@pytest.mark.asyncio
+async def test_collect_quotes_filters_cliches_and_feeds_script_agent():
+    from unittest.mock import MagicMock
+    from app.services.research_collector import collect_quotes
+
+    dummy_payload = {
+        "quotes": [
+            {"id": 1, "quote": "You don't need the world to be ready.", "author": "AI Bot"},
+            {"id": 2, "quote": "He who conquers himself is the mightiest warrior.", "author": "Confucius"},
+            {"id": 3, "quote": "Short.", "author": "Too Short"},
+        ]
+    }
+    stoic_payload = [
+        {"text": "Difficulties strengthen the mind, as labor does the body.", "author": "Seneca"},
+    ]
+
+    async def fake_get(url, params=None):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = stoic_payload if "stoic-quotes" in url else dummy_payload
+        return resp
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = fake_get
+    with patch("app.services.research_collector.httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value = mock_client
+        picked = await collect_quotes(
+            "Warriors waiting in rain",
+            avoid_quotes=["Difficulties strengthen the mind, as labor does the body."],
+            allow_live_network=True,
+        )
+
+    texts = [q["quote"] for q in picked]
+    assert texts == ["He who conquers himself is the mightiest warrior."]
+
+    agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "He who conquers himself",
+            "body": "is the mightiest warrior.",
+            "cta": "",
+            "estimated_duration": 10,
+        },
+    ) as mock_run:
+        await agent.generate_script(
+            research_data={"summary": "Warriors"},
+            platform="Reels",
+            topic="Motivational quote of warriors",
+            reel_format="quote_reel",
+            target_duration=10,
+            candidate_quotes=picked,
+        )
+    _, prompt = mock_run.call_args.args[:2]
+    assert "He who conquers himself is the mightiest warrior." in prompt
+    assert "Confucius" in prompt

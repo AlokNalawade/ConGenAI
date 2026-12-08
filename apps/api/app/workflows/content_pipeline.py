@@ -99,6 +99,23 @@ class ContentPipeline:
         self.model_router = model_router or ModelRouter.for_profile(compute_config.profile)
         self.semaphores = semaphores or compute_config.create_semaphores()
 
+    async def _load_recent_quotes(self, db: AsyncSession, limit: int = 20) -> list[str]:
+        """Load recent generated script quotes so new quote reels do not repeat prior lines."""
+        try:
+            q_res = await db.execute(
+                select(DBScript.hook, DBScript.body)
+                .order_by(DBScript.created_at.desc())
+                .limit(limit)
+            )
+            recent: list[str] = []
+            for q_hook, q_body in q_res.all():
+                combined = " / ".join(p.strip() for p in (q_hook, q_body) if p and str(p).strip())
+                if combined and combined not in recent:
+                    recent.append(combined)
+            return recent
+        except Exception:
+            return []
+
     async def _update_job_progress(
         self,
         db: AsyncSession,
@@ -736,8 +753,22 @@ class ContentPipeline:
         await self.model_manager.ensure_loaded(research_model)
         agent = ResearchAgent(model=research_model)
 
-        from app.services.research_collector import collect_grounded_facts
+        from app.services.research_collector import collect_grounded_facts, collect_quotes
         grounded_sources = await collect_grounded_facts(ctx.title, ctx.description)
+        if ctx.reel_format == "quote_reel":
+            recent_for_research = await self._load_recent_quotes(db)
+            quote_hits = await collect_quotes(
+                ctx.title,
+                ctx.description,
+                avoid_quotes=recent_for_research,
+                max_quotes=8,
+            )
+            for qh in quote_hits:
+                grounded_sources.append({
+                    "title": f"Real Quote ({qh.get('author', 'Unknown')})",
+                    "url": qh.get("url", ""),
+                    "extract": f"\"{qh.get('quote', '')}\" — {qh.get('author', 'Unknown')}",
+                })
         if _is_verbose_dev_logs():
             if grounded_sources:
                 src_lines = [
@@ -862,19 +893,21 @@ class ContentPipeline:
         editorial_guidelines = EditorialMemoryService.get_instance().get_editorial_guidelines()
 
         recent_quotes: list[str] = []
+        candidate_quotes: list[dict[str, str]] = []
         if ctx.reel_format == "quote_reel":
-            try:
-                q_res = await db.execute(
-                    select(DBScript.hook, DBScript.body)
-                    .order_by(DBScript.created_at.desc())
-                    .limit(12)
+            recent_quotes = await self._load_recent_quotes(db)
+            from app.services.research_collector import collect_quotes
+            candidate_quotes = await collect_quotes(
+                ctx.title,
+                ctx.description,
+                avoid_quotes=recent_quotes,
+                max_quotes=12,
+            )
+            if candidate_quotes:
+                await log_manager.broadcast(
+                    f"📜 Fetched {len(candidate_quotes)} real curated quotes online for quote selection.",
+                    agent="ScriptAgent",
                 )
-                for q_hook, q_body in q_res.all():
-                    combined = " / ".join(p.strip() for p in (q_hook, q_body) if p and str(p).strip())
-                    if combined and combined not in recent_quotes:
-                        recent_quotes.append(combined)
-            except Exception:
-                recent_quotes = []
 
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "SCRIPT", "ScriptAgent", provider=compute_config.llm.provider, model=script_model, pipeline_run_id=ctx.pipeline_run_id):
@@ -888,6 +921,7 @@ class ContentPipeline:
                     reel_format=ctx.reel_format,
                     target_duration=ctx.target_duration,
                     avoid_quotes=(recent_quotes or None),
+                    candidate_quotes=(candidate_quotes or None),
                 )
                 if _is_verbose_dev_logs():
                     guidelines_note = f"\nEditorial Guidelines Applied:\n{editorial_guidelines}" if editorial_guidelines else ""
