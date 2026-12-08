@@ -60,13 +60,19 @@ def extract_search_queries(topic: str, description: str = "") -> List[str]:
     return queries[:5]
 
 
-async def collect_grounded_facts(topic: str, description: str = "", max_sources: int = 4) -> List[Dict[str, str]]:
-    """Fetch real Wikipedia summaries for entities in the topic.
+async def collect_grounded_facts(
+    topic: str,
+    description: str = "",
+    max_sources: int = 4,
+    allow_live_network: bool = False,
+) -> List[Dict[str, str]]:
+    """Fetch Wikipedia summaries only when a caller explicitly opts into network access.
 
+    The default is local-only: no outbound request is made unless allow_live_network=True.
     Returns a list of dicts: [{"title": ..., "url": ..., "extract": ...}].
-    Returns [] cleanly if TESTING=1 or if network access is unavailable.
     """
-    if os.getenv("TESTING"):
+    if not allow_live_network or os.getenv("TESTING"):
+        logger.debug("Skipping remote fact sources: live network access was not explicitly enabled.")
         return []
 
     queries = extract_search_queries(topic, description)
@@ -159,12 +165,13 @@ async def collect_quotes(
     max_quotes: int = 12,
     allow_live_network: bool = False,
 ) -> List[Dict[str, str]]:
-    """Fetch curated short quotes from public no-key APIs (DummyJSON + Stoic Quotes).
+    """Fetch curated short quotes only when a caller explicitly opts into live network access.
 
+    The default is local-only: no outbound request is made unless allow_live_network=True.
     Returns [{"quote": ..., "author": ..., "source": ..., "url": ...}].
-    Returns [] cleanly when TESTING is enabled (unless allow_live_network is set) or offline.
     """
-    if os.getenv("TESTING") and not allow_live_network:
+    if not allow_live_network:
+        logger.debug("Skipping remote quote sources: live network access was not explicitly enabled.")
         return []
 
     avoid_norms = [_norm_quote_text(q) for q in (avoid_quotes or []) if _norm_quote_text(q)]
