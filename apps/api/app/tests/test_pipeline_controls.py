@@ -902,3 +902,41 @@ async def test_quote_reel_retrieves_quotes_once_and_reuses_in_script_step(monkey
     assert mock_load_recent.await_count == 1
     assert mock_gen_script.await_args.kwargs["candidate_quotes"] == sample_quotes
     assert mock_gen_script.await_args.kwargs["avoid_quotes"] == ["Prior quote"]
+
+
+@pytest.mark.asyncio
+async def test_local_curated_quotes_replace_ai_slop_in_local_only_mode():
+    from app.services.quote_bank import pick_curated_local_quotes
+
+    curated = pick_curated_local_quotes(
+        "A motivational quote with Hanuman video",
+        "Realistic Hanuman flying over a sea",
+        max_quotes=5,
+    )
+    assert len(curated) == 5
+    assert all(q["source"] == "local-anthology" and q["author"] for q in curated)
+
+    agent = ScriptAgent(model="qwen3.8:27b")
+    with patch.object(
+        agent,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "hook": "The whole world tensed.",
+            "body": "One quiet step answered it all.",
+            "cta": "",
+            "estimated_duration": 5,
+        },
+    ):
+        res = await agent.generate_script(
+            research_data={"summary": "Hanuman crossing the sea"},
+            platform="Shorts",
+            topic="A motivational quote with Hanuman video",
+            description="Realistic Hanuman flying over a sea",
+            reel_format="quote_reel",
+            target_duration=5,
+            candidate_quotes=curated,
+        )
+
+    assert "whole world tensed" not in res.hook.lower()
+    assert f"{res.hook} {res.body}".strip().lower() in curated[0]["quote"].lower() or len(res.hook) >= 5

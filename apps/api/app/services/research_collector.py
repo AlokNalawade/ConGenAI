@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 _STOP_SPLIT_RE = re.compile(r"\b(?:vs\.?|versus|and|or|in|on|the|for|of|to|with|a|an)\b", re.IGNORECASE)
 _GENERIC_QUERY_WORDS = {
     "video", "videos", "short", "shorts", "reel", "reels", "tiktok", "youtube",
-    "motivational", "inspirational", "explainer", "explain", "animated", "animation",
+    "motivational", "inspirational", "quote", "quotes", "caption", "captions",
+    "background", "music", "explainer", "explain", "animated", "animation",
     "realistic", "documentary", "story", "create", "make", "about", "using",
 }
 
@@ -153,9 +154,14 @@ _CLICHE_QUOTE_SUBSTRINGS = (
 )
 
 _THEME_SYNONYMS: Dict[str, tuple[str, ...]] = {
+    "hanuman": ("devotion", "faith", "leap", "limits", "strength", "duty", "courage", "ocean", "fearless"),
     "warrior": ("battle", "fight", "courage", "brave", "fear", "strength", "war", "sword", "stand", "victor"),
+    "warriors": ("battle", "fight", "courage", "brave", "fear", "strength", "war", "sword", "stand", "victor"),
     "rain": ("storm", "weather", "thunder", "endure", "calm", "wait", "patience"),
     "wait": ("patience", "prepare", "ready", "still", "moment", "time", "endure"),
+    "waiting": ("patience", "prepare", "ready", "still", "moment", "time", "endure"),
+    "sea": ("ocean", "leap", "limits", "faith", "storm", "journey"),
+    "ocean": ("sea", "leap", "limits", "faith", "storm", "journey"),
     "discipline": ("habit", "self", "control", "master", "focus", "persistence", "effort", "work"),
     "motivational": ("courage", "strength", "mind", "action", "purpose", "life", "character", "will", "fail", "rise"),
 }

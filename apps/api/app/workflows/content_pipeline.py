@@ -754,6 +754,7 @@ class ContentPipeline:
         agent = ResearchAgent(model=research_model)
 
         from app.services.research_collector import collect_grounded_facts, collect_quotes
+        from app.services.quote_bank import pick_curated_local_quotes
         grounded_sources = await collect_grounded_facts(ctx.title, ctx.description)
         if ctx.reel_format == "quote_reel":
             if not ctx.quotes_fetched:
@@ -765,6 +766,13 @@ class ContentPipeline:
                     avoid_quotes=ctx.recent_quotes,
                     max_quotes=12,
                 )
+                if not ctx.candidate_quotes:
+                    ctx.candidate_quotes = pick_curated_local_quotes(
+                        ctx.title,
+                        ctx.description,
+                        avoid_quotes=ctx.recent_quotes,
+                        max_quotes=12,
+                    )
                 ctx.quotes_fetched = True
             for qh in ctx.candidate_quotes[:8]:
                 grounded_sources.append({
@@ -903,17 +911,26 @@ class ContentPipeline:
                 ctx.recent_quotes = list(recent_quotes)
             if not ctx.quotes_fetched:
                 from app.services.research_collector import collect_quotes
+                from app.services.quote_bank import pick_curated_local_quotes
                 candidate_quotes = await collect_quotes(
                     ctx.title,
                     ctx.description,
                     avoid_quotes=recent_quotes,
                     max_quotes=12,
                 )
+                if not candidate_quotes:
+                    candidate_quotes = pick_curated_local_quotes(
+                        ctx.title,
+                        ctx.description,
+                        avoid_quotes=recent_quotes,
+                        max_quotes=12,
+                    )
                 ctx.candidate_quotes = list(candidate_quotes)
                 ctx.quotes_fetched = True
                 if candidate_quotes:
+                    source_kind = candidate_quotes[0].get("source", "curated")
                     await log_manager.broadcast(
-                        f"📜 Fetched {len(candidate_quotes)} real curated quotes online for quote selection.",
+                        f"📜 Loaded {len(candidate_quotes)} curated quotes ({source_kind}) for quote selection.",
                         agent="ScriptAgent",
                     )
             elif candidate_quotes:

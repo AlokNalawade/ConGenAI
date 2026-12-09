@@ -3,6 +3,39 @@ from app.agents.base import BaseAgent
 from app.core.logging import log_manager
 from app.models.ai_contracts import ScriptResult, validate_ai_response
 import json
+import re
+
+
+_AI_SLOP_QUOTE_MARKERS = (
+    "the whole world",
+    "the world demands",
+    "you don't need the world",
+    "you were not made to",
+    "no one is coming to save you",
+    "work in complete silence",
+    "if not you, then who",
+    "quiet step answered",
+    "silence doesn't break first",
+)
+
+
+def _split_quote_two_lines(quote_text: str) -> tuple[str, str]:
+    """Split a real curated quote cleanly into two balanced visual lines."""
+    clean = " ".join(str(quote_text or "").split()).strip()
+    if not clean:
+        return "", ""
+    # Prefer natural clause punctuation near the middle
+    for sep in (". ", "; ", "—", " - ", ", "):
+        if sep in clean:
+            parts = [p.strip() for p in clean.split(sep, 1)]
+            if len(parts) == 2 and len(parts[0].split()) >= 2 and len(parts[1].split()) >= 2:
+                line1 = parts[0] + ("." if sep == ". " and not parts[0].endswith((".", "!", "?")) else "")
+                return line1, parts[1]
+    words = clean.split()
+    if len(words) <= 3:
+        return clean, ""
+    mid = len(words) // 2
+    return " ".join(words[:mid]), " ".join(words[mid:])
 
 
 class ScriptAgent(BaseAgent):
@@ -83,9 +116,9 @@ Return ONLY valid JSON with the following structure:
                 )
                 if formatted_candidates:
                     quote_rules += (
-                        "\n- REAL CURATED ONLINE QUOTES RETRIEVED FOR THIS TOPIC (STRONGLY PREFER PICKING ONE BELOW):\n"
+                        "\n- CURATED REAL QUOTES FOR THIS TOPIC (REQUIRED — SELECT ONE VERBATIM OR SPLIT CLEANLY):\n"
                         + formatted_candidates
-                        + "\n  Pick the single strongest quote above matching the Topic/Brief (you may split it cleanly across Line 1 'hook' and Line 2 'body', or condense slightly to <= 18 words without losing its authentic voice). Do NOT substitute generic AI clichés when a real quote above fits."
+                        + "\n  Choose the SINGLE best-fitting real quote above for the Topic/User Brief. Copy its exact words cleanly split across 'hook' (Line 1) and 'body' (Line 2) — do NOT invent your own generic motivational cliché when real quotes are listed above."
                     )
             if avoid_quotes:
                 formatted_avoid = "\n".join(f"  - {q}" for q in avoid_quotes[:10])
@@ -133,6 +166,25 @@ Return ONLY valid JSON with the following structure:
             cta_lower = (validated.cta or "").strip().lower()
             if not cta_lower or any(k in cta_lower for k in ("save", "follow", "share", "like", "subscribe", "comment")):
                 validated.cta = ""
+            # Guard against the LLM reverting to synthetic AI slop when curated real quotes exist
+            if candidate_quotes:
+                combined_low = f"{validated.hook} {validated.body}".lower()
+                is_slop = any(marker in combined_low for marker in _AI_SLOP_QUOTE_MARKERS)
+                gen_tokens = set(re.findall(r"[a-z]{3,}", combined_low))
+                matches_curated = any(
+                    len(gen_tokens & set(re.findall(r"[a-z]{3,}", str(cq.get("quote", "")).lower()))) >= max(
+                        2, min(4, len(str(cq.get("quote", "")).split()) // 2)
+                    )
+                    for cq in candidate_quotes
+                    if cq.get("quote")
+                )
+                if is_slop or (not matches_curated and not (description and "quote" in description.lower() and '"' in description)):
+                    chosen = next((cq for cq in candidate_quotes if cq.get("quote")), None)
+                    if chosen:
+                        l1, l2 = _split_quote_two_lines(chosen["quote"])
+                        if l1:
+                            validated.hook = l1
+                            validated.body = l2
             total_text = f"{validated.hook} {validated.body} {validated.cta}".strip()
             validated.word_count = len(total_text.split())
         if target_duration and target_duration > 0:

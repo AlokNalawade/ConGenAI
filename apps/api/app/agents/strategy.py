@@ -54,10 +54,11 @@ Return ONLY valid JSON with the following structure:
             )
         if reel_format == "quote_reel":
             directives += (
-                "\nREEL FORMAT: TIMELESS MOTIVATIONAL QUOTE REEL (TEXT-ONLY OVER ATMOSPHERIC CINEMA)\n"
-                "- Plan a profound, universally relatable 2-line stoic/mindset quote (on courage, discipline, urgency, or self-mastery) paired with slow-motion dark atmosphere.\n"
+                "\nREEL FORMAT: TIMELESS QUOTE REEL (TEXT-ONLY OVER CINEMATIC VISUALS)\n"
+                "- Pair an authentic, memorable 2-line quote matched to the exact theme and mood of the topic (heroic, devotional, stoic, or inspiring as requested) with cohesive slow-motion visuals.\n"
+                "- Prefer real timeless wisdom from retrieved sources/quotes over generic self-help clichés ('the world tensed', 'you were not made to', 'work in silence').\n"
                 "- NEVER write quote text that describes visual props in the scene (e.g., never mention 'blades', 'armor', 'chainmail', 'rain', 'ridge' in the quote itself), and NEVER propose social CTAs like 'Save this' or 'Follow'.\n"
-                "- Keep format_guidelines focused on centered crisp uppercase quote typography and atmospheric dark visuals.\n"
+                "- Keep format_guidelines focused on centered crisp uppercase quote typography and atmospheric visuals matching the topic.\n"
             )
         if visual_style:
             directives += f"\nLOCKED VISUAL STYLE (DO NOT OVERRIDE OR CONTRADICT): {visual_style}\n"
