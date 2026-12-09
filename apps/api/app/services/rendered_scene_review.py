@@ -22,7 +22,7 @@ class RenderedSceneReviewService:
     def __init__(self, model: Optional[str] = None):
         self.model = (model or settings.VISION_QA_MODEL or settings.DEFAULT_MODEL).strip()
         self.timeout = float(settings.VISION_QA_TIMEOUT_SECONDS)
-        self.threshold = 58.0
+        self.threshold = 60.0
 
     async def review_clip(
         self,
@@ -72,7 +72,7 @@ class RenderedSceneReviewService:
                 "Be practical for a 5B video model: PASS (score 60+) whenever the main subject/setting matches the intent. "
                 "Do NOT fail for missing micro-details, exact window/object geometry (e.g. round vs hexagonal glass), subtle swirl patterns, "
                 "subtle motion, or elements physically out of frame for that camera angle (e.g. rear exterior engines during a forward cockpit shot). "
-                "Fail (score below 58) ONLY for major subject mismatch, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
+                "Fail (score below 60) ONLY for major subject mismatch, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
                 "If failed, provide a standalone, simple 20-35 word concrete repair_prompt with ONE subject, ONE setting, and ONE clear camera action (no impossible multi-angle details). "
                 "Return ONLY JSON with keys score, passed, summary, issues (array), repair_prompt.\n"
                 f"Frame labels: {json.dumps(labels)}\n"

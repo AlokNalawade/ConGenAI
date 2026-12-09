@@ -756,14 +756,17 @@ class ContentPipeline:
         from app.services.research_collector import collect_grounded_facts, collect_quotes
         grounded_sources = await collect_grounded_facts(ctx.title, ctx.description)
         if ctx.reel_format == "quote_reel":
-            recent_for_research = await self._load_recent_quotes(db)
-            quote_hits = await collect_quotes(
-                ctx.title,
-                ctx.description,
-                avoid_quotes=recent_for_research,
-                max_quotes=8,
-            )
-            for qh in quote_hits:
+            if not ctx.quotes_fetched:
+                if not ctx.recent_quotes:
+                    ctx.recent_quotes = await self._load_recent_quotes(db)
+                ctx.candidate_quotes = await collect_quotes(
+                    ctx.title,
+                    ctx.description,
+                    avoid_quotes=ctx.recent_quotes,
+                    max_quotes=12,
+                )
+                ctx.quotes_fetched = True
+            for qh in ctx.candidate_quotes[:8]:
                 grounded_sources.append({
                     "title": f"Real Quote ({qh.get('author', 'Unknown')})",
                     "url": qh.get("url", ""),
@@ -892,20 +895,30 @@ class ContentPipeline:
         from app.services.editorial_memory import EditorialMemoryService
         editorial_guidelines = EditorialMemoryService.get_instance().get_editorial_guidelines()
 
-        recent_quotes: list[str] = []
-        candidate_quotes: list[dict[str, str]] = []
+        recent_quotes: list[str] = list(ctx.recent_quotes or [])
+        candidate_quotes: list[dict[str, str]] = list(ctx.candidate_quotes or [])
         if ctx.reel_format == "quote_reel":
-            recent_quotes = await self._load_recent_quotes(db)
-            from app.services.research_collector import collect_quotes
-            candidate_quotes = await collect_quotes(
-                ctx.title,
-                ctx.description,
-                avoid_quotes=recent_quotes,
-                max_quotes=12,
-            )
-            if candidate_quotes:
+            if not recent_quotes:
+                recent_quotes = await self._load_recent_quotes(db)
+                ctx.recent_quotes = list(recent_quotes)
+            if not ctx.quotes_fetched:
+                from app.services.research_collector import collect_quotes
+                candidate_quotes = await collect_quotes(
+                    ctx.title,
+                    ctx.description,
+                    avoid_quotes=recent_quotes,
+                    max_quotes=12,
+                )
+                ctx.candidate_quotes = list(candidate_quotes)
+                ctx.quotes_fetched = True
+                if candidate_quotes:
+                    await log_manager.broadcast(
+                        f"📜 Fetched {len(candidate_quotes)} real curated quotes online for quote selection.",
+                        agent="ScriptAgent",
+                    )
+            elif candidate_quotes:
                 await log_manager.broadcast(
-                    f"📜 Fetched {len(candidate_quotes)} real curated quotes online for quote selection.",
+                    f"📜 Reusing {len(candidate_quotes)} curated quotes retrieved during research.",
                     agent="ScriptAgent",
                 )
 
@@ -1800,18 +1813,10 @@ class ContentPipeline:
                 )
                 if not review.get("passed"):
                     correction = (review.get("repair_prompt") or "").strip()
-                    initial_score = float(review.get("score") or 0.0)
                     if not correction:
-                        if initial_score >= 35.0:
-                            await log_manager.broadcast(
-                                f"⚠️ Scene {sc_num}: keeping rendered clip ({initial_score:.0f}/100) despite minor review notes: {review.get('summary', '')}",
-                                agent="RenderedSceneReview",
-                            )
-                            reviewed_paths.append(current_path)
-                            previous_path = current_path
-                            continue
                         raise RuntimeError(
-                            f"Rendered scene review rejected Scene {sc_num} cleanly with no repair prompt: "
+                            f"Rendered scene review rejected Scene {sc_num} with no repair prompt "
+                            f"({float(review.get('score') or 0.0):.0f}/100): "
                             f"{review.get('summary', 'visual mismatch')}"
                         )
 
@@ -1890,49 +1895,38 @@ class ContentPipeline:
                         previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
                     )
                     retry_score = float(retry_review.get("score") or 0.0)
-                    use_retry = bool(retry_review.get("passed")) or retry_score >= initial_score
-                    best_score = retry_score if use_retry else initial_score
-                    best_review = retry_review if use_retry else review
-
-                    if not best_review.get("passed"):
-                        if best_score >= 35.0:
-                            await log_manager.broadcast(
-                                f"⚠️ Scene {sc_num}: keeping best rendered clip ({best_score:.0f}/100) after retry — review or regenerate in HITL if desired: {best_review.get('summary', '')}",
-                                agent="RenderedSceneReview",
-                            )
-                        else:
-                            raise RuntimeError(
-                                f"Scene {sc_num} failed rendered-scene review after selective retry ({best_score:.0f}/100): "
-                                f"{best_review.get('summary', 'visual mismatch')}"
-                            )
-
-                    if use_retry:
-                        old_path = current_path
-                        data["video_path"] = retry_path
-                        data["video_prompt"] = repaired_prompt
-                        data["video_seed"] = retry_seed
-                        current_path = retry_path
-                        if old_path and old_path != retry_path and os.path.isfile(old_path):
-                            try:
-                                os.remove(old_path)
-                            except OSError:
-                                pass
-                        if data.get("scene_id"):
-                            db.add(DBAsset(
-                                content_id=ctx.content_id, scene_id=data["scene_id"],
-                                pipeline_run_id=ctx.pipeline_run_id, asset_type="scene_video",
-                                path=retry_path, filename=os.path.basename(retry_path), mime_type="video/mp4",
-                                duration=float(data.get("duration") or 5.0), provider="wan-diffusers",
-                                model=service.model_id, prompt=repaired_prompt, seed=retry_seed,
-                                status="completed", metadata_json={"rendered_scene_review_retry": True},
-                            ))
-                            await db.commit()
-                    else:
+                    if not retry_review.get("passed"):
                         if retry_path and retry_path != current_path and os.path.isfile(retry_path):
                             try:
                                 os.remove(retry_path)
                             except OSError:
                                 pass
+                        raise RuntimeError(
+                            f"Scene {sc_num} still fails rendered-scene review after selective retry "
+                            f"({retry_score:.0f}/100): "
+                            f"{retry_review.get('summary', 'visual mismatch')}"
+                        )
+
+                    old_path = current_path
+                    data["video_path"] = retry_path
+                    data["video_prompt"] = repaired_prompt
+                    data["video_seed"] = retry_seed
+                    current_path = retry_path
+                    if old_path and old_path != retry_path and os.path.isfile(old_path):
+                        try:
+                            os.remove(old_path)
+                        except OSError:
+                            pass
+                    if data.get("scene_id"):
+                        db.add(DBAsset(
+                            content_id=ctx.content_id, scene_id=data["scene_id"],
+                            pipeline_run_id=ctx.pipeline_run_id, asset_type="scene_video",
+                            path=retry_path, filename=os.path.basename(retry_path), mime_type="video/mp4",
+                            duration=float(data.get("duration") or 5.0), provider="wan-diffusers",
+                            model=service.model_id, prompt=repaired_prompt, seed=retry_seed,
+                            status="completed", metadata_json={"rendered_scene_review_retry": True},
+                        ))
+                        await db.commit()
                 reviewed_paths.append(current_path)
                 previous_path = current_path
             scene_video_paths = reviewed_paths

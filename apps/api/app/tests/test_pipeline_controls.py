@@ -777,9 +777,12 @@ async def test_quote_reel_anti_cliche_and_avoid_quotes():
 
 
 @pytest.mark.asyncio
-async def test_collect_quotes_filters_cliches_and_feeds_script_agent():
+async def test_collect_quotes_filters_cliches_and_feeds_script_agent(monkeypatch):
     from unittest.mock import MagicMock
+    from app.core.config import settings
     from app.services.research_collector import collect_quotes
+
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_QUOTES", True)
 
     dummy_payload = {
         "quotes": [
@@ -834,3 +837,68 @@ async def test_collect_quotes_filters_cliches_and_feeds_script_agent():
     _, prompt = mock_run.call_args.args[:2]
     assert "He who conquers himself is the mightiest warrior." in prompt
     assert "Confucius" in prompt
+
+
+@pytest.mark.asyncio
+async def test_external_research_and_quotes_opt_in_local_only_default(monkeypatch):
+    from app.core.config import settings
+    from app.services.research_collector import collect_grounded_facts, collect_quotes
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_RESEARCH", False)
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_QUOTES", False)
+
+    with patch("app.services.research_collector.httpx.AsyncClient") as client_cls:
+        facts = await collect_grounded_facts("Aztec Empire", "History of Tenochtitlan")
+        quotes = await collect_quotes("Warriors waiting in rain")
+
+    assert facts == []
+    assert quotes == []
+    client_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_quote_reel_retrieves_quotes_once_and_reuses_in_script_step(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+    from app.models.ai_contracts import ResearchResult, ScriptResult
+    from app.workflows.workflow_context import WorkflowContext
+
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_QUOTES", True)
+
+    sample_quotes = [
+        {"quote": "Still water runs deeper than any storm.", "author": "Proverb", "source": "dummyjson", "url": "https://dummyjson.com/quotes"}
+    ]
+    mock_db = AsyncMock()
+    mock_db.add = MagicMock()
+    pipeline = ContentPipeline(
+        model_manager=ModelManager.for_profile("5090"),
+        model_router=ModelRouter.for_profile("5090"),
+    )
+    ctx = WorkflowContext(
+        content_id=uuid.uuid4(),
+        title="Motivational quote of warriors waiting",
+        description="motivational video",
+        reel_format="quote_reel",
+        target_duration=10,
+        enable_voice=False,
+    )
+
+    with (
+        patch("app.workflows.content_pipeline.update_workflow_state", new_callable=AsyncMock),
+        patch.object(pipeline, "_update_job_progress", new_callable=AsyncMock),
+        patch.object(pipeline, "_load_recent_quotes", new_callable=AsyncMock, return_value=["Prior quote"]) as mock_load_recent,
+        patch.object(pipeline.model_manager, "ensure_loaded", new_callable=AsyncMock),
+        patch("app.services.research_collector.collect_grounded_facts", new_callable=AsyncMock, return_value=[]),
+        patch("app.services.research_collector.collect_quotes", new_callable=AsyncMock, return_value=sample_quotes) as mock_collect_quotes,
+        patch("app.workflows.content_pipeline.ResearchAgent.research_topic", new_callable=AsyncMock, return_value=ResearchResult(summary="Ok", key_points=[])),
+        patch("app.workflows.content_pipeline.ScriptAgent.generate_script", new_callable=AsyncMock, return_value=ScriptResult(hook="Still water runs deeper", body="than any storm.", cta="", estimated_duration=10)) as mock_gen_script,
+        patch("app.workflows.content_pipeline.AgentTracker", return_value=MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock())),
+    ):
+        await pipeline._run_research_step(ctx, mock_db)
+        await pipeline._run_script_step(ctx, mock_db)
+
+    assert mock_collect_quotes.await_count == 1
+    assert mock_load_recent.await_count == 1
+    assert mock_gen_script.await_args.kwargs["candidate_quotes"] == sample_quotes
+    assert mock_gen_script.await_args.kwargs["avoid_quotes"] == ["Prior quote"]

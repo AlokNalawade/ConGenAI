@@ -84,3 +84,104 @@ async def test_rendered_scene_review_soft_threshold_calibration(tmp_path):
     assert result["score"] == 64.0
     sent_prompt = client.post.call_args.kwargs["json"]["messages"][0]["content"]
     assert "Do NOT fail for missing micro-details" in sent_prompt
+    assert "Fail (score below 60)" in sent_prompt
+
+
+@pytest.mark.asyncio
+async def test_rendered_scene_review_threshold_aligned_at_60(tmp_path):
+    clip = tmp_path / "scene.mp4"
+    clip.write_bytes(b"local-test-video")
+    frames = []
+    for name in ("open.jpg", "middle.jpg", "end.jpg"):
+        path = tmp_path / name
+        path.write_bytes(b"fake-frame")
+        frames.append(str(path))
+
+    reviewer = RenderedSceneReviewService(model="qwen3.8:27b")
+    assert reviewer.threshold == 60.0
+
+    for raw_score, expected_passed in ((59, False), (60, True)):
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"message": {"content": json.dumps({
+            "score": raw_score,
+            "passed": True,
+            "summary": "Boundary check",
+            "issues": [],
+            "repair_prompt": "",
+        })}}
+        response.raise_for_status = MagicMock()
+        client = AsyncMock()
+        client.post.return_value = response
+        with (
+            patch("app.services.rendered_scene_review.extract_video_frame", side_effect=frames),
+            patch("app.services.rendered_scene_review.httpx.AsyncClient") as client_cls,
+        ):
+            client_cls.return_value.__aenter__.return_value = client
+            res = await reviewer.review_clip(str(clip), 1, "Action", "Visual action")
+        assert res["score"] == float(raw_score)
+        assert res["passed"] is expected_passed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_review", [None, {"passed": False, "score": 52.0, "summary": "Still off-context", "issues": ["mismatch"], "repair_prompt": ""}])
+async def test_wan_render_fails_closed_when_rendered_scene_review_fails(tmp_path, monkeypatch, second_review):
+    import uuid
+    from app.core.config import settings
+    from app.core.model_manager import ModelManager
+    from app.core.model_router import ModelRouter
+    from app.models.ai_contracts import Scene, ScenePlan
+    from app.workflows.content_pipeline import ContentPipeline
+    from app.workflows.workflow_context import WorkflowContext
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(settings, "ENABLE_RENDERED_SCENE_REVIEW", True)
+
+    scene_clip = tmp_path / "scene1.mp4"
+    scene_clip.write_bytes(b"rendered-clip-bytes" * 100)
+    retry_clip = tmp_path / "scene1_retry.mp4"
+    retry_clip.write_bytes(b"retry-clip-bytes" * 100)
+
+    first_review = (
+        {"passed": False, "score": 45.0, "summary": "Off-context scene", "issues": ["wrong subject"], "repair_prompt": ""}
+        if second_review is None
+        else {"passed": False, "score": 45.0, "summary": "Off-context scene", "issues": ["wrong subject"], "repair_prompt": "Show one warrior in rain"}
+    )
+    reviews = [first_review] + ([second_review] if second_review is not None else [])
+
+    pipeline = ContentPipeline(
+        model_manager=ModelManager.for_profile("5090"),
+        model_router=ModelRouter.for_profile("5090"),
+    )
+    ctx = WorkflowContext(
+        content_id=uuid.uuid4(),
+        title="Warrior in rain",
+        platform="Reels",
+        enable_voice=False,
+        enable_sfx=False,
+        enable_text=False,
+        scene_plan=ScenePlan(scenes=[
+            Scene(scene_number=1, duration=5.0, narration="", visual_description="Warrior", visual_prompt="Warrior standing in rain", narrative_beat="hook"),
+        ]),
+        scene_assets={
+            1: {"duration": 5.0, "visual_prompt": "Warrior standing in rain", "narration": ""},
+        },
+    )
+    mock_db = AsyncMock()
+    fake_service = MagicMock()
+    fake_service.model_id = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+    fake_service.scene_cooldown_seconds = 0
+    fake_service.generate = AsyncMock(side_effect=[{"path": str(scene_clip), "width": 704, "height": 1280}, {"path": str(retry_clip), "width": 704, "height": 1280}])
+    fake_video_agent = MagicMock()
+    fake_video_agent.service.mux_audio = MagicMock(side_effect=[str(scene_clip), str(retry_clip)])
+
+    with (
+        patch("app.services.wan_service.WanVideoService", return_value=fake_service),
+        patch("app.workflows.content_pipeline.VideoAgent", return_value=fake_video_agent),
+        patch("app.workflows.content_pipeline.ensure_not_cancelled", new_callable=AsyncMock),
+        patch("app.workflows.content_pipeline.AgentTracker", return_value=MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock())),
+        patch.object(pipeline, "_update_job_progress", new_callable=AsyncMock),
+        patch("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", new_callable=AsyncMock, side_effect=reviews),
+    ):
+        with pytest.raises(RuntimeError, match="Scene 1"):
+            await pipeline._run_wan_render_step(ctx, mock_db)

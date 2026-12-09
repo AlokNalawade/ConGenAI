@@ -60,13 +60,26 @@ def extract_search_queries(topic: str, description: str = "") -> List[str]:
     return queries[:5]
 
 
-async def collect_grounded_facts(topic: str, description: str = "", max_sources: int = 4) -> List[Dict[str, str]]:
-    """Fetch real Wikipedia summaries for entities in the topic.
+async def collect_grounded_facts(
+    topic: str,
+    description: str = "",
+    max_sources: int = 4,
+    allow_external: Optional[bool] = None,
+) -> List[Dict[str, str]]:
+    """Fetch real Wikipedia summaries for entities in the topic when opted in.
 
     Returns a list of dicts: [{"title": ..., "url": ..., "extract": ...}].
-    Returns [] cleanly if TESTING=1 or if network access is unavailable.
+    Returns [] cleanly when external research is disabled (default), TESTING=1,
+    or network access is unavailable.
     """
-    if os.getenv("TESTING"):
+    from app.core.config import settings
+
+    if allow_external is None:
+        enabled = bool(getattr(settings, "ALLOW_EXTERNAL_RESEARCH", False))
+    else:
+        enabled = bool(allow_external)
+
+    if not enabled or (os.getenv("TESTING") and allow_external is not True):
         return []
 
     queries = extract_search_queries(topic, description)
@@ -158,13 +171,22 @@ async def collect_quotes(
     avoid_quotes: Optional[List[str]] = None,
     max_quotes: int = 12,
     allow_live_network: bool = False,
+    allow_external: Optional[bool] = None,
 ) -> List[Dict[str, str]]:
-    """Fetch curated short quotes from public no-key APIs (DummyJSON + Stoic Quotes).
+    """Fetch curated short quotes from public no-key APIs when opted in.
 
     Returns [{"quote": ..., "author": ..., "source": ..., "url": ...}].
-    Returns [] cleanly when TESTING is enabled (unless allow_live_network is set) or offline.
+    Returns [] cleanly when external quote retrieval is disabled (default),
+    TESTING is enabled without allow_live_network/allow_external, or offline.
     """
-    if os.getenv("TESTING") and not allow_live_network:
+    from app.core.config import settings
+
+    if allow_external is None:
+        enabled = bool(getattr(settings, "ALLOW_EXTERNAL_QUOTES", False))
+    else:
+        enabled = bool(allow_external)
+
+    if not enabled or (os.getenv("TESTING") and not allow_live_network and allow_external is not True):
         return []
 
     avoid_norms = [_norm_quote_text(q) for q in (avoid_quotes or []) if _norm_quote_text(q)]

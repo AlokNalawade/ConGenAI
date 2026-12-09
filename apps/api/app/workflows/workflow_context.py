@@ -44,6 +44,9 @@ class WorkflowContext:
     thumbnails: List[Dict[str, Any]] = field(default_factory=list)
     visual_dna_pack: Optional[str] = None
     broll_assets: Dict[int, str] = field(default_factory=dict)
+    candidate_quotes: List[Dict[str, str]] = field(default_factory=list)
+    recent_quotes: List[str] = field(default_factory=list)
+    quotes_fetched: bool = False
     
     # Audit & Diagnostics
     logs: List[str] = field(default_factory=list)
