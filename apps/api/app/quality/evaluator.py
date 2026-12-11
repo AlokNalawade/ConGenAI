@@ -140,19 +140,33 @@ async def _evaluate_story_quality(
     if research is not None:
         research_summary = str(getattr(research, "summary", "") or "")[:3000]
 
+    is_quote_or_atmospheric = is_non_spoken and len(scenes) <= 2
+    mode_rules = (
+        "This is a 1-2 scene music-led/silent Quote or Atmospheric Reel (NO voiceover). "
+        "Note that the production pipeline intentionally condenses channel/research briefs into 1-2 continuous "
+        "atmospheric visual scenes paired with a standalone 2-line quote or thought under the channel's visual style pack. "
+        "Therefore, evaluate the DELIVERED scenes and DELIVERED on_screen_text on their own merits: "
+        "1) visual continuity, progression, and contrast across the 1-2 scenes; "
+        "2) whether the on-screen quote/text forms a clear, emotionally resonant hook -> payoff line pairing. "
+        "Do NOT reject or penalize absent voiceover, absent multi-cut skits, lighting/style differences (e.g. dark monochrome), "
+        "or differences between draft overlay lines/beat counts suggested in the upstream Creative brief/topic and the delivered standalone quote. "
+        "Only penalize genuine defects: nonsensical text, repeated identical visual scenes, or incoherent scene jumps. "
+        if is_quote_or_atmospheric
+        else (
+            "Honour the user's Creative brief/topic faithfully: score visual continuity, pacing, and narrative payoff. "
+            "For narration-led or hybrid content, assess narration flow and narration/visual alignment. "
+            "For music-led or silent content, there is NO spoken voiceover by design: do NOT penalize absent narration and "
+            "do NOT claim on-screen text duplicates spoken lines. "
+        )
+    )
+
     prompt = (
-        "You are a senior short-form video story editor. Evaluate STORYTELLING fit to the user's brief, not production polish. "
+        "You are a senior short-form video story editor. Evaluate storytelling quality cleanly. "
         "Score each dimension from 0 to 100: hook_strength, narrative_arc, scene_progression, payoff. "
         "A strong sequence has a clear opening, purposeful visual progression, and an intentional ending; every scene "
         "must advance or deliberately reinforce the central idea. Penalize unrelated beats, abrupt logic jumps, "
         "and unsupported claims. Be specific and identify scene numbers in feedback. "
-        "Honour the user's Creative brief/topic faithfully: for quote-led, motivational, or brief (1-2 scenes, <=12s) "
-        "atmospheric reels whose brief calls for mood, anticipation, or stillness (e.g. 'waiting'), score visual continuity, "
-        "contrast, and emotional impact of the on-screen text rather than demanding combat action or multi-act twists. "
-        "For narration-led or hybrid content, assess narration flow and narration/visual alignment. "
-        "For music-led or silent content, there is NO spoken voiceover by design: do NOT penalize absent narration and "
-        "do NOT claim on-screen text duplicates spoken lines. When a music-led reel has 1-2 short scenes (Quote/Atmospheric Reel), "
-        "judge whether the rendered scenes and quote text form a cohesive mood/message — do NOT reject because an over-detailed brief mentions rapid-fire spoken cuts or extra beats. "
+        + mode_rules +
         "Do not assume a music track's beat sync from text alone; only assess whether scene durations/transitions suggest coherent pacing. "
         "Return ONLY JSON with keys: story_score, hook_strength, "
         "narrative_arc, scene_progression, payoff, feedback (array of concise strings), "

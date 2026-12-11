@@ -19,6 +19,23 @@ _AI_SLOP_QUOTE_MARKERS = (
 )
 
 
+def _brief_has_explicit_quote_or_overlay(description: Optional[str]) -> bool:
+    """Detect whether a user/channel brief already supplies explicit quote or overlay lines."""
+    desc = str(description or "").strip()
+    if not desc:
+        return False
+    desc_lower = desc.lower()
+    quoted_segments = [
+        m.strip() for m in re.findall(r'["\']([^"\']{8,140})["\']', desc)
+        if len(m.strip().split()) >= 3
+    ]
+    has_overlay_directive = any(
+        marker in desc_lower
+        for marker in ("text overlay", "on-screen text", "on screen text", "ends on", "line 1", "line 2", "quote:")
+    )
+    return bool(quoted_segments and (has_overlay_directive or "quote" in desc_lower or len(quoted_segments) >= 2))
+
+
 def _split_quote_two_lines(quote_text: str) -> tuple[str, str]:
     """Split a real curated quote cleanly into two balanced visual lines."""
     clean = " ".join(str(quote_text or "").split()).strip()
@@ -95,6 +112,7 @@ Return ONLY valid JSON with the following structure:
                 "Use a stark, memorable imperative addressed directly to craft, mastery, or endurance.",
                 "Use an unsentimental observation about price, patience, or unseen preparation.",
             ])
+            explicit_brief_quote = _brief_has_explicit_quote_or_overlay(description)
             quote_rules = (
                 f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
                 "- Write ONE original, vivid 2-line quote specifically rooted in the Topic and User Brief (6-16 words total across hook + body).\n"
@@ -105,10 +123,15 @@ Return ONLY valid JSON with the following structure:
                 "- Vary sentence syntax and imagery from generic hustle slogans, while keeping the words crisp enough to read in seconds.\n"
                 "- CRITICAL: Do NOT narrate background props/weather (NEVER use words like 'blades', 'ridge', 'armor', 'chainmail', 'rain', 'spear', 'helmet', 'mud', or 'fog' inside hook or body — let the visuals show the scene while the quote captures its meaning).\n"
                 "- Put Line 1 in 'hook', Line 2 (the punchline/turn) in 'body', and set 'cta' to \"\" (EMPTY STRING — NEVER write 'Save this.' or social CTAs).\n"
-                "- If the User Brief supplies an explicit quote verbatim, use that exact quote.\n"
+                "- If the User Brief supplies an explicit quote or on-screen overlay text verbatim, use/adapt those exact lines.\n"
                 f"- Set \"estimated_duration\": {q_dur}."
             )
-            if candidate_quotes:
+            if explicit_brief_quote:
+                quote_rules += (
+                    "\n- BRIEF OVERLAY LOCK: The User Brief specifies explicit on-screen text/quote lines. "
+                    "Honor those exact lines/thesis cleanly split across 'hook' (Line 1) and 'body' (Line 2) instead of substituting an unrelated canned quote."
+                )
+            elif candidate_quotes:
                 formatted_candidates = "\n".join(
                     f"  {idx}. \"{c.get('quote', '')}\" — {c.get('author', 'Unknown')}"
                     for idx, c in enumerate(candidate_quotes[:10], 1)
@@ -167,7 +190,8 @@ Return ONLY valid JSON with the following structure:
             if not cta_lower or any(k in cta_lower for k in ("save", "follow", "share", "like", "subscribe", "comment")):
                 validated.cta = ""
             # Guard against the LLM reverting to synthetic AI slop when curated real quotes exist
-            if candidate_quotes:
+            # (unless the brief itself supplied explicit quote/overlay lines).
+            if candidate_quotes and not explicit_brief_quote:
                 combined_low = f"{validated.hook} {validated.body}".lower()
                 is_slop = any(marker in combined_low for marker in _AI_SLOP_QUOTE_MARKERS)
                 gen_tokens = set(re.findall(r"[a-z]{3,}", combined_low))

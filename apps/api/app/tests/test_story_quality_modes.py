@@ -180,3 +180,100 @@ async def test_brief_music_led_quote_reel_allows_human_review_above_floor(tmp_pa
             audio_mode="music-led",
         )
     assert failed_res.passed is False
+
+
+@pytest.mark.asyncio
+async def test_quote_reel_story_qa_evaluates_delivered_scenes_without_penalizing_brief_drift():
+    import json
+    from unittest.mock import MagicMock
+
+    payload = {"message": {"content": json.dumps({
+        "story_score": 82,
+        "hook_strength": 84,
+        "narrative_arc": 80,
+        "scene_progression": 82,
+        "payoff": 82,
+        "feedback": [],
+        "suggestions": [],
+    })}}
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = payload
+    response.raise_for_status = MagicMock()
+    client = AsyncMock()
+    client.post.return_value = response
+
+    plan = ScenePlan(scenes=[
+        Scene(
+            scene_number=1,
+            duration=4,
+            narration="",
+            visual_description="Tight dark monochrome close-up of a man's thumb hovering over a dim phone screen.",
+            visual_prompt="Dark monochrome close-up, man hesitating over phone",
+            onscreen_text="DO NOT PRAY FOR AN EASY LIFE",
+        ),
+        Scene(
+            scene_number=2,
+            duration=5,
+            narration="",
+            visual_description="Same room easing warmer as he sets the phone down and exhales calmly.",
+            visual_prompt="Same man exhaling calmly in subtle warm light",
+            onscreen_text="PRAY FOR THE STRENGTH TO ENDURE A DIFFICULT ONE",
+        ),
+    ])
+    with patch("app.quality.evaluator.httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value = client
+        result = await _REAL_EVALUATE_STORY_QUALITY(
+            None,
+            plan,
+            "The 'Strong Silent Type'. Text overlay: 'You don't need to be unbothered.' Voiceover (calm) + three beats.",
+            None,
+            audio_mode="music-led",
+        )
+
+    assert result["enabled"] is True
+    assert result["score"] == 82.0
+    sent_prompt = client.post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "DELIVERED scenes and DELIVERED on_screen_text" in sent_prompt
+    assert "Do NOT reject or penalize absent voiceover" in sent_prompt
+
+
+@pytest.mark.asyncio
+async def test_script_agent_honors_explicit_brief_overlay_instead_of_overwriting_with_curated_quote():
+    import json
+    from app.agents.script import ScriptAgent
+
+    agent = ScriptAgent(model="test-model")
+    captured = {}
+
+    async def _fake_run(system_prompt, user_prompt, json_mode=True, temperature=None):
+        captured["user_prompt"] = user_prompt
+        return json.dumps({
+            "hook": "You don't need to be unbothered. You need to be processed.",
+            "body": "Silence isn't strength. It's a debt you keep compounding.",
+            "cta": "",
+            "estimated_duration": 9,
+            "word_count": 19,
+        })
+
+    agent.run = _fake_run
+    brief = (
+        "Slow zoom on a man in a dim room staring at his phone. "
+        "Text overlay: 'You don't need to be unbothered. You need to be processed.' "
+        "Ends on a single line: 'Silence isn't strength. It's a debt you keep compounding.'"
+    )
+    res = await agent.generate_script(
+        research_data={"summary": "Psychological avoidance thesis."},
+        platform="Reels",
+        topic="The 'Strong Silent Type' Is Just a Coping Mechanism",
+        description=brief,
+        reel_format="quote_reel",
+        target_duration=9,
+        candidate_quotes=[{"quote": "Do not pray for an easy life; pray for strength.", "author": "Bruce Lee"}],
+    )
+
+    assert "BRIEF OVERLAY LOCK" in captured["user_prompt"]
+    assert "CURATED REAL QUOTES" not in captured["user_prompt"]
+    assert "unbothered" in res.hook.lower()
+    assert "compounding" in res.body.lower()
+
