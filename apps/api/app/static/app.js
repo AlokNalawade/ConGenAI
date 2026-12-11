@@ -796,6 +796,12 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
     const metadataJson = buildIdeaMetadata(type);
     
     const channelId = document.getElementById('ideaChannelId')?.value || null;
+    const videoCount = Math.max(1, Math.min(50, parseInt(document.getElementById('ideaVideoCount')?.value || '1', 10) || 1));
+
+    if (videoCount > 1) {
+        await submitEndToEnd();
+        return;
+    }
     
     try {
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
@@ -852,8 +858,65 @@ async function submitEndToEnd() {
     }
 
     const channelId = document.getElementById('ideaChannelId')?.value || null;
+    const videoCount = Math.max(1, Math.min(50, parseInt(document.getElementById('ideaVideoCount')?.value || '1', 10) || 1));
+    const cooldownMin = parseFloat(document.getElementById('ideaCooldownMin')?.value || '3');
+    const cooldownSecs = Math.max(0, Math.round((Number.isFinite(cooldownMin) ? cooldownMin : 3) * 60));
+    const mRes = document.getElementById('modelResearch')?.value;
+    const mScr = document.getElementById('modelScript')?.value;
+    const mScn = document.getElementById('modelScene')?.value;
+    const modelOverrides = {};
+    if (mRes) modelOverrides.research = mRes;
+    if (mScr) modelOverrides.script = mScr;
+    if (mScn) modelOverrides.scene = mScn;
     
     try {
+        if (videoCount > 1) {
+            let batchRes;
+            if (channelId) {
+                const topicHint = [title, desc].filter(Boolean).join(' — ') || null;
+                batchRes = await fetch(`${API_BASE}/channels/${channelId}/generate-batch`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        count: videoCount,
+                        cooldown_seconds: cooldownSecs,
+                        topic_hint: topicHint,
+                        model_overrides: Object.keys(modelOverrides).length ? modelOverrides : null,
+                    }),
+                });
+            } else {
+                batchRes = await fetch(`${API_BASE}/batch`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        topic: title,
+                        description: desc || null,
+                        count: videoCount,
+                        cooldown_seconds: cooldownSecs,
+                        platforms: [platform],
+                        content_type: type,
+                        target_duration: targetDuration,
+                        metadata_json: metadataJson,
+                        model_overrides: Object.keys(modelOverrides).length ? modelOverrides : null,
+                    }),
+                });
+            }
+            if (!batchRes.ok) {
+                const err = await batchRes.json().catch(() => ({}));
+                throw new Error(err.detail || 'Failed to schedule batch');
+            }
+            const batchData = await batchRes.json();
+            toggleModal('ideaModal');
+            document.getElementById('ideaForm').reset();
+            onIdeaDurationChange('');
+            switchTab(document.getElementById('nav-dashboard'), 'dashboard');
+            fetchPipeline();
+            if (typeof addLogLine === 'function') {
+                addLogLine(`[Batch] Scheduled ${batchData.count} distinct videos with ${cooldownSecs}s GPU cooldown between videos.`, 'system');
+            }
+            return;
+        }
+
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -1202,7 +1265,7 @@ async function loadChannelsView() {
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;">
                 <button onclick="openChannelBatchModal('${ch.id}')" style="flex:1;padding:9px 12px;border-radius:10px;border:none;background:linear-gradient(135deg,#6c5ce7,#00b894);color:#fff;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
-                    <i class="ri-moon-clear-line"></i> Schedule Batch
+                    <i class="ri-moon-clear-line"></i> Create ${(ch.metadata_json && ch.metadata_json.default_batch_count) || 10} Videos
                 </button>
                 <button onclick="newVideoInChannel('${ch.id}')" style="padding:9px 12px;border-radius:10px;border:1px solid rgba(162,155,254,0.35);background:rgba(162,155,254,0.12);color:#a29bfe;font-size:12px;font-weight:600;cursor:pointer;">
                     + Video
@@ -1228,6 +1291,9 @@ function openChannelModal(channelId, presetKey) {
     document.getElementById('channelVisualStyle').value = ch?.visual_style_pack || '';
     document.getElementById('channelDuration').value = ch?.target_duration || 15;
     document.getElementById('channelBrandHandle').value = ch?.brand_handle || '';
+    const batchDefaultCount = (ch?.metadata_json && ch.metadata_json.default_batch_count) || 10;
+    const countEl = document.getElementById('channelBatchCount');
+    if (countEl) countEl.value = batchDefaultCount;
     const cooldownSecs = ch?.default_cooldown_seconds ?? 180;
     document.getElementById('channelCooldownMin').value = Math.round((cooldownSecs / 60) * 10) / 10;
     document.getElementById('channelReferenceList').value = (ch?.reference_channels || []).map(r =>
@@ -1249,8 +1315,15 @@ async function saveChannel(e) {
         };
     });
     const cooldownMin = parseFloat(document.getElementById('channelCooldownMin').value || '3');
+    const defaultBatchCount = Math.max(1, Math.min(50, parseInt(document.getElementById('channelBatchCount')?.value || '10', 10) || 10));
     const durVal = parseInt(document.getElementById('channelDuration').value || '0', 10);
     const contentType = document.getElementById('channelType').value;
+    const extraMeta = { default_batch_count: defaultBatchCount };
+    if (contentType === 'Quote Reel') {
+        extraMeta.enable_voice = false;
+        extraMeta.enable_text = true;
+        extraMeta.reel_format = 'quote_reel';
+    }
     const payload = {
         name: document.getElementById('channelName').value.trim(),
         niche: document.getElementById('channelNiche').value.trim() || null,
@@ -1262,7 +1335,7 @@ async function saveChannel(e) {
         brand_handle: document.getElementById('channelBrandHandle').value.trim() || null,
         default_cooldown_seconds: Math.max(0, Math.round((Number.isFinite(cooldownMin) ? cooldownMin : 3) * 60)),
         reference_channels,
-        metadata_json: contentType === 'Quote Reel' ? { enable_voice: false, enable_text: true, reel_format: 'quote_reel' } : null,
+        metadata_json: extraMeta,
     };
 
     try {
@@ -1307,6 +1380,10 @@ function onIdeaChannelSelected(channelId) {
     }
     if (ch.visual_style_pack) document.getElementById('ideaVisualStyle').value = ch.visual_style_pack;
     if (ch.brand_handle) document.getElementById('ideaBrandHandle').value = ch.brand_handle;
+    const ideaCooldownEl = document.getElementById('ideaCooldownMin');
+    if (ideaCooldownEl) {
+        ideaCooldownEl.value = Math.round((((ch.default_cooldown_seconds ?? 180)) / 60) * 10) / 10;
+    }
     if (ch.target_duration) {
         const durEl = document.getElementById('ideaDuration');
         const matchingOpt = Array.from(durEl.options).some(o => o.value === String(ch.target_duration));
@@ -1348,7 +1425,7 @@ function openChannelBatchModal(channelId) {
     const refsCount = (ch.reference_channels || []).length;
     document.getElementById('batchChannelSummary').innerText =
         `Channel: ${ch.name} · ${refsCount} saved reference channel(s) · Niche: ${ch.niche || ch.content_type || 'General'}`;
-    document.getElementById('batchVideoCount').value = 10;
+    document.getElementById('batchVideoCount').value = (ch.metadata_json && ch.metadata_json.default_batch_count) || 10;
     const cooldownMin = Math.round(((ch.default_cooldown_seconds ?? 180) / 60) * 10) / 10;
     document.getElementById('batchCooldownMin').value = cooldownMin;
     document.getElementById('batchTopicHint').value = '';

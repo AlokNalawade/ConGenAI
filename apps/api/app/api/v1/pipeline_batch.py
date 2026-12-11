@@ -6,7 +6,7 @@ in content.metadata_json, and performs an atomic single-transaction commit
 of the batch, ideas, contents, and queued pipeline jobs before dispatching.
 """
 import uuid
-from typing import Optional, List, Dict
+from typing import Any, Optional, List, Dict
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,8 +28,13 @@ router = APIRouter()
 
 class BatchPipelineRequest(BaseModel):
     topic: str = Field(..., description="Topic or prompt for content batch generation")
-    count: int = Field(default=3, ge=1, le=10, description="Number of content items to generate")
+    description: Optional[str] = Field(default=None, description="Optional creative brief for batch items")
+    count: int = Field(default=3, ge=1, le=50, description="Number of content items to generate")
+    cooldown_seconds: int = Field(default=180, ge=0, le=3600, description="Delay between consecutive videos")
     platforms: List[str] = Field(default=["youtube_shorts"], description="Target platforms")
+    content_type: Optional[str] = Field(default="Educational")
+    target_duration: Optional[int] = Field(default=None)
+    metadata_json: Optional[Dict[str, Any]] = None
     model_overrides: Optional[Dict[str, str]] = None
 
 
@@ -60,35 +65,44 @@ async def trigger_batch_pipeline(
         id=batch_id,
         topic=req.topic,
         requested_count=req.count,
+        cooldown_seconds=req.cooldown_seconds,
         status="running",
     )
     db.add(db_batch)
 
+    base_meta = dict(req.metadata_json or {})
     job_records = []
     for variation in batch_plan.variations:
         idea = DBContentIdea(
             title=variation.title,
+            description=req.description,
             topic=req.topic,
             target_audience=variation.target_audience,
             platform=platform,
+            content_type=req.content_type or "Educational",
             status="approved",
         )
         db.add(idea)
         await db.flush()  # get idea.id
 
         strategy_dna = {
+            **base_meta,
             "angle": variation.angle,
             "target_audience": variation.target_audience,
             "hook_strategy": variation.hook_strategy,
             "differentiator": variation.differentiator,
             "avoid_overlap_with": variation.avoid_overlap_with,
+            "cooldown_seconds": req.cooldown_seconds,
         }
 
         content = DBContent(
             idea_id=idea.id,
             batch_id=batch_id,
             title=variation.title,
+            description=req.description,
+            content_type=req.content_type or "Educational",
             platform=platform,
+            target_duration=req.target_duration,
             status=WorkflowState.IDEA.value,
             metadata_json=strategy_dna,
         )

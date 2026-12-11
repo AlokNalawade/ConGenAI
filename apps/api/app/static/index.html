@@ -545,6 +545,17 @@
                         </div>
                     </div>
 
+                    <div class="form-row" style="margin-top: 12px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label><i class="ri-stack-line"></i> Number of Videos</label>
+                            <input type="number" id="ideaVideoCount" min="1" max="50" value="1" placeholder="1 for single, e.g. 10 for overnight batch">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label><i class="ri-timer-line"></i> Delay Between Videos (minutes)</label>
+                            <input type="number" id="ideaCooldownMin" min="0" max="60" step="0.5" value="3">
+                        </div>
+                    </div>
+
                     <!-- Model Selection per Task -->
                     <div style="margin-top: 16px; padding: 16px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;">
                         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: #a29bfe; font-size: 13px; font-weight: 600;">
@@ -840,6 +851,10 @@
                             <input type="text" id="channelBrandHandle" placeholder="Optional e.g. @WeirdHistoryShorts">
                         </div>
                         <div class="form-group">
+                            <label>Default Number of Videos</label>
+                            <input type="number" id="channelBatchCount" min="1" max="50" value="10">
+                        </div>
+                        <div class="form-group">
                             <label>Overnight GPU Cooldown Between Videos (min)</label>
                             <input type="number" id="channelCooldownMin" min="0" max="60" step="0.5" value="3">
                         </div>
@@ -892,6 +907,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.8.0"></script>
+    <script src="app.js?v=2.9.0"></script>
 </body>
 </html>

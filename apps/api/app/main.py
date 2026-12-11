@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from app.core.config import settings
-from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels
+from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels, pipeline_batch
 
 
 @asynccontextmanager
@@ -69,6 +69,7 @@ app.include_router(assets.router, prefix=f"{settings.API_V1_STR}", tags=["assets
 app.include_router(video.router, prefix=f"{settings.API_V1_STR}/content/{{content_id}}/video", tags=["video"])
 app.include_router(experiments.router, prefix=f"{settings.API_V1_STR}/experiments", tags=["experiments"])
 app.include_router(channels.router, prefix=f"{settings.API_V1_STR}/channels", tags=["channels"])
+app.include_router(pipeline_batch.router, prefix=f"{settings.API_V1_STR}", tags=["batch"])
 
 
 from app.core.logging import log_manager
