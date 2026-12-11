@@ -47,6 +47,9 @@ class WorkflowContext:
     candidate_quotes: List[Dict[str, str]] = field(default_factory=list)
     recent_quotes: List[str] = field(default_factory=list)
     quotes_fetched: bool = False
+    channel_id: Optional[uuid.UUID] = None
+    channel_name: Optional[str] = None
+    reference_channels: List[Dict[str, Any]] = field(default_factory=list)
     
     # Audit & Diagnostics
     logs: List[str] = field(default_factory=list)

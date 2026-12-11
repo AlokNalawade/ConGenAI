@@ -29,24 +29,49 @@ class ContentIdea(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     contents = relationship("Content", back_populates="idea")
 
+class Channel(Base):
+    __tablename__ = "channels"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String, nullable=False, unique=True)
+    niche = Column(String, nullable=True)
+    description = Column(String, nullable=True)
+    platform = Column(String, default="Shorts")
+    content_type = Column(String, default="Educational")
+    visual_style_pack = Column(String, nullable=True)
+    target_duration = Column(Integer, nullable=True)
+    brand_handle = Column(String, nullable=True)
+    reference_channels = Column(JSON, nullable=True)
+    default_cooldown_seconds = Column(Integer, default=180)
+    metadata_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    contents = relationship("Content", back_populates="channel")
+    batches = relationship("ContentBatch", back_populates="channel")
+
+
 class ContentBatch(Base):
     __tablename__ = "content_batches"
     id = Column(String, primary_key=True)
+    channel_id = Column(UUID(as_uuid=True), ForeignKey("channels.id", ondelete="SET NULL"), nullable=True, index=True)
     topic = Column(String, nullable=False)
     requested_count = Column(Integer, default=1)
+    cooldown_seconds = Column(Integer, default=0)
     status = Column(String, default="queued")
     successful_count = Column(Integer, default=0)
     failed_count = Column(Integer, default=0)
     metadata_json = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    channel = relationship("Channel", back_populates="batches")
     contents = relationship("Content", back_populates="batch")
+
 
 class Content(Base):
     __tablename__ = "content"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     idea_id = Column(UUID(as_uuid=True), ForeignKey("content_ideas.id"), nullable=True)
     batch_id = Column(String, ForeignKey("content_batches.id"), nullable=True)
+    channel_id = Column(UUID(as_uuid=True), ForeignKey("channels.id", ondelete="SET NULL"), nullable=True, index=True)
     title = Column(String)
     description = Column(String)
     content_type = Column(String)
@@ -59,6 +84,7 @@ class Content(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     idea = relationship("ContentIdea", back_populates="contents")
     batch = relationship("ContentBatch", back_populates="contents")
+    channel = relationship("Channel", back_populates="contents")
     research = relationship("Research", back_populates="content", uselist=False)
     strategy = relationship("Strategy", back_populates="content", uselist=False)
     scripts = relationship("Script", back_populates="content")

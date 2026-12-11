@@ -386,6 +386,6 @@ async def test_alembic_migrations_up_to_date():
     script = ScriptDirectory.from_config(alembic_cfg)
     head_rev = script.get_current_head()
     assert head_rev is not None
-    assert head_rev == "5a33285fa474"
+    assert head_rev == "b8e4c1d9a210"
 
 

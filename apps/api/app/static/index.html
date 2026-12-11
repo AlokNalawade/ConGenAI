@@ -18,6 +18,7 @@
             </div>
             <nav>
                 <a href="#" id="nav-dashboard" class="active" onclick="switchTab(this, 'dashboard')"><i class="ri-dashboard-line"></i> Dashboard</a>
+                <a href="#" id="nav-channels" onclick="switchTab(this, 'channels')"><i class="ri-tv-2-line"></i> Channels</a>
                 <a href="#" id="nav-studio" onclick="switchTab(this, 'studio')"><i class="ri-movie-2-line"></i> Studio</a>
                 <a href="#" id="nav-ideas" onclick="switchTab(this, 'ideas')"><i class="ri-lightbulb-line"></i> Ideas</a>
                 <a href="#" id="nav-pipeline" onclick="switchTab(this, 'pipeline')"><i class="ri-search-eye-line"></i> Inspector</a>
@@ -303,12 +304,41 @@
                 </div>
             </div>
 
+            <!-- TAB: CHANNEL STREAMS VIEW -->
+            <div class="dashboard-content" id="view-channels" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">Channel Streams &amp; Overnight Batches</h2>
+                        <p style="color: var(--text-muted); font-size: 14px;">Save channels with reference channels, schedule batches of trending videos separated by GPU cooldowns, and group outputs by channel.</p>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button class="btn-sm" onclick="openChannelModal(null, 'motivation')" style="padding: 8px 12px; border-radius: 10px; border: 1px solid rgba(253,203,110,0.35); background: rgba(253,203,110,0.12); color: #fdcb6e; cursor: pointer; font-size: 12px; font-weight: 600;">+ Motivation Preset</button>
+                        <button class="btn-sm" onclick="openChannelModal(null, 'funny_news')" style="padding: 8px 12px; border-radius: 10px; border: 1px solid rgba(0,206,201,0.35); background: rgba(0,206,201,0.12); color: #00cec9; cursor: pointer; font-size: 12px; font-weight: 600;">+ Funny News (Cartoon)</button>
+                        <button class="btn-sm" onclick="openChannelModal(null, 'weird_history')" style="padding: 8px 12px; border-radius: 10px; border: 1px solid rgba(162,155,254,0.35); background: rgba(162,155,254,0.12); color: #a29bfe; cursor: pointer; font-size: 12px; font-weight: 600;">+ Weird History</button>
+                        <button class="btn btn-primary" onclick="openChannelModal(null, null)">
+                            <i class="ri-add-line"></i> New Channel
+                        </button>
+                    </div>
+                </div>
+                <div id="channels-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px;">
+                    <!-- Dynamically populated via JS -->
+                </div>
+            </div>
+
             <!-- TAB 4: VIDEOS GALLERY VIEW -->
             <div class="dashboard-content" id="view-videos" style="display: none;">
                 <!-- Toolbar -->
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
                     <h2 class="section-title" style="margin-bottom: 0;">Videos Gallery</h2>
                     <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <select id="videosChannelFilter" onchange="filterVideos()"
+                            style="padding: 8px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; color: #fff; font-size: 13px; cursor: pointer;">
+                            <option value="all">All Channels</option>
+                        </select>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; font-size: 12px; color: #fff; cursor: pointer;">
+                            <input type="checkbox" id="videosGroupByChannel" checked onchange="filterVideos()" style="accent-color: #a29bfe;">
+                            Group by Channel
+                        </label>
                         <!-- Search -->
                         <div style="position: relative;">
                             <i class="ri-search-line" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 14px;"></i>
@@ -407,6 +437,12 @@
             </div>
             <div class="modal-body">
                 <form id="ideaForm">
+                    <div class="form-group">
+                        <label>Channel Stream (Optional — applies channel defaults &amp; reference channels)</label>
+                        <select id="ideaChannelId" onchange="onIdeaChannelSelected(this.value)">
+                            <option value="">Standalone / No Channel</option>
+                        </select>
+                    </div>
                     <div class="form-group">
                         <label>Title</label>
                         <input type="text" id="ideaTitle" required placeholder="Catchy title...">
@@ -733,6 +769,129 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.7.0"></script>
+    <!-- Channel Create / Edit Modal -->
+    <div class="modal-overlay" id="channelModal">
+        <div class="modal glass" style="max-width: 620px;">
+            <div class="modal-header">
+                <h2 id="channelModalTitle">Create Channel Stream</h2>
+                <button class="close-btn" onclick="toggleModal('channelModal')"><i class="ri-close-line"></i></button>
+            </div>
+            <div class="modal-body">
+                <form id="channelForm" onsubmit="saveChannel(event)">
+                    <input type="hidden" id="channelEditId" value="">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Channel Name</label>
+                            <input type="text" id="channelName" required placeholder="e.g. Daily Stoic Motivation">
+                        </div>
+                        <div class="form-group">
+                            <label>Niche / Theme</label>
+                            <input type="text" id="channelNiche" placeholder="e.g. Motivation / Weird History / Cartoon News">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Channel Voice &amp; Style Brief</label>
+                        <textarea id="channelDesc" rows="2" placeholder="Tone, pacing, and visual style for videos in this channel..."></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>Reference Channels (one per line: Name | @handle or URL | notes)</label>
+                        <textarea id="channelReferenceList" rows="3" placeholder="@Motiversity | Dark epic quotes over storm & warrior visuals&#10;@DailyStoic | Calm philosophy & discipline reflections"></textarea>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Platform</label>
+                            <select id="channelPlatform">
+                                <option value="Shorts">YouTube Shorts</option>
+                                <option value="Reels">Instagram Reels</option>
+                                <option value="TikTok">TikTok</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Content Type</label>
+                            <select id="channelType">
+                                <option value="Educational">Educational</option>
+                                <option value="Entertainment">Entertainment</option>
+                                <option value="Quote Reel">Dark Quote Reel (Minimal)</option>
+                                <option value="Vlog">Vlog</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Visual Style Pack</label>
+                            <select id="channelVisualStyle">
+                                <option value="">Auto-detect</option>
+                                <option value="dark_monochrome_epic">Dark Monochrome Epic</option>
+                                <option value="animated_explainer_2d">2D Animated Cartoon / Explainer</option>
+                                <option value="animated_3d_pixar">3D Animated Stylized</option>
+                                <option value="cinematic_documentary">Realistic Cinematic Documentary</option>
+                                <option value="dark_tech_cyberpunk">Dark Tech / Cyberpunk</option>
+                                <option value="retro_analog_35mm">Retro Analog 35mm</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Default Duration (sec)</label>
+                            <input type="number" id="channelDuration" min="5" max="120" value="15" placeholder="e.g. 10, 15, 30">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Brand Handle / Watermark</label>
+                            <input type="text" id="channelBrandHandle" placeholder="Optional e.g. @WeirdHistoryShorts">
+                        </div>
+                        <div class="form-group">
+                            <label>Overnight GPU Cooldown Between Videos (min)</label>
+                            <input type="number" id="channelCooldownMin" min="0" max="60" step="0.5" value="3">
+                        </div>
+                    </div>
+                    <div class="form-actions" style="display: flex; gap: 10px; margin-top: 18px;">
+                        <button type="button" class="btn" onclick="toggleModal('channelModal')" style="flex: 1; background: rgba(255,255,255,0.06);">Cancel</button>
+                        <button type="submit" class="btn btn-primary" style="flex: 2;">
+                            <i class="ri-save-line"></i> Save Channel Stream
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Channel Overnight Batch Modal -->
+    <div class="modal-overlay" id="channelBatchModal">
+        <div class="modal glass" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2><i class="ri-moon-clear-line" style="color:#fdcb6e;"></i> Generate Channel Batch</h2>
+                <button class="close-btn" onclick="toggleModal('channelBatchModal')"><i class="ri-close-line"></i></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="batchChannelId" value="">
+                <p id="batchChannelSummary" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;"></p>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Number of Different Videos</label>
+                        <input type="number" id="batchVideoCount" min="1" max="50" value="10">
+                    </div>
+                    <div class="form-group">
+                        <label>Delay Between Videos (minutes)</label>
+                        <input type="number" id="batchCooldownMin" min="0" max="60" step="0.5" value="3">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Optional Trend / Theme Focus</label>
+                    <input type="text" id="batchTopicHint" placeholder="Leave blank to auto-research current trends from reference channels">
+                </div>
+                <div style="padding: 10px 12px; border-radius: 10px; background: rgba(0, 184, 148, 0.1); border: 1px solid rgba(0, 184, 148, 0.25); font-size: 12px; color: #00cec9; margin-bottom: 18px;">
+                    <i class="ri-shield-check-line"></i> ResearchAgent generates distinct concepts inspired by your reference channels + current trends, queued sequentially with full GPU cooldown between videos.
+                </div>
+                <div style="display: flex; gap: 10px;">
+                    <button type="button" class="btn" onclick="toggleModal('channelBatchModal')" style="flex: 1; background: rgba(255,255,255,0.06);">Cancel</button>
+                    <button type="button" id="launchChannelBatchBtn" onclick="submitChannelBatch()" class="btn" style="flex: 2; background: linear-gradient(135deg, #6c5ce7, #00b894); color: #fff; font-weight: 700;">
+                        <i class="ri-rocket-fill"></i> Research &amp; Schedule Batch
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js?v=2.8.0"></script>
 </body>
 </html>

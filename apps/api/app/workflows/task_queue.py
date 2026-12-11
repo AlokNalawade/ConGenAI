@@ -9,6 +9,8 @@ Run the worker as a separate process:
 """
 import asyncio
 import logging
+import math
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Optional, Dict
@@ -22,7 +24,7 @@ from app.core.config import settings
 from app.core.compute_config import compute_config, ResourceSemaphores
 from app.core.logging import log_manager
 from app.db.database import AsyncSessionLocal
-from app.db.models import PipelineJobDB, PipelineRun as DBPipelineRun, Content as DBContent
+from app.db.models import PipelineJobDB, PipelineRun as DBPipelineRun, Content as DBContent, ContentBatch as DBContentBatch
 from app.workflows.content_pipeline import ContentPipeline
 from app.workflows.workflow_state import WorkflowState
 from app.workflows.cancellation import (
@@ -39,6 +41,91 @@ logger = logging.getLogger(__name__)
 # --- Worker-level shared resource semaphores ---
 _worker_semaphores: Optional[ResourceSemaphores] = None
 _cancel_listener_task: Optional[asyncio.Task] = None
+_gpu_batch_lock: Optional[asyncio.Lock] = None
+_last_batch_video_finished_at: Optional[float] = None
+
+
+def _get_gpu_batch_lock() -> asyncio.Lock:
+    global _gpu_batch_lock
+    if _gpu_batch_lock is None:
+        _gpu_batch_lock = asyncio.Lock()
+    return _gpu_batch_lock
+
+
+async def _lookup_batch_cooldown_seconds(content_id: str) -> int:
+    """Return configured inter-video GPU cooldown (seconds) for batch jobs, or 0."""
+    try:
+        content_uuid = uuid.UUID(str(content_id))
+        async with AsyncSessionLocal() as db:
+            c_res = await db.execute(
+                select(DBContent.batch_id, DBContent.metadata_json).filter(DBContent.id == content_uuid)
+            )
+            row = c_res.first()
+            if not row:
+                return 0
+            batch_id, meta = row
+            if batch_id:
+                b_res = await db.execute(
+                    select(DBContentBatch.cooldown_seconds).filter(DBContentBatch.id == batch_id)
+                )
+                b_cooldown = b_res.scalar_one_or_none()
+                if b_cooldown is not None:
+                    return max(0, int(b_cooldown))
+            if isinstance(meta, dict) and meta.get("cooldown_seconds") is not None:
+                return max(0, int(meta["cooldown_seconds"]))
+    except Exception:
+        pass
+    return 0
+
+
+async def _wait_for_inter_video_cooldown(
+    job_id: str,
+    content_id: str,
+    cooldown_seconds: int,
+) -> None:
+    """Wait between scheduled batch videos so GPU hardware cools cleanly overnight."""
+    if cooldown_seconds <= 0 or _last_batch_video_finished_at is None:
+        return
+    remaining = float(cooldown_seconds) - (time.monotonic() - _last_batch_video_finished_at)
+    if remaining <= 0.5:
+        return
+
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+    wait_total = int(math.ceil(remaining))
+    await log_manager.broadcast(
+        f"❄️ [Worker] Overnight GPU cooldown active: pausing {wait_total}s before rendering next video...",
+        agent="Worker",
+    )
+    deadline = time.monotonic() + remaining
+    last_stage_push = 0.0
+    while True:
+        await ensure_not_cancelled(content_id)
+        now = time.monotonic()
+        rem = deadline - now
+        if rem <= 0:
+            break
+        if now - last_stage_push >= 5.0:
+            last_stage_push = now
+            try:
+                async with AsyncSessionLocal() as db:
+                    await db.execute(
+                        update(PipelineJobDB)
+                        .where(PipelineJobDB.id == job_id)
+                        .values(
+                            current_stage=f"COOLDOWN · GPU resting ({int(math.ceil(rem))}s)",
+                            progress_percent=1,
+                        )
+                    )
+                    await db.commit()
+            except Exception:
+                pass
+        await asyncio.sleep(min(2.0, rem))
 
 
 def get_worker_semaphores() -> ResourceSemaphores:
@@ -208,17 +295,35 @@ async def execute_pipeline_job(
         _heartbeat_loop(job_id, compute_config.worker_heartbeat_seconds)
     )
 
+    cooldown_seconds = await _lookup_batch_cooldown_seconds(content_id)
+
+    async def _run_pipeline_attempt() -> object:
+        global _last_batch_video_finished_at
+        started_pipeline = False
+        try:
+            if cooldown_seconds > 0:
+                await _wait_for_inter_video_cooldown(job_id, content_id, cooldown_seconds)
+            started_pipeline = True
+            async with AsyncSessionLocal() as db:
+                pipeline = ContentPipeline(semaphores=get_worker_semaphores())
+                return await pipeline.run(
+                    content_id=uuid.UUID(content_id),
+                    db=db,
+                    model_overrides=model_overrides,
+                    resume=resume,
+                    pipeline_run_id=uuid.UUID(pipeline_run_id),
+                    raise_on_failure=True,
+                )
+        finally:
+            if cooldown_seconds > 0 and started_pipeline:
+                _last_batch_video_finished_at = time.monotonic()
+
     try:
-        async with AsyncSessionLocal() as db:
-            pipeline = ContentPipeline(semaphores=get_worker_semaphores())
-            context = await pipeline.run(
-                content_id=uuid.UUID(content_id),
-                db=db,
-                model_overrides=model_overrides,
-                resume=resume,
-                pipeline_run_id=uuid.UUID(pipeline_run_id),
-                raise_on_failure=True,
-            )
+        if cooldown_seconds > 0:
+            async with _get_gpu_batch_lock():
+                context = await _run_pipeline_attempt()
+        else:
+            context = await _run_pipeline_attempt()
 
         if context.current_state == WorkflowState.FAILED or (context.errors and any("PIPELINE" in str(e) for e in context.errors)):
             err_msg = "; ".join(context.errors) if context.errors else "Pipeline run marked as failed"

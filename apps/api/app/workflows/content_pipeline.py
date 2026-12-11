@@ -16,6 +16,7 @@ from app.workflows.cancellation import PipelineCancelledError, ensure_not_cancel
 
 from app.db.models import (
     Content as DBContent,
+    Channel as DBChannel,
     Research as DBResearch,
     Strategy as DBStrategy,
     Script as DBScript,
@@ -420,6 +421,16 @@ class ContentPipeline:
         ctx.description = content.description or ""
         ctx.platform = content.platform or "Shorts"
         ctx.idea_id = content.idea_id
+        ctx.channel_id = getattr(content, "channel_id", None)
+        if ctx.channel_id:
+            try:
+                ch_row = await db.get(DBChannel, ctx.channel_id)
+                if ch_row:
+                    ctx.channel_name = ch_row.name
+                    if isinstance(ch_row.reference_channels, list):
+                        ctx.reference_channels = list(ch_row.reference_channels)
+            except Exception:
+                pass
         raw_target_dur = content.target_duration
         if not raw_target_dur and isinstance(content.metadata_json, dict):
             raw_target_dur = content.metadata_json.get("target_duration")
@@ -796,6 +807,19 @@ class ContentPipeline:
                     agent="ResearchCollector",
                 )
         
+        channel_ctx: Optional[Dict] = None
+        dna_ref = ctx.strategy_dna if isinstance(ctx.strategy_dna, dict) else {}
+        refs = ctx.reference_channels or dna_ref.get("reference_channels") or []
+        if ctx.channel_name or dna_ref.get("channel_name") or refs or dna_ref.get("trend_signal"):
+            channel_ctx = {
+                "channel_name": ctx.channel_name or dna_ref.get("channel_name") or "",
+                "niche": dna_ref.get("channel_niche") or "",
+                "reference_channels": refs,
+                "trend_signal": dna_ref.get("trend_signal") or "",
+                "angle": dna_ref.get("angle") or "",
+                "avoid_overlap_with": dna_ref.get("avoid_overlap_with") or [],
+            }
+
         async with self.semaphores.research:
             async with AgentTracker(db, ctx.content_id, "RESEARCH", "ResearchAgent", provider=compute_config.llm.provider, model=research_model, pipeline_run_id=ctx.pipeline_run_id):
                 research_res = await agent.research_topic(
@@ -804,6 +828,7 @@ class ContentPipeline:
                     platform=ctx.platform,
                     description=ctx.description,
                     grounded_sources=grounded_sources,
+                    channel_context=channel_ctx,
                 )
         ctx.research = research_res
         if _is_verbose_dev_logs():

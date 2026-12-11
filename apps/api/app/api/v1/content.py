@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 import asyncio
 import os
 import re
@@ -15,6 +15,7 @@ from app.db.models import (
     AgentRun as DBAgentRun,
     AnalyticsSnapshot as DBAnalyticsSnapshot,
     Asset as DBAsset,
+    Channel as DBChannel,
     Content as DBContent,
     ContentDNA as DBContentDNA,
     Evidence as DBEvidence,
@@ -188,11 +189,40 @@ async def delete_contents_cascade(
 
 @router.post("/", response_model=Content)
 async def create_content(content: ContentCreate, db: AsyncSession = Depends(get_db)):
-    db_content = DBContent(**content.model_dump())
+    data = content.model_dump()
+    ch_name: Optional[str] = None
+    if data.get("channel_id"):
+        ch = await db.get(DBChannel, data["channel_id"])
+        if not ch:
+            raise HTTPException(status_code=404, detail="Channel not found")
+        ch_name = ch.name
+        if not data.get("platform"):
+            data["platform"] = ch.platform or "Shorts"
+        if not data.get("content_type"):
+            data["content_type"] = ch.content_type or "Educational"
+        if not data.get("target_duration") and ch.target_duration:
+            data["target_duration"] = ch.target_duration
+        merged_meta = dict(ch.metadata_json or {})
+        merged_meta.update(data.get("metadata_json") or {})
+        merged_meta.setdefault("channel_id", str(ch.id))
+        merged_meta.setdefault("channel_name", ch.name)
+        if ch.niche:
+            merged_meta.setdefault("channel_niche", ch.niche)
+        if ch.reference_channels:
+            merged_meta.setdefault("reference_channels", ch.reference_channels)
+        if ch.visual_style_pack and not merged_meta.get("visual_style_pack"):
+            merged_meta["visual_style_pack"] = ch.visual_style_pack
+        if ch.brand_handle and not merged_meta.get("brand_handle"):
+            merged_meta["brand_handle"] = ch.brand_handle
+        data["metadata_json"] = merged_meta
+
+    db_content = DBContent(**data)
     db.add(db_content)
     await db.commit()
     await db.refresh(db_content)
-    return db_content
+    schema_item = Content.model_validate(db_content)
+    schema_item.channel_name = ch_name
+    return schema_item
 
 @router.get("/", response_model=List[Content])
 async def read_contents(skip: int = 0, limit: int = 100, db: AsyncSession = Depends(get_db)):
@@ -213,9 +243,19 @@ async def read_contents(skip: int = 0, limit: int = 100, db: AsyncSession = Depe
         if cid not in latest_job_by_content:
             latest_job_by_content[cid] = job
 
+    channel_ids = list({c.channel_id for c in contents if c.channel_id})
+    channel_names: Dict[str, str] = {}
+    if channel_ids:
+        ch_res = await db.execute(select(DBChannel.id, DBChannel.name).filter(DBChannel.id.in_(channel_ids)))
+        channel_names = {str(ch_id): ch_name for ch_id, ch_name in ch_res.all()}
+
     enriched = []
     for item in contents:
         schema_item = Content.model_validate(item)
+        if item.channel_id:
+            schema_item.channel_name = channel_names.get(str(item.channel_id))
+        elif isinstance(item.metadata_json, dict) and item.metadata_json.get("channel_name"):
+            schema_item.channel_name = str(item.metadata_json["channel_name"])
         job = latest_job_by_content.get(str(item.id))
         if job and job.status in ("queued", "dispatching", "running", "resuming"):
             if job.progress_percent is not None:
@@ -282,14 +322,26 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
         if cid not in hook_by_content:
             hook_by_content[cid] = s.hook
 
+    channel_ids = list({c.channel_id for c in all_content if c.channel_id})
+    channel_names: Dict[str, str] = {}
+    if channel_ids:
+        ch_res = await db.execute(select(DBChannel.id, DBChannel.name).filter(DBChannel.id.in_(channel_ids)))
+        channel_names = {str(ch_id): ch_name for ch_id, ch_name in ch_res.all()}
+
     results = []
     for c in all_content:
         cid = str(c.id)
         asset = video_by_content.get(cid)
         if not asset:
             continue  # skip content without a video asset
+        ch_name = channel_names.get(str(c.channel_id)) if c.channel_id else (
+            str(c.metadata_json.get("channel_name")) if isinstance(c.metadata_json, dict) and c.metadata_json.get("channel_name") else None
+        )
         results.append({
             "id": cid,
+            "channel_id": str(c.channel_id) if c.channel_id else None,
+            "channel_name": ch_name,
+            "batch_id": c.batch_id,
             "title": c.title,
             "status": c.status,
             "platform": c.platform,

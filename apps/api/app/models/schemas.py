@@ -1,7 +1,58 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 import uuid
+
+# --- Channel Stream Schemas ---
+class ReferenceChannelItem(BaseModel):
+    name: str
+    handle_or_url: str = ""
+    notes: str = ""
+
+
+class ChannelBase(BaseModel):
+    name: str
+    niche: Optional[str] = None
+    description: Optional[str] = None
+    platform: Optional[str] = "Shorts"
+    content_type: Optional[str] = "Educational"
+    visual_style_pack: Optional[str] = None
+    target_duration: Optional[int] = None
+    brand_handle: Optional[str] = None
+    reference_channels: List[ReferenceChannelItem] = Field(default_factory=list)
+    default_cooldown_seconds: int = Field(default=180, ge=0, le=3600)
+    metadata_json: Optional[Dict[str, Any]] = None
+
+
+class ChannelCreate(ChannelBase):
+    pass
+
+
+class ChannelUpdate(BaseModel):
+    name: Optional[str] = None
+    niche: Optional[str] = None
+    description: Optional[str] = None
+    platform: Optional[str] = None
+    content_type: Optional[str] = None
+    visual_style_pack: Optional[str] = None
+    target_duration: Optional[int] = None
+    brand_handle: Optional[str] = None
+    reference_channels: Optional[List[ReferenceChannelItem]] = None
+    default_cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=3600)
+    metadata_json: Optional[Dict[str, Any]] = None
+
+
+class Channel(ChannelBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+    total_videos: int = 0
+    ready_videos: int = 0
+    in_production_videos: int = 0
+    failed_videos: int = 0
+
+    class Config:
+        from_attributes = True
 
 # --- Content Idea Schemas ---
 class ContentIdeaBase(BaseModel):
@@ -33,6 +84,7 @@ class ContentIdea(ContentIdeaBase):
 # --- Content Schemas ---
 class ContentBase(BaseModel):
     idea_id: Optional[uuid.UUID] = None
+    channel_id: Optional[uuid.UUID] = None
     title: Optional[str] = None
     description: Optional[str] = None
     content_type: Optional[str] = None
@@ -50,6 +102,8 @@ class ContentUpdate(ContentBase):
 
 class Content(ContentBase):
     id: uuid.UUID
+    batch_id: Optional[str] = None
+    channel_name: Optional[str] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
     progress_percent: Optional[int] = None

@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'studio', 'ideas', 'pipeline', 'videos', 'settings'];
+    const views = ['dashboard', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -34,6 +34,8 @@ function switchTab(linkEl, tabName) {
 
     if (tabName === 'dashboard') {
         fetchPipeline();
+    } else if (tabName === 'channels') {
+        loadChannelsView();
     } else if (tabName === 'studio') {
         loadStudioView();
     } else if (tabName === 'pipeline') {
@@ -291,12 +293,16 @@ function renderKanban(contents) {
         const durationBadge = content.target_duration
             ? `<span class="tag" style="background: rgba(0, 206, 201, 0.15); color: #00cec9;">${content.target_duration}s</span>`
             : '';
+        const channelBadge = content.channel_name
+            ? `<span class="tag" style="background: rgba(108, 92, 231, 0.2); color: #a29bfe;">📺 ${escapeHtml(content.channel_name)}</span>`
+            : '';
 
         card.innerHTML = `
-            <div class="card-tags" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 6px;">
-                <div style="display: flex; gap: 6px; align-items: center;">
+            <div class="card-tags" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 6px; flex-wrap: wrap;">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                     <span class="tag tag-platform">${content.platform || 'Shorts'}</span>
                     ${durationBadge}
+                    ${channelBadge}
                 </div>
                 <span class="tag" style="background: ${badge.color}; color: ${badge.text}; display: inline-flex; align-items: center; gap: 4px;">
                     ${badge.spin ? '<i class="ri-loader-4-line spin"></i>' : ''} ${badge.label}
@@ -458,6 +464,7 @@ async function loadVideosView() {
         <i class="ri-loader-4-line spin"></i> Loading videos gallery...</div>`;
 
     try {
+        await loadChannelsCache();
         const res = await fetch(`${API_BASE}/content/videos`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         _allVideos = await res.json();
@@ -494,12 +501,18 @@ function setVideosTab(btn, status) {
 function filterVideos() {
     const search = (document.getElementById('videosSearch')?.value || '').toLowerCase().trim();
     const sort   = document.getElementById('videosSort')?.value || 'newest';
+    const channelFilter = document.getElementById('videosChannelFilter')?.value || 'all';
 
     let list = _allVideos.filter(v => {
         if (_videosStatusFilter !== 'all' && v.status !== _videosStatusFilter) return false;
+        if (channelFilter !== 'all') {
+            if (channelFilter === '__none__' && v.channel_id) return false;
+            if (channelFilter !== '__none__' && v.channel_id !== channelFilter) return false;
+        }
         if (search && !(
             (v.title || '').toLowerCase().includes(search) ||
-            (v.hook  || '').toLowerCase().includes(search)
+            (v.hook  || '').toLowerCase().includes(search) ||
+            (v.channel_name || '').toLowerCase().includes(search)
         )) return false;
         return true;
     });
@@ -514,13 +527,88 @@ function filterVideos() {
     _renderVideosGrid(list);
 }
 
+function _buildVideoCardHtml(v) {
+    const statusMeta = {
+        awaiting_approval: { label: 'Awaiting Review', color: '#fdcb6e', bg: 'rgba(253,203,110,0.12)' },
+        approved:          { label: 'Approved',         color: '#00b894', bg: 'rgba(0,184,148,0.12)'   },
+        published:         { label: 'Published',        color: '#00cec9', bg: 'rgba(0,206,201,0.12)'   },
+        completed:         { label: 'Completed',        color: '#a29bfe', bg: 'rgba(162,155,254,0.12)' },
+    };
+    const videoUrl = getAssetUrl(v.video_path);
+    const sm = statusMeta[v.status] || { label: v.status, color: '#a29bfe', bg: 'rgba(162,155,254,0.1)' };
+    const score = v.quality_score != null ? Math.round(v.quality_score) : null;
+    const dateStr = v.created_at ? new Date(v.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+    const dur = v.video_duration ? `${Math.round(v.video_duration)}s` : '';
+    const hook = v.hook ? escapeHtml(v.hook.slice(0, 90)) + (v.hook.length > 90 ? '…' : '') : '';
+    const chLabel = v.channel_name ? `<span style="padding:2px 8px;border-radius:100px;font-size:10px;background:rgba(108,92,231,0.2);color:#a29bfe;">📺 ${escapeHtml(v.channel_name)}</span>` : '';
+
+    return `
+    <div class="glass" style="border-radius:18px;padding:0;overflow:hidden;border:1px solid rgba(255,255,255,0.07);transition:transform 0.15s,box-shadow 0.15s;"
+         onmouseover="this.style.transform='translateY(-3px)';this.style.boxShadow='0 12px 32px rgba(0,0,0,0.4)'"
+         onmouseout="this.style.transform='';this.style.boxShadow=''">
+        <div style="position:relative;background:#000;height:220px;overflow:hidden;cursor:pointer;"
+             onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')">
+            <video src="${videoUrl}#t=0.5" style="width:100%;height:100%;object-fit:cover;" preload="metadata"></video>
+            <div style="position:absolute;inset:0;background:rgba(0,0,0,0.35);opacity:0;transition:opacity 0.2s;display:flex;align-items:center;justify-content:center;"
+                 onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0'">
+                <div style="width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,#00b894,#00cec9);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(0,184,148,0.5);">
+                    <i class="ri-play-fill" style="font-size:24px;color:#fff;margin-left:3px;"></i>
+                </div>
+            </div>
+            ${dur ? `<span style="position:absolute;bottom:8px;right:8px;padding:2px 8px;background:rgba(0,0,0,0.7);border-radius:6px;font-size:11px;color:#fff;font-weight:600;">${dur}</span>` : ''}
+            ${score != null ? `<span style="position:absolute;top:8px;right:8px;padding:3px 10px;background:rgba(0,0,0,0.75);border-radius:100px;font-size:11px;font-weight:700;color:#fdcb6e;">⭐ ${score}</span>` : ''}
+        </div>
+        <div style="padding:14px 16px 16px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+                <span style="padding:3px 10px;border-radius:100px;font-size:11px;font-weight:700;color:${sm.color};background:${sm.bg};">${sm.label}</span>
+                ${chLabel}
+                <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+                    <span style="font-size:11px;color:var(--text-muted);">${v.platform || ''}</span>
+                    <span style="font-size:11px;color:var(--text-muted);">${dateStr}</span>
+                </div>
+            </div>
+            <h3 style="font-size:14px;font-weight:700;margin-bottom:${hook ? '6px' : '12px'};line-height:1.35;color:#fff;">
+                ${escapeHtml(v.title || 'Untitled')}
+            </h3>
+            ${hook ? `<p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5;font-style:italic;">"${hook}"</p>` : ''}
+            <div style="display:flex;gap:8px;">
+                <button onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')"
+                    style="flex:1;padding:7px;font-size:12px;border-radius:9px;border:none;background:linear-gradient(135deg,#00b894,#00cec9);color:#fff;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
+                    <i class="ri-play-fill"></i> Play
+                </button>
+                <button onclick="switchTab(document.getElementById('nav-pipeline'),'pipeline');inspectContent('${v.id}')"
+                    style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(162,155,254,0.3);background:rgba(162,155,254,0.1);color:#a29bfe;cursor:pointer;display:flex;align-items:center;gap:4px;"
+                    title="Open in Inspector">
+                    <i class="ri-search-eye-line"></i>
+                </button>
+                <a href="${videoUrl}" download="${(v.title || 'video').replace(/[^a-zA-Z0-9]/g,'_')}.mp4"
+                    style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#fff;text-decoration:none;display:flex;align-items:center;gap:4px;"
+                    title="Download MP4">
+                    <i class="ri-download-line"></i>
+                </a>
+                ${v.status === 'awaiting_approval' ? `
+                <button onclick="openHitlInspector('${v.id}')"
+                    style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(253,203,110,0.3);background:rgba(253,203,110,0.1);color:#fdcb6e;cursor:pointer;"
+                    title="Review &amp; Approve">
+                    <i class="ri-checkbox-circle-line"></i>
+                </button>` : ''}
+                <button onclick="deleteContent('${v.id}', '${escapeHtml(v.title || '')}')"
+                    style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(255,118,117,0.3);background:rgba(255,118,117,0.1);color:#ff7675;cursor:pointer;display:flex;align-items:center;"
+                    title="Delete Video &amp; Assets">
+                    <i class="ri-delete-bin-line"></i>
+                </button>
+            </div>
+        </div>
+    </div>`;
+}
+
 function _renderVideosGrid(list) {
     const grid = document.getElementById('videos-grid');
     if (!grid) return;
 
     if (list.length === 0) {
         const msg = _allVideos.length === 0
-            ? 'No generated videos yet. Use Auto-Create on an idea to get started.'
+            ? 'No generated videos yet. Use Auto-Create or Channels to get started.'
             : 'No videos match your filter.';
         grid.innerHTML = `
             <div class="glass" style="grid-column:1/-1;padding:40px;text-align:center;">
@@ -531,92 +619,39 @@ function _renderVideosGrid(list) {
         return;
     }
 
-    const statusMeta = {
-        awaiting_approval: { label: 'Awaiting Review', color: '#fdcb6e', bg: 'rgba(253,203,110,0.12)' },
-        approved:          { label: 'Approved',         color: '#00b894', bg: 'rgba(0,184,148,0.12)'   },
-        published:         { label: 'Published',        color: '#00cec9', bg: 'rgba(0,206,201,0.12)'   },
-        completed:         { label: 'Completed',        color: '#a29bfe', bg: 'rgba(162,155,254,0.12)' },
-    };
+    const groupByChannel = document.getElementById('videosGroupByChannel')?.checked !== false;
+    const hasChannels = list.some(v => v.channel_id || v.channel_name);
+    if (!groupByChannel || !hasChannels) {
+        grid.innerHTML = list.map(_buildVideoCardHtml).join('');
+        return;
+    }
 
-    grid.innerHTML = list.map(v => {
-        const videoUrl = getAssetUrl(v.video_path);
-        const sm = statusMeta[v.status] || { label: v.status, color: '#a29bfe', bg: 'rgba(162,155,254,0.1)' };
-        const score = v.quality_score != null ? Math.round(v.quality_score) : null;
-        const dateStr = v.created_at ? new Date(v.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-        const dur = v.video_duration ? `${Math.round(v.video_duration)}s` : '';
-        const hook = v.hook ? escapeHtml(v.hook.slice(0, 90)) + (v.hook.length > 90 ? '…' : '') : '';
+    const groups = new Map();
+    for (const v of list) {
+        const key = v.channel_id || '__none__';
+        const label = v.channel_name || 'Standalone Videos';
+        if (!groups.has(key)) groups.set(key, { channelId: v.channel_id, label, items: [] });
+        groups.get(key).items.push(v);
+    }
 
+    grid.innerHTML = Array.from(groups.values()).map(g => {
+        const zipBtn = g.channelId
+            ? `<a href="${API_BASE}/channels/${g.channelId}/download-zip" style="padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(0,206,201,0.4); background: rgba(0,206,201,0.12); color: #00cec9; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;">
+                    <i class="ri-folder-zip-line"></i> Download Channel ZIP (${g.items.length})
+               </a>`
+            : '';
         return `
-        <div class="glass" style="border-radius:18px;padding:0;overflow:hidden;border:1px solid rgba(255,255,255,0.07);transition:transform 0.15s,box-shadow 0.15s;"
-             onmouseover="this.style.transform='translateY(-3px)';this.style.boxShadow='0 12px 32px rgba(0,0,0,0.4)'"
-             onmouseout="this.style.transform='';this.style.boxShadow=''">
-
-            <!-- Thumbnail -->
-            <div style="position:relative;background:#000;height:220px;overflow:hidden;cursor:pointer;"
-                 onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')">
-                <video src="${videoUrl}#t=0.5" style="width:100%;height:100%;object-fit:cover;" preload="metadata"></video>
-                <!-- Hover play overlay -->
-                <div style="position:absolute;inset:0;background:rgba(0,0,0,0.35);opacity:0;transition:opacity 0.2s;display:flex;align-items:center;justify-content:center;"
-                     onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0'">
-                    <div style="width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,#00b894,#00cec9);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(0,184,148,0.5);">
-                        <i class="ri-play-fill" style="font-size:24px;color:#fff;margin-left:3px;"></i>
-                    </div>
+        <div style="grid-column: 1 / -1; margin-bottom: 12px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; margin-bottom: 14px; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <i class="ri-tv-2-line" style="color: #a29bfe; font-size: 18px;"></i>
+                    <strong style="font-size: 15px; color: #fff;">${escapeHtml(g.label)}</strong>
+                    <span style="font-size: 12px; color: var(--text-muted);">${g.items.length} video(s)</span>
                 </div>
-                <!-- Duration badge -->
-                ${dur ? `<span style="position:absolute;bottom:8px;right:8px;padding:2px 8px;background:rgba(0,0,0,0.7);border-radius:6px;font-size:11px;color:#fff;font-weight:600;">${dur}</span>` : ''}
-                <!-- Score badge -->
-                ${score != null ? `<span style="position:absolute;top:8px;right:8px;padding:3px 10px;background:rgba(0,0,0,0.75);border-radius:100px;font-size:11px;font-weight:700;color:#fdcb6e;">⭐ ${score}</span>` : ''}
+                ${zipBtn}
             </div>
-
-            <!-- Card body -->
-            <div style="padding:14px 16px 16px;">
-                <!-- Status + date row -->
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                    <span style="padding:3px 10px;border-radius:100px;font-size:11px;font-weight:700;color:${sm.color};background:${sm.bg};">
-                        ${sm.label}
-                    </span>
-                    <div style="display:flex;align-items:center;gap:8px;">
-                        <span style="font-size:11px;color:var(--text-muted);">${v.platform || ''}</span>
-                        <span style="font-size:11px;color:var(--text-muted);">${dateStr}</span>
-                    </div>
-                </div>
-
-                <!-- Title -->
-                <h3 style="font-size:14px;font-weight:700;margin-bottom:${hook ? '6px' : '12px'};line-height:1.35;color:#fff;">
-                    ${escapeHtml(v.title || 'Untitled')}
-                </h3>
-
-                <!-- Hook preview -->
-                ${hook ? `<p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5;font-style:italic;">"${hook}"</p>` : ''}
-
-                <!-- Actions -->
-                <div style="display:flex;gap:8px;">
-                    <button onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')"
-                        style="flex:1;padding:7px;font-size:12px;border-radius:9px;border:none;background:linear-gradient(135deg,#00b894,#00cec9);color:#fff;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
-                        <i class="ri-play-fill"></i> Play
-                    </button>
-                    <button onclick="switchTab(document.getElementById('nav-pipeline'),'pipeline');inspectContent('${v.id}')"
-                        style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(162,155,254,0.3);background:rgba(162,155,254,0.1);color:#a29bfe;cursor:pointer;display:flex;align-items:center;gap:4px;"
-                        title="Open in Inspector">
-                        <i class="ri-search-eye-line"></i>
-                    </button>
-                    <a href="${videoUrl}" download="${(v.title || 'video').replace(/[^a-zA-Z0-9]/g,'_')}.mp4"
-                        style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#fff;text-decoration:none;display:flex;align-items:center;gap:4px;"
-                        title="Download MP4">
-                        <i class="ri-download-line"></i>
-                    </a>
-                    ${v.status === 'awaiting_approval' ? `
-                    <button onclick="openHitlInspector('${v.id}')"
-                        style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(253,203,110,0.3);background:rgba(253,203,110,0.1);color:#fdcb6e;cursor:pointer;"
-                        title="Review &amp; Approve">
-                        <i class="ri-checkbox-circle-line"></i>
-                    </button>` : ''}
-                    <button onclick="deleteContent('${v.id}', '${escapeHtml(v.title || '')}')"
-                        style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(255,118,117,0.3);background:rgba(255,118,117,0.1);color:#ff7675;cursor:pointer;display:flex;align-items:center;"
-                        title="Delete Video &amp; Assets">
-                        <i class="ri-delete-bin-line"></i>
-                    </button>
-                </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px;">
+                ${g.items.map(_buildVideoCardHtml).join('')}
             </div>
         </div>`;
     }).join('');
@@ -760,6 +795,8 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
     const targetDuration = getSelectedTargetDuration();
     const metadataJson = buildIdeaMetadata(type);
     
+    const channelId = document.getElementById('ideaChannelId')?.value || null;
+    
     try {
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
             method: 'POST',
@@ -773,6 +810,7 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 idea_id: idea.id,
+                channel_id: channelId,
                 title: idea.title,
                 description: idea.description,
                 platform: idea.platform,
@@ -813,6 +851,8 @@ async function submitEndToEnd() {
         btn.disabled = true;
     }
 
+    const channelId = document.getElementById('ideaChannelId')?.value || null;
+    
     try {
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
             method: 'POST',
@@ -827,6 +867,7 @@ async function submitEndToEnd() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 idea_id: idea.id,
+                channel_id: channelId,
                 title: idea.title,
                 description: idea.description,
                 platform: idea.platform,
@@ -1021,6 +1062,339 @@ function closeVideoModal() {
 }
 
 fetchPipeline();
+
+// --- Channel Streams & Overnight Batch Scheduler ---
+let _channelsCache = [];
+
+const _CHANNEL_PRESETS = {
+    motivation: {
+        name: 'Motivation Channel',
+        niche: 'Motivation, Stoic Mindset & Discipline',
+        description: 'Dark, cinematic short-form motivation pairing timeless discipline quotes with atmospheric visuals.',
+        platform: 'Shorts',
+        content_type: 'Quote Reel',
+        visual_style_pack: 'dark_monochrome_epic',
+        target_duration: 10,
+        default_cooldown_seconds: 180,
+        reference_channels: [
+            { name: 'Motiversity', handle_or_url: '@Motiversity', notes: 'Epic cinematic tone, high-contrast storm/warrior mood' },
+            { name: 'Daily Stoic', handle_or_url: '@DailyStoic', notes: 'Timeless philosophy, concise mental strength reflections' },
+        ],
+    },
+    funny_news: {
+        name: 'Funny News (Cartoon)',
+        niche: 'Satirical Funny Trending News & Cartoon Commentary',
+        description: '2D animated cartoon comedy breaking down absurd current headlines with punchy comedic pacing.',
+        platform: 'Shorts',
+        content_type: 'Entertainment',
+        visual_style_pack: 'animated_explainer_2d',
+        target_duration: 30,
+        default_cooldown_seconds: 180,
+        reference_channels: [
+            { name: 'Cartoon News Desk', handle_or_url: '@CartoonNews', notes: 'Fast satirical headline punchlines with 2D cartoon characters' },
+        ],
+    },
+    weird_history: {
+        name: 'Weird History',
+        niche: 'Weird, Bizarre & Untold True History',
+        description: 'Fast-paced strange true historical events with dramatic storytelling and vivid era-accurate visuals.',
+        platform: 'Shorts',
+        content_type: 'Educational',
+        visual_style_pack: 'cinematic_documentary',
+        target_duration: 30,
+        default_cooldown_seconds: 180,
+        reference_channels: [
+            { name: 'Weird History', handle_or_url: '@WeirdHistory', notes: 'Surprising true history hooks, bizarre turning points' },
+            { name: 'History Matters', handle_or_url: '@HistoryMatters', notes: 'Concise witty historical explanations' },
+        ],
+    },
+};
+
+function _populateChannelDropdowns() {
+    const ideaSel = document.getElementById('ideaChannelId');
+    if (ideaSel) {
+        const prev = ideaSel.value;
+        ideaSel.innerHTML = '<option value="">Standalone / No Channel</option>' + _channelsCache.map(ch =>
+            `<option value="${ch.id}">📺 ${escapeHtml(ch.name)}${ch.niche ? ` (${escapeHtml(ch.niche)})` : ''}</option>`
+        ).join('');
+        if (prev && _channelsCache.some(c => c.id === prev)) ideaSel.value = prev;
+    }
+
+    const vidSel = document.getElementById('videosChannelFilter');
+    if (vidSel) {
+        const prev = vidSel.value;
+        vidSel.innerHTML = '<option value="all">All Channels</option>'
+            + _channelsCache.map(ch => `<option value="${ch.id}">📺 ${escapeHtml(ch.name)}</option>`).join('')
+            + '<option value="__none__">Standalone Videos</option>';
+        if (prev) vidSel.value = prev;
+    }
+}
+
+async function loadChannelsCache() {
+    try {
+        const res = await fetch(`${API_BASE}/channels/`);
+        if (!res.ok) return [];
+        _channelsCache = await res.json();
+        _populateChannelDropdowns();
+        return _channelsCache;
+    } catch (e) {
+        console.error('Failed to load channels:', e);
+        return [];
+    }
+}
+
+async function loadChannelsView() {
+    const grid = document.getElementById('channels-grid');
+    if (!grid) return;
+    grid.innerHTML = '<div style="grid-column:1/-1;color:var(--text-muted);padding:20px;"><i class="ri-loader-4-line spin"></i> Loading channels...</div>';
+    await loadChannelsCache();
+
+    if (!_channelsCache.length) {
+        grid.innerHTML = `
+            <div class="glass" style="grid-column:1/-1;padding:40px;text-align:center;">
+                <i class="ri-tv-2-line" style="font-size:48px;color:#a29bfe;display:block;margin-bottom:12px;"></i>
+                <h3 style="margin-bottom:8px;">No Channel Streams Yet</h3>
+                <p style="color:var(--text-muted);font-size:14px;margin-bottom:20px;">Add channels (or click a preset above) with reference channels so ResearchAgent can generate batches of trending videos overnight.</p>
+                <button class="btn btn-primary" onclick="openChannelModal(null, null)"><i class="ri-add-line"></i> Create First Channel</button>
+            </div>`;
+        return;
+    }
+
+    grid.innerHTML = _channelsCache.map(ch => {
+        const refs = (ch.reference_channels || []).map(r =>
+            `<span style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:100px;background:rgba(162,155,254,0.14);border:1px solid rgba(162,155,254,0.28);color:#d6d0ff;font-size:11px;">
+                <i class="ri-link"></i> ${escapeHtml(r.name || r.handle_or_url)}
+             </span>`
+        ).join(' ');
+        const cooldownMin = Math.round(((ch.default_cooldown_seconds ?? 180) / 60) * 10) / 10;
+        const safeName = escapeHtml(ch.name);
+        return `
+        <div class="glass" style="border-radius:18px;padding:20px;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                <div>
+                    <div style="font-size:17px;font-weight:700;color:#fff;">📺 ${safeName}</div>
+                    <div style="font-size:12px;color:#00cec9;margin-top:2px;">${escapeHtml(ch.niche || ch.content_type || 'General')}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                    <button onclick="openChannelModal('${ch.id}', null)" style="padding:6px 9px;border-radius:8px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.05);color:#fff;cursor:pointer;" title="Edit Channel">
+                        <i class="ri-edit-line"></i>
+                    </button>
+                    <button onclick="deleteChannel('${ch.id}', '${safeName}')" style="padding:6px 9px;border-radius:8px;border:1px solid rgba(255,118,117,0.35);background:rgba(255,118,117,0.12);color:#ff7675;cursor:pointer;" title="Delete Channel">
+                        <i class="ri-delete-bin-line"></i>
+                    </button>
+                </div>
+            </div>
+            ${ch.description ? `<p style="font-size:12px;color:var(--text-muted);line-height:1.45;">${escapeHtml(ch.description)}</p>` : ''}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11px;">
+                <span class="tag tag-platform">${escapeHtml(ch.platform || 'Shorts')}</span>
+                <span class="tag" style="background:rgba(253,203,110,0.15);color:#fdcb6e;">${escapeHtml(ch.content_type || 'Educational')}</span>
+                ${ch.target_duration ? `<span class="tag" style="background:rgba(0,206,201,0.15);color:#00cec9;">${ch.target_duration}s</span>` : ''}
+                <span class="tag" style="background:rgba(0,184,148,0.15);color:#00b894;">❄️ ${cooldownMin}m gap</span>
+            </div>
+            <div>
+                <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:6px;">Reference Channels:</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">${refs || '<span style="font-size:11px;color:var(--text-muted);">None saved</span>'}</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;padding:8px 12px;border-radius:10px;background:rgba(0,0,0,0.25);font-size:12px;">
+                <span>Total: <strong>${ch.total_videos || 0}</strong></span>
+                <span style="color:#00b894;">Ready: <strong>${ch.ready_videos || 0}</strong></span>
+                <span style="color:#a29bfe;">Active: <strong>${ch.in_production_videos || 0}</strong></span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;">
+                <button onclick="openChannelBatchModal('${ch.id}')" style="flex:1;padding:9px 12px;border-radius:10px;border:none;background:linear-gradient(135deg,#6c5ce7,#00b894);color:#fff;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
+                    <i class="ri-moon-clear-line"></i> Schedule Batch
+                </button>
+                <button onclick="newVideoInChannel('${ch.id}')" style="padding:9px 12px;border-radius:10px;border:1px solid rgba(162,155,254,0.35);background:rgba(162,155,254,0.12);color:#a29bfe;font-size:12px;font-weight:600;cursor:pointer;">
+                    + Video
+                </button>
+                <button onclick="openChannelVideos('${ch.id}')" style="padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;" title="View Channel Videos">
+                    <i class="ri-video-line"></i>
+                </button>
+                ${ch.ready_videos > 0 ? `<a href="${API_BASE}/channels/${ch.id}/download-zip" style="padding:9px 12px;border-radius:10px;border:1px solid rgba(0,206,201,0.4);background:rgba(0,206,201,0.12);color:#00cec9;font-size:12px;text-decoration:none;display:inline-flex;align-items:center;" title="Download Channel ZIP"><i class="ri-folder-zip-line"></i></a>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function openChannelModal(channelId, presetKey) {
+    const ch = channelId ? _channelsCache.find(c => c.id === channelId) : (presetKey ? _CHANNEL_PRESETS[presetKey] : null);
+    document.getElementById('channelEditId').value = channelId || '';
+    document.getElementById('channelModalTitle').innerText = channelId ? 'Edit Channel Stream' : 'Create Channel Stream';
+    document.getElementById('channelName').value = ch?.name || '';
+    document.getElementById('channelNiche').value = ch?.niche || '';
+    document.getElementById('channelDesc').value = ch?.description || '';
+    document.getElementById('channelPlatform').value = ch?.platform || 'Shorts';
+    document.getElementById('channelType').value = ch?.content_type || 'Educational';
+    document.getElementById('channelVisualStyle').value = ch?.visual_style_pack || '';
+    document.getElementById('channelDuration').value = ch?.target_duration || 15;
+    document.getElementById('channelBrandHandle').value = ch?.brand_handle || '';
+    const cooldownSecs = ch?.default_cooldown_seconds ?? 180;
+    document.getElementById('channelCooldownMin').value = Math.round((cooldownSecs / 60) * 10) / 10;
+    document.getElementById('channelReferenceList').value = (ch?.reference_channels || []).map(r =>
+        [r.name || '', r.handle_or_url || '', r.notes || ''].filter(Boolean).join(' | ')
+    ).join('\n');
+    toggleModal('channelModal');
+}
+
+async function saveChannel(e) {
+    e.preventDefault();
+    const editId = document.getElementById('channelEditId').value;
+    const rawRefs = (document.getElementById('channelReferenceList').value || '').split('\n').map(l => l.trim()).filter(Boolean);
+    const reference_channels = rawRefs.map(line => {
+        const parts = line.split('|').map(p => p.trim());
+        return {
+            name: parts[0] || line,
+            handle_or_url: parts[1] || '',
+            notes: parts.slice(2).join(' | '),
+        };
+    });
+    const cooldownMin = parseFloat(document.getElementById('channelCooldownMin').value || '3');
+    const durVal = parseInt(document.getElementById('channelDuration').value || '0', 10);
+    const contentType = document.getElementById('channelType').value;
+    const payload = {
+        name: document.getElementById('channelName').value.trim(),
+        niche: document.getElementById('channelNiche').value.trim() || null,
+        description: document.getElementById('channelDesc').value.trim() || null,
+        platform: document.getElementById('channelPlatform').value,
+        content_type: contentType,
+        visual_style_pack: document.getElementById('channelVisualStyle').value || null,
+        target_duration: Number.isFinite(durVal) && durVal > 0 ? durVal : null,
+        brand_handle: document.getElementById('channelBrandHandle').value.trim() || null,
+        default_cooldown_seconds: Math.max(0, Math.round((Number.isFinite(cooldownMin) ? cooldownMin : 3) * 60)),
+        reference_channels,
+        metadata_json: contentType === 'Quote Reel' ? { enable_voice: false, enable_text: true, reel_format: 'quote_reel' } : null,
+    };
+
+    try {
+        const url = editId ? `${API_BASE}/channels/${editId}` : `${API_BASE}/channels/`;
+        const method = editId ? 'PUT' : 'POST';
+        const res = await fetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        toggleModal('channelModal');
+        await loadChannelsView();
+    } catch (err) {
+        alert('Failed to save channel: ' + err.message);
+    }
+}
+
+async function deleteChannel(channelId, name) {
+    if (!confirm(`Delete channel "${name}"? Existing videos will be kept as Standalone.`)) return;
+    try {
+        const res = await fetch(`${API_BASE}/channels/${channelId}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await loadChannelsView();
+        fetchPipeline();
+    } catch (err) {
+        alert('Failed to delete channel: ' + err.message);
+    }
+}
+
+function onIdeaChannelSelected(channelId) {
+    if (!channelId) return;
+    const ch = _channelsCache.find(c => c.id === channelId);
+    if (!ch) return;
+    if (ch.platform) document.getElementById('ideaPlatform').value = ch.platform;
+    if (ch.content_type) {
+        document.getElementById('ideaType').value = ch.content_type;
+        onIdeaTypeChange(ch.content_type);
+    }
+    if (ch.visual_style_pack) document.getElementById('ideaVisualStyle').value = ch.visual_style_pack;
+    if (ch.brand_handle) document.getElementById('ideaBrandHandle').value = ch.brand_handle;
+    if (ch.target_duration) {
+        const durEl = document.getElementById('ideaDuration');
+        const matchingOpt = Array.from(durEl.options).some(o => o.value === String(ch.target_duration));
+        if (matchingOpt) {
+            durEl.value = String(ch.target_duration);
+            onIdeaDurationChange(String(ch.target_duration));
+        } else {
+            durEl.value = 'custom';
+            onIdeaDurationChange('custom');
+            document.getElementById('ideaCustomDuration').value = String(ch.target_duration);
+        }
+    }
+}
+
+function newVideoInChannel(channelId) {
+    loadChannelsCache().then(() => {
+        const sel = document.getElementById('ideaChannelId');
+        if (sel) sel.value = channelId;
+        onIdeaChannelSelected(channelId);
+        toggleModal('ideaModal');
+    });
+}
+
+function openChannelVideos(channelId) {
+    switchTab(document.getElementById('nav-videos'), 'videos');
+    setTimeout(() => {
+        const filterEl = document.getElementById('videosChannelFilter');
+        if (filterEl) {
+            filterEl.value = channelId;
+            filterVideos();
+        }
+    }, 250);
+}
+
+function openChannelBatchModal(channelId) {
+    const ch = _channelsCache.find(c => c.id === channelId);
+    if (!ch) return;
+    document.getElementById('batchChannelId').value = ch.id;
+    const refsCount = (ch.reference_channels || []).length;
+    document.getElementById('batchChannelSummary').innerText =
+        `Channel: ${ch.name} · ${refsCount} saved reference channel(s) · Niche: ${ch.niche || ch.content_type || 'General'}`;
+    document.getElementById('batchVideoCount').value = 10;
+    const cooldownMin = Math.round(((ch.default_cooldown_seconds ?? 180) / 60) * 10) / 10;
+    document.getElementById('batchCooldownMin').value = cooldownMin;
+    document.getElementById('batchTopicHint').value = '';
+    toggleModal('channelBatchModal');
+}
+
+async function submitChannelBatch() {
+    const channelId = document.getElementById('batchChannelId').value;
+    const count = parseInt(document.getElementById('batchVideoCount').value || '10', 10);
+    const cooldownMin = parseFloat(document.getElementById('batchCooldownMin').value || '3');
+    const topicHint = document.getElementById('batchTopicHint').value.trim() || null;
+    const btn = document.getElementById('launchChannelBatchBtn');
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Researching Trends & Scheduling...';
+
+    try {
+        const res = await fetch(`${API_BASE}/channels/${channelId}/generate-batch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                count: Math.max(1, Math.min(50, Number.isFinite(count) ? count : 10)),
+                cooldown_seconds: Math.max(0, Math.round((Number.isFinite(cooldownMin) ? cooldownMin : 3) * 60)),
+                topic_hint: topicHint,
+            }),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        toggleModal('channelBatchModal');
+        switchTab(document.getElementById('nav-dashboard'), 'dashboard');
+        fetchPipeline();
+        if (typeof addLogLine === 'function') {
+            addLogLine(`[Channels] Scheduled ${data.count} distinct videos for "${data.channel_name}" (${data.cooldown_seconds}s GPU cooldown between videos).`, 'system');
+        }
+    } catch (err) {
+        alert('Failed to schedule channel batch: ' + err.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+    }
+}
+
+loadChannelsCache();
 
 // --- Terminal Controls & Draggable Window ---
 let isDraggingTerminal = false;

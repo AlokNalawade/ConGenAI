@@ -1,5 +1,6 @@
 import json
-from typing import Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional
 from app.agents.base import BaseAgent
 from app.core.logging import log_manager
 from app.models.ai_contracts import ResearchResult, validate_ai_response
@@ -35,6 +36,7 @@ Return ONLY valid JSON with the following structure:
         platform: str = "Shorts",
         description: str = "",
         grounded_sources: Optional[List[Dict[str, str]]] = None,
+        channel_context: Optional[Dict[str, Any]] = None,
     ) -> ResearchResult:
         await log_manager.broadcast(f"Initiating grounded research protocol for topic: '{topic}'", agent="ResearchAgent")
         parts = [
@@ -42,6 +44,11 @@ Return ONLY valid JSON with the following structure:
             f"Target Audience: {target_audience}",
             f"Platform: {platform}",
         ]
+        if channel_context:
+            parts.append(
+                "Channel Context & Reference Channels (match this channel's style and current trends without copying reference titles verbatim):\n"
+                + json.dumps(channel_context, indent=2, ensure_ascii=False)
+            )
         if description and description.strip():
             parts.append(f"User Brief / Description (preserve core thesis & facts):\n{description.strip()}")
         if grounded_sources:
@@ -53,4 +60,141 @@ Return ONLY valid JSON with the following structure:
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         validated = validate_ai_response(raw_res, ResearchResult)
         return validated
+
+    async def research_channel_trends_and_topics(
+        self,
+        channel_name: str,
+        niche: str = "",
+        description: str = "",
+        reference_channels: Optional[List[Dict[str, Any]]] = None,
+        count: int = 10,
+        platform: str = "Shorts",
+        topic_hint: str = "",
+        existing_titles: Optional[List[str]] = None,
+        grounded_sources: Optional[List[Dict[str, str]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Research trending topics inspired by saved reference channels and return `count` distinct video briefs."""
+        target_count = max(1, min(50, int(count)))
+        await log_manager.broadcast(
+            f"🔎 ResearchAgent analyzing reference channels & current trends for '{channel_name}' ({target_count} videos)...",
+            agent="ResearchAgent",
+        )
+
+        system_prompt = (
+            "You are an expert YouTube Shorts / Reels Trend Researcher & Channel Programmer.\n"
+            "Given a channel's niche, creative brief, saved reference channels, and current trend context, "
+            "propose DISTINCT high-retention video concepts inspired by those reference channels and what is trending now.\n"
+            "CRITICAL RULES:\n"
+            "1. Draw inspiration from the reference channels' format, pacing, tone, and audience appeal — NEVER copy a reference video title verbatim.\n"
+            "2. Every generated video must cover a genuinely different topic/angle/story. Never repeat any title in Existing Channel Titles.\n"
+            "3. Match the channel's exact genre (e.g. dark stoic motivation, satirical cartoon news, bizarre true history).\n"
+            "4. Never fabricate fake academic statistics or citations.\n"
+            "Return ONLY valid JSON matching:\n"
+            "{\n"
+            "  \"videos\": [\n"
+            "    {\n"
+            "      \"title\": \"Distinct clickable short-form title\",\n"
+            "      \"description\": \"2-3 sentence visual + story brief for production\",\n"
+            "      \"angle\": \"Specific creative angle (e.g. Hidden Historical Irony)\",\n"
+            "      \"hook_strategy\": \"Opening 2-second visual/hook approach\",\n"
+            "      \"target_audience\": \"Primary audience segment\",\n"
+            "      \"trend_signal\": \"Why this resonates with current trends + reference style\",\n"
+            "      \"differentiator\": \"What makes this video distinct from the rest of the batch\"\n"
+            "    }\n"
+            "  ]\n"
+            "}"
+        )
+
+        seen_norms: set[str] = {
+            " ".join(re.findall(r"[a-z0-9]+", t.lower()))
+            for t in (existing_titles or [])
+            if t and str(t).strip()
+        }
+        collected: List[Dict[str, Any]] = []
+
+        for attempt in range(2):
+            remaining = target_count - len(collected)
+            if remaining <= 0:
+                break
+            already_titles = [c["title"] for c in collected] + list(existing_titles or [])
+            prompt_payload = {
+                "channel_name": channel_name,
+                "niche": niche or channel_name,
+                "channel_brief": description,
+                "platform": platform,
+                "requested_count": remaining,
+                "topic_focus_hint": topic_hint or "",
+                "reference_channels": reference_channels or [],
+                "existing_or_already_picked_titles": already_titles[-40:],
+                "grounded_trend_sources": grounded_sources or [],
+            }
+            user_prompt = (
+                f"Generate EXACTLY {remaining} distinct, non-overlapping video concepts for this channel.\n"
+                + json.dumps(prompt_payload, indent=2, ensure_ascii=False)
+            )
+            try:
+                raw = await self.run(system_prompt, user_prompt, json_mode=True)
+                items = raw.get("videos", []) if isinstance(raw, dict) else []
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        title = str(item.get("title") or "").strip()
+                        norm = " ".join(re.findall(r"[a-z0-9]+", title.lower()))
+                        if not title or not norm or norm in seen_norms:
+                            continue
+                        seen_norms.add(norm)
+                        collected.append({
+                            "title": title,
+                            "description": str(item.get("description") or f"{niche or channel_name}: {title}").strip(),
+                            "angle": str(item.get("angle") or "Trending Angle").strip(),
+                            "hook_strategy": str(item.get("hook_strategy") or "Pattern Interrupt").strip(),
+                            "target_audience": str(item.get("target_audience") or "General").strip(),
+                            "trend_signal": str(item.get("trend_signal") or "Inspired by reference channels & current niche trends").strip(),
+                            "differentiator": str(item.get("differentiator") or f"Distinct angle #{len(collected) + 1}").strip(),
+                        })
+                        if len(collected) >= target_count:
+                            break
+            except Exception as exc:
+                await log_manager.broadcast(
+                    f"⚠️ Channel trend research attempt {attempt + 1} partial fallback: {exc}",
+                    agent="ResearchAgent",
+                )
+
+        # Deterministic safety pad only if LLM still returned fewer than requested
+        base_subject = topic_hint.strip() or niche.strip() or channel_name
+        angle_bank = [
+            "Untold Turning Point", "Contrarian Breakdown", "Hidden Origin Story",
+            "Rapid Myth vs Reality", "Unexpected Consequence", "High-Stakes Moment",
+            "Forgotten Parallel", "Modern Lesson", "Behind-the-Scenes Twist", "60-Second Deep Dive",
+        ]
+        idx = 0
+        while len(collected) < target_count:
+            angle_label = angle_bank[idx % len(angle_bank)]
+            suffix = f" ({idx // len(angle_bank) + 1})" if idx >= len(angle_bank) else ""
+            candidate_title = f"{base_subject}: {angle_label}{suffix}"
+            norm = " ".join(re.findall(r"[a-z0-9]+", candidate_title.lower()))
+            idx += 1
+            if norm in seen_norms:
+                continue
+            seen_norms.add(norm)
+            collected.append({
+                "title": candidate_title,
+                "description": f"{description or base_subject} — framed through {angle_label.lower()} inspired by channel references.",
+                "angle": angle_label,
+                "hook_strategy": "Curiosity Gap",
+                "target_audience": "General",
+                "trend_signal": "Evergreen + trending niche framing",
+                "differentiator": angle_label,
+            })
+
+        batch_titles = [c["title"] for c in collected]
+        for pos, item in enumerate(collected):
+            item["avoid_overlap_with"] = [t for j, t in enumerate(batch_titles) if j != pos][:10]
+
+        await log_manager.broadcast(
+            f"✅ ResearchAgent prepared {len(collected)} distinct video briefs for '{channel_name}'.",
+            agent="ResearchAgent",
+        )
+        return collected
 
