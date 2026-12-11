@@ -232,3 +232,13 @@ async def test_worker_cooldown_waits_remaining_180s_between_batch_videos(monkeyp
 
     assert len(slept) >= 1
     assert slept[0] == 2.0
+
+
+def test_worker_disallows_parallel_pipelines(monkeypatch):
+    from app.core.compute_config import load_compute_config
+    from app.workflows.task_queue import WorkerSettings
+
+    monkeypatch.setenv("PROFILE", "5090")
+    cfg = load_compute_config()
+    assert cfg.max_concurrent_jobs == 1
+    assert WorkerSettings.max_jobs == 1

@@ -187,7 +187,11 @@ class WanVideoService:
         else:
             # 704x1280 x 81 frames + T5-XXL + VAE decode can exceed 32 GB without model CPU offload
             self.cpu_offload = self.high_res
-        self.scene_cooldown_seconds = max(0.0, float(os.getenv("WAN_SCENE_COOLDOWN_SECONDS", "0") or 0))
+        raw_cooldown = os.getenv("WAN_SCENE_COOLDOWN_SECONDS")
+        if raw_cooldown is None or not raw_cooldown.strip():
+            self.scene_cooldown_seconds = 30.0
+        else:
+            self.scene_cooldown_seconds = max(0.0, float(raw_cooldown))
 
     def _resolve_model_source(self) -> tuple[str, bool]:
         if self.model_path and os.path.isdir(self.model_path):

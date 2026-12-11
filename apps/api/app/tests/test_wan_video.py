@@ -287,6 +287,10 @@ async def test_scene_agent_propagates_topic_description_and_strategy():
 
 
 def test_wan_scene_cooldown_env_parsing(monkeypatch):
+    monkeypatch.delenv("WAN_SCENE_COOLDOWN_SECONDS", raising=False)
+    svc_default = WanVideoService()
+    assert svc_default.scene_cooldown_seconds == 30.0
+
     monkeypatch.setenv("WAN_SCENE_COOLDOWN_SECONDS", "12")
     svc = WanVideoService()
     assert svc.scene_cooldown_seconds == 12.0
@@ -808,3 +812,90 @@ async def test_quote_reel_strips_social_cta_and_prop_narration_rules():
         )
     assert "save this" not in (plan.scenes[0].onscreen_text or "").lower()
     assert "IF NOT NOW, THEN WHEN?" in (plan.scenes[0].onscreen_text or "")
+
+
+@pytest.mark.asyncio
+async def test_wan_render_step_pauses_30s_between_scenes(monkeypatch, tmp_path):
+    from sqlalchemy import delete
+    from app.db.models import AgentRun, PipelineJobDB, PipelineRun as DBPipelineRun, Scene as DBScene
+
+    monkeypatch.delenv("TESTING", raising=False)
+    content_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    sc1_id = uuid.uuid4()
+    sc2_id = uuid.uuid4()
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            id=content_id,
+            title="Cooldown verification clip",
+            platform="Reels",
+            status="draft",
+            metadata_json={"enable_voice": False, "enable_music": False, "enable_sfx": False, "enable_text": False},
+        )
+        run = DBPipelineRun(id=run_id, content_id=content_id, status="running", current_stage="RENDER")
+        sc1 = DBScene(id=sc1_id, content_id=content_id, pipeline_run_id=run_id, scene_number=1, duration=4.0, narration="", visual_description="Opening shot", visual_prompt="Shot 1", status="completed")
+        sc2 = DBScene(id=sc2_id, content_id=content_id, pipeline_run_id=run_id, scene_number=2, duration=4.0, narration="", visual_description="Closing shot", visual_prompt="Shot 2", status="completed")
+        db.add_all([content, run, sc1, sc2])
+        await db.commit()
+
+        try:
+            ctx = WorkflowContext(
+                content_id=content_id,
+                title=content.title,
+                platform="Reels",
+                pipeline_run_id=run_id,
+                enable_voice=False,
+                enable_music=False,
+                enable_sfx=False,
+                enable_text=False,
+                scene_assets={
+                    1: {"scene_id": sc1_id, "duration": 4.0, "narration": "", "visual_prompt": "Shot 1", "image_path": None, "audio_path": None},
+                    2: {"scene_id": sc2_id, "duration": 4.0, "narration": "", "visual_prompt": "Shot 2", "image_path": None, "audio_path": None},
+                },
+            )
+            clip1 = tmp_path / "sc1.mp4"
+            clip2 = tmp_path / "sc2.mp4"
+            muxed = tmp_path / "muxed.mp4"
+            final_mp4 = tmp_path / "final.mp4"
+            for p in (clip1, clip2, muxed, final_mp4):
+                p.write_bytes(b"MP4" * 200)
+
+            mock_wan = MagicMock()
+            mock_wan.model_id = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+            mock_wan.scene_cooldown_seconds = 30.0
+            mock_wan.generate = AsyncMock(side_effect=[
+                {"path": str(clip1), "width": 480, "height": 832},
+                {"path": str(clip2), "width": 480, "height": 832},
+            ])
+            mock_wan.unload = MagicMock()
+
+            sleep_calls = []
+
+            async def _fake_sleep(secs):
+                sleep_calls.append(secs)
+
+            pipeline = ContentPipeline(
+                model_manager=ModelManager.for_profile("5090"),
+                model_router=ModelRouter.for_profile("5090"),
+            )
+            with (
+                patch("app.workflows.content_pipeline.WanVideoService", return_value=mock_wan),
+                patch("app.core.config.settings.ENABLE_RENDERED_SCENE_REVIEW", False),
+                patch("app.services.video_service.VideoService.mux_audio", return_value=str(muxed)),
+                patch("app.agents.video.VideoAgent.assemble_final", new_callable=AsyncMock, return_value=str(final_mp4)),
+                patch.object(pipeline, "_generate_render_thumbnails", new_callable=AsyncMock),
+                patch("app.workflows.content_pipeline.asyncio.sleep", side_effect=_fake_sleep),
+            ):
+                await pipeline._run_wan_render_step(ctx, db)
+
+            assert mock_wan.generate.await_count == 2
+            assert sum(sleep_calls) == pytest.approx(30.0)
+        finally:
+            await db.execute(delete(AgentRun).where(AgentRun.content_id == content_id))
+            await db.execute(delete(DBAsset).where(DBAsset.content_id == content_id))
+            await db.execute(delete(DBScene).where(DBScene.content_id == content_id))
+            await db.execute(delete(PipelineJobDB).where(PipelineJobDB.content_id == content_id))
+            await db.execute(delete(DBPipelineRun).where(DBPipelineRun.content_id == content_id))
+            await db.execute(delete(DBContent).where(DBContent.id == content_id))
+            await db.commit()

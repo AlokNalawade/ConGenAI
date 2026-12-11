@@ -1606,13 +1606,39 @@ class ContentPipeline:
         )
         style_pack = VisualDNAService.get_style_pack(style_pack_name)
         caption_style = "quote_minimal" if ctx.reel_format == "quote_reel" else "kinetic"
+        raw_cooldown = getattr(service, "scene_cooldown_seconds", 0)
+        cooldown_secs = float(raw_cooldown) if isinstance(raw_cooldown, (int, float)) else 0.0
+        rendered_any_scene = False
+
+        async def _pause_gpu_cooldown(label: str, progress_pct: int) -> None:
+            if cooldown_secs <= 0 or os.getenv("TESTING"):
+                return
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+            await self._update_job_progress(
+                db, ctx, progress_pct,
+                f"RENDER · GPU cooldown ({cooldown_secs:.0f}s)",
+            )
+            await log_manager.broadcast(
+                f"❄️ {label}: GPU/PSU cooldown pause ({cooldown_secs:.0f}s)...",
+                agent="WanVideoAgent",
+            )
+            remaining = float(cooldown_secs)
+            while remaining > 0:
+                await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+                chunk = min(5.0, remaining)
+                await asyncio.sleep(chunk)
+                remaining -= chunk
+            await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
 
         try:
             async with self.semaphores.image_gpu:
                 async with self.semaphores.ffmpeg:
                     async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider="wan-diffusers", model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
-                        raw_cooldown = getattr(service, "scene_cooldown_seconds", 0)
-                        cooldown_secs = float(raw_cooldown) if isinstance(raw_cooldown, (int, float)) else 0.0
                         total_scenes = max(1, len(sorted_scenes))
                         for idx, sc_num in enumerate(sorted_scenes):
                             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
@@ -1806,27 +1832,24 @@ class ContentPipeline:
                                     db.add(scene_asset)
                                     await db.commit()
 
-                            if cooldown_secs > 0 and idx < total_scenes - 1 and not os.getenv("TESTING"):
-                                try:
-                                    import torch
-                                    if torch.cuda.is_available():
-                                        torch.cuda.empty_cache()
-                                except Exception:
-                                    pass
-                                await log_manager.broadcast(
-                                    f"❄️ Scene {sc_num}: GPU/PSU cooldown pause ({cooldown_secs:.0f}s)...",
-                                    agent="WanVideoAgent",
-                                )
-                                await asyncio.sleep(cooldown_secs)
-                                await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
+                            rendered_any_scene = True
+                            if idx < total_scenes - 1:
+                                await _pause_gpu_cooldown(f"Scene {sc_num}", scene_pct_end)
 
                         await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
         finally:
             service.unload()
 
+        review_enabled = bool(
+            getattr(__import__("app.core.config", fromlist=["settings"]).settings, "ENABLE_RENDERED_SCENE_REVIEW", False)
+            and not os.getenv("TESTING")
+        )
+        if rendered_any_scene and review_enabled:
+            await _pause_gpu_cooldown("Pre-review", 79)
+
         # Review the actual rendered clips with local Ollama vision after Wan releases VRAM.
         # Failed clips are selectively regenerated once; unrelated scenes are kept intact.
-        if getattr(__import__("app.core.config", fromlist=["settings"]).settings, "ENABLE_RENDERED_SCENE_REVIEW", False) and not os.getenv("TESTING"):
+        if review_enabled:
             from app.services.rendered_scene_review import RenderedSceneReviewService
             reviewer = RenderedSceneReviewService()
             previous_path = None
@@ -1871,6 +1894,7 @@ class ContentPipeline:
                     )
                     base_seed = int(data.get("video_seed") or style_pack.default_seed)
                     retry_seed = base_seed + 7919
+                    await _pause_gpu_cooldown(f"Scene {sc_num} retry", rev_pct)
                     await log_manager.broadcast(
                         f"♻️ Scene {sc_num}: selective Wan retry 1/1 ({repair_prompt[:110]}...)",
                         agent="RenderedSceneReview",

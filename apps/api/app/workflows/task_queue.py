@@ -319,10 +319,8 @@ async def execute_pipeline_job(
                 _last_batch_video_finished_at = time.monotonic()
 
     try:
-        if cooldown_seconds > 0:
-            async with _get_gpu_batch_lock():
-                context = await _run_pipeline_attempt()
-        else:
+        # Never allow parallel pipeline runs; strictly serialize all jobs one-by-one.
+        async with _get_gpu_batch_lock():
             context = await _run_pipeline_attempt()
 
         if context.current_state == WorkflowState.FAILED or (context.errors and any("PIPELINE" in str(e) for e in context.errors)):
@@ -604,7 +602,7 @@ class WorkerSettings:
     functions = [execute_pipeline_job]
     on_startup = on_worker_startup
     on_shutdown = on_worker_shutdown
-    max_jobs = compute_config.max_concurrent_jobs
+    max_jobs = 1  # Strictly single-pipeline execution; never run pipelines in parallel
     job_timeout = 7200  # 2 hours max per pipeline job (multi-scene Wan 2.2)
     max_tries = 1       # Do not retry unrecoverable pipeline jobs infinitely
     redis_settings = RedisSettings(

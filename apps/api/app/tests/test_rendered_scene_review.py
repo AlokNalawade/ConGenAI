@@ -177,6 +177,7 @@ async def test_wan_render_fails_closed_when_rendered_scene_review_fails(tmp_path
 
     with (
         patch("app.services.wan_service.WanVideoService", return_value=fake_service),
+        patch("app.workflows.content_pipeline.WanVideoService", return_value=fake_service),
         patch("app.workflows.content_pipeline.VideoAgent", return_value=fake_video_agent),
         patch("app.workflows.content_pipeline.ensure_not_cancelled", new_callable=AsyncMock),
         patch("app.workflows.content_pipeline.AgentTracker", return_value=MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock())),

@@ -80,7 +80,7 @@ def load_compute_config() -> ComputeConfig:
             allow_ephemeral_jobs=allow_ephemeral,
             image_concurrency=img_conc,
             tts_concurrency=tts_conc,
-            max_concurrent_jobs=int(os.getenv("MAX_CONCURRENT_JOBS", "3")),
+            max_concurrent_jobs=1,
             worker_heartbeat_seconds=int(os.getenv("WORKER_HEARTBEAT_SECONDS", "30")),
             stale_job_timeout_seconds=int(os.getenv("STALE_JOB_TIMEOUT_SECONDS", "300")),
             # RTX 5090 resource caps
