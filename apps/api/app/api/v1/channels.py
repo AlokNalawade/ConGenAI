@@ -363,6 +363,9 @@ async def generate_channel_batch(
         topic_hint=req.topic_hint or "",
         existing_titles=existing_titles,
         grounded_sources=grounded_sources,
+        content_type=ch.content_type or "Educational",
+        target_duration=ch.target_duration,
+        visual_style_pack=ch.visual_style_pack,
     )
 
     batch_id = f"batch_{uuid.uuid4().hex[:8]}"

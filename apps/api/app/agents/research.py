@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional
 from app.agents.base import BaseAgent
@@ -72,13 +73,31 @@ Return ONLY valid JSON with the following structure:
         topic_hint: str = "",
         existing_titles: Optional[List[str]] = None,
         grounded_sources: Optional[List[Dict[str, str]]] = None,
+        content_type: str = "Educational",
+        target_duration: Optional[int] = None,
+        visual_style_pack: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Research trending topics inspired by saved reference channels and return `count` distinct video briefs."""
         target_count = max(1, min(50, int(count)))
+        dur_secs = int(target_duration) if (target_duration and int(target_duration) > 0) else None
+        max_clips = max(1, math.ceil(dur_secs / 5.0)) if dur_secs else 6
+        is_quote_reel = str(content_type or "").strip().lower() in {"quote reel", "quote_reel"} or (dur_secs is not None and dur_secs <= 12)
         await log_manager.broadcast(
             f"🔎 ResearchAgent analyzing reference channels & current trends for '{channel_name}' ({target_count} videos)...",
             agent="ResearchAgent",
         )
+
+        if is_quote_reel:
+            format_rule = (
+                f"4. FORMAT & DURATION LOCK ({dur_secs or 10}s Quote/Atmospheric Reel, {max_clips} continuous clip(s), ZERO voiceover): "
+                "Each 'description' MUST describe 1-2 calm atmospheric visual scenes only (no spoken dialogue, no rapid-fire skits, "
+                "no 5-cut montages, no red X stamps or multi-card text overlays). Focus on timeless theme + cinematic visual mood.\n"
+            )
+        else:
+            format_rule = (
+                f"4. FORMAT & DURATION LOCK ({dur_secs or 30}s max, ~{max_clips} clips up to 5s each, visual_style='{visual_style_pack or 'auto'}'): "
+                "Keep each 'description' cleanly filmable within that runtime without rapid-fire multi-cut skits or overlaid UI stamps.\n"
+            )
 
         system_prompt = (
             "You are an expert YouTube Shorts / Reels Trend Researcher & Channel Programmer.\n"
@@ -88,7 +107,8 @@ Return ONLY valid JSON with the following structure:
             "1. Draw inspiration from the reference channels' format, pacing, tone, and audience appeal — NEVER copy a reference video title verbatim.\n"
             "2. Every generated video must cover a genuinely different topic/angle/story. Never repeat any title in Existing Channel Titles.\n"
             "3. Match the channel's exact genre (e.g. dark stoic motivation, satirical cartoon news, bizarre true history).\n"
-            "4. Never fabricate fake academic statistics or citations.\n"
+            + format_rule
+            + "5. Never fabricate fake academic statistics or citations.\n"
             "Return ONLY valid JSON matching:\n"
             "{\n"
             "  \"videos\": [\n"
@@ -122,6 +142,10 @@ Return ONLY valid JSON with the following structure:
                 "niche": niche or channel_name,
                 "channel_brief": description,
                 "platform": platform,
+                "content_type": content_type,
+                "target_duration_seconds": dur_secs,
+                "max_visual_clips": max_clips,
+                "visual_style_pack": visual_style_pack or "auto",
                 "requested_count": remaining,
                 "topic_focus_hint": topic_hint or "",
                 "reference_channels": reference_channels or [],

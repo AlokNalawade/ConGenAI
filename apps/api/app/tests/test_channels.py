@@ -194,8 +194,9 @@ async def test_channel_batch_research_generates_10_unique_videos_with_3m_cooldow
             titles = [j["title"] for j in data["queued_jobs"]]
             assert len(set(titles)) == 10
 
-            # Research prompt referenced saved reference channel
-            _, research_prompt = mock_research_run.call_args.args[:2]
+            # Research prompt referenced saved reference channel and Quote Reel format lock
+            research_sys, research_prompt = mock_research_run.call_args.args[:2]
+            assert "FORMAT & DURATION LOCK (10s Quote/Atmospheric Reel" in research_sys
             assert "Motiversity" in research_prompt
 
             # Verify batch row in DB persists cooldown_seconds=180 and channel_id
