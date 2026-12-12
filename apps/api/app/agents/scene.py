@@ -122,10 +122,10 @@ Return ONLY valid JSON with this structure:
             if reel_format == "quote_reel":
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
-                    f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (EXACTLY {est_scenes} atmospheric slow-motion scene(s), up to 5.0s per scene).",
-                    "Keep 'onscreen_text' strictly limited to the clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if multiple scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene(s) — NEVER break words awkwardly and NEVER put 'Save this.' or 'Follow' in onscreen_text).",
+                    f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (EXACTLY {est_scenes} dynamic dramatic visual scene(s), up to 5.0s per scene).",
+                    "Keep 'onscreen_text' strictly limited to clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if multiple scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene). If Script Data includes an author line (e.g. '— Author'), preserve '\\n— Author' as the final line of the last scene's 'onscreen_text' — NEVER put 'Save this.' or 'Follow' in onscreen_text.",
                     "Set each scene's 'narration' cleanly across the quote words so script coverage holds.",
-                    "Write 'visual_prompt' starting with the main atmospheric subject in dark cinematic slow motion with NO text inside the image.",
+                    "VISUAL-TO-QUOTE COHESION (CRITICAL): Design visual_prompt so Scene 1 and Scene 2 directly DRAMATIZE the exact emotional conflict and breakthrough of the quote in Script Data using clear human motion, exertion, or dramatic kinetic atmosphere (NEVER static props like empty chairs, unlit candles, or pedestals) with NO text inside the image.",
                 ]
             elif target_duration <= 5:
                 context_lines = [
@@ -142,9 +142,9 @@ Return ONLY valid JSON with this structure:
         elif reel_format == "quote_reel":
             context_lines = [
                 f"Target Platform: {platform} ({orientation}).{style_hint}",
-                "REEL FORMAT: QUOTE REEL — Return EXACTLY 1 atmospheric slow-motion scene of duration 6.0 seconds (or at most 2 scenes totaling 6-8 seconds).",
-                "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines) and set 'narration' to the exact quote text so script coverage holds. NEVER include 'Save this' or 'Follow' in onscreen_text.",
-                "Write 'visual_prompt' starting with the moody dark atmospheric warrior/cinematic subject in slow motion with NO text inside the image.",
+                "REEL FORMAT: QUOTE REEL — Return EXACTLY 1 dynamic dramatic scene of duration 6.0 seconds (or at most 2 scenes totaling 6-8 seconds).",
+                "Put the full 2-line uppercase quote cleanly in 'onscreen_text' (with a newline between the 2 lines) and preserve any '\\n— Author' attribution on the last line; set 'narration' to the exact quote text so script coverage holds. NEVER include 'Save this' or 'Follow' in onscreen_text.",
+                "VISUAL-TO-QUOTE COHESION (CRITICAL): Design 'visual_prompt' so the scenes directly dramatize the chosen quote using vivid human exertion or kinetic natural drama (NEVER static empty chairs or unlit candles) with NO text inside the image.",
             ]
         else:
             context_lines = [

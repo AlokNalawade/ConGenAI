@@ -92,22 +92,19 @@ Return ONLY JSON:
             if beat:
                 scene.narrative_beat = beat
             scene.continuity_anchor = str(item["continuity_anchor"]).strip()
-            scene.visual_description = str(item["visual_description"]).strip()
-            # Wan prompt sanitization caps prompts at 65 words. Allocate a strict
-            # word budget so the ending state and continuity ledger are not truncated.
-            def compact(value, limit):
-                return " ".join(str(value or "").split()[:limit])
+            raw_desc = str(item["visual_description"]).strip()
+            scene.visual_description = f"{raw_desc} (State shift: {before} -> {after})".strip()
 
-            scene.visual_prompt = (
-                f"STORY {compact(arc, 3)}. "
-                f"ID {compact(scene.continuity_anchor, 6)}. "
-                f"BEFORE {compact(before, 6)}. "
-                f"AFTER {compact(after, 6)}. "
-                f"WHY {compact(item['cause'], 3)}. "
-                f"ACTION {compact(action, 7)}. "
-                f"CAMERA {compact(item['camera_plan'], 4)}. "
-                f"SHOT {compact(prompt, 22)}"
-            )
+            # Write a clean natural-language Wan diffusion prompt (no pseudo-code tags like STORY/BEFORE)
+            # while anchoring the recurring subject and camera move within <= 60 words.
+            shot_clean = prompt.rstrip(". ")
+            cam_clean = str(item["camera_plan"]).strip().rstrip(". ")
+            anchor_clean = scene.continuity_anchor.rstrip(". ")
+            combined = f"{shot_clean}, {cam_clean}, {anchor_clean}".strip(" ,.")
+            words = combined.split()
+            if len(words) > 60:
+                words = words[:60]
+            scene.visual_prompt = " ".join(words)
             prior_state = after
             actions.append(action_norm)
             prompts.append(prompt_norm)

@@ -213,6 +213,48 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f.write(ass_header + "\n".join(all_lines))
         return output_path
 
+    @staticmethod
+    def _split_quote_and_author(quote_text: str) -> tuple[list[str], Optional[str]]:
+        """Separate quote body lines from an optional trailing attribution (e.g. '— Author')."""
+        clean = (quote_text or "").strip()
+        if not clean:
+            return [], None
+
+        raw_lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+        author: Optional[str] = None
+        quote_lines: list[str] = []
+
+        attr_line_re = re.compile(r"^(?:—|–|--|-|~)\s*([A-Za-z][A-Za-z0-9 .,'’-]{1,60})$")
+        inline_attr_re = re.compile(r"^(.*?)\s+(?:—|–|--)\s*([A-Za-z][A-Za-z0-9 .,'’-]{1,50})$")
+
+        for idx, ln in enumerate(raw_lines):
+            if idx == len(raw_lines) - 1 and idx >= 1:
+                m_line = attr_line_re.match(ln)
+                if m_line:
+                    author = m_line.group(1).strip()
+                    continue
+            if idx == len(raw_lines) - 1:
+                m_inline = inline_attr_re.match(ln)
+                if m_inline and m_inline.group(1).strip():
+                    quote_lines.append(m_inline.group(1).strip())
+                    author = m_inline.group(2).strip()
+                    continue
+            quote_lines.append(ln)
+
+        return quote_lines, author
+
+    @staticmethod
+    def _format_author_name(author: str) -> str:
+        """Render author attribution cleanly in readable Title Case."""
+        words = [w for w in str(author or "").strip().split() if w]
+        formatted = []
+        for w in words:
+            if "." in w and len(w) <= 5:
+                formatted.append(w.upper())
+            else:
+                formatted.append(w.capitalize())
+        return " ".join(formatted)
+
     @classmethod
     def generate_minimal_quote_ass(
         cls,
@@ -221,20 +263,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         output_path: str,
         brand_handle: Optional[str] = None,
     ) -> KineticSubtitleResult:
-        """Generate clean centered uppercase editorial typography with an optional bottom brand handle."""
+        """Generate clean centered editorial quote typography with smaller italic author attribution."""
         import textwrap
 
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        clean_quote = (quote_text or "").strip()
-        raw_lines = [ln.strip() for ln in clean_quote.splitlines() if ln.strip()]
-        if len(raw_lines) <= 1 and clean_quote:
-            wrapped = textwrap.wrap(clean_quote.upper(), width=26)
-            formatted_quote = r"\N".join(wrapped[:3])
+        quote_lines, author = cls._split_quote_and_author(quote_text)
+        if len(quote_lines) <= 1 and quote_lines:
+            wrapped = textwrap.wrap(quote_lines[0].upper(), width=26)
+            formatted_lines = wrapped[:3]
         else:
-            formatted_quote = r"\N".join(ln.upper() for ln in raw_lines[:3])
+            formatted_lines = [ln.upper() for ln in quote_lines[:3]]
 
-        # Escape ASS braces just in case
+        formatted_quote = r"\N".join(formatted_lines)
         formatted_quote = formatted_quote.replace("{", "(").replace("}", ")")
+        if author:
+            clean_author = cls._format_author_name(author).replace("{", "(").replace("}", ")")
+            author_suffix = rf"\N{{\rQuoteAuthor}}— {clean_author}"
+            formatted_quote = f"{formatted_quote}{author_suffix}" if formatted_quote else rf"{{\rQuoteAuthor}}— {clean_author}"
+
         dur = max(1.0, float(duration or 6.0))
 
         def fmt_time(seconds: float) -> str:
@@ -254,6 +300,7 @@ PlayResY: 1920
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Quote,Georgia,36,&H00F4F4F5,&H00000000,&H99000000,&H99000000,1,0,0,0,100,100,2,0,1,1.0,1.5,5,90,90,40,1
+Style: QuoteAuthor,Georgia,22,&H00D4D4D8,&H00000000,&H99000000,&H99000000,0,1,0,0,100,100,1.5,0,1,1.0,1.2,5,90,90,40,1
 Style: Handle,Inter,20,&H45FFFFFF,&H00000000,&H99000000,&H00000000,0,0,0,0,100,100,6,0,1,1,1,2,40,40,125,1
 
 [Events]

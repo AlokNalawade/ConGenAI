@@ -90,8 +90,10 @@ Return ONLY valid JSON with the following structure:
         if is_quote_reel:
             format_rule = (
                 f"4. FORMAT & DURATION LOCK ({dur_secs or 10}s Quote/Atmospheric Reel, {max_clips} continuous clip(s), ZERO voiceover): "
-                "Each 'description' MUST describe 1-2 calm atmospheric visual scenes only (no spoken dialogue, no rapid-fire skits, "
-                "no 5-cut montages, no red X stamps or multi-card text overlays). Focus on timeless theme + cinematic visual mood.\n"
+                "Each 'description' MUST describe 1-2 vivid, dynamic human or dramatic elemental action moments (e.g. runner climbing in rain, "
+                "blacksmith hammering glowing steel, fighter wrapping hands in dim light, mountaineer advancing through snowstorm) tied to one clear "
+                "motivational theme. NEVER pitch static inanimate object clichés ('empty chair', 'unlit candle', 'unlit torch', 'pedestal', 'stone'), "
+                "spoken dialogue, rapid-fire skits, 5-cut montages, or red X stamps.\n"
             )
         else:
             format_rule = (

@@ -234,8 +234,8 @@ async def test_quote_reel_story_qa_evaluates_delivered_scenes_without_penalizing
     assert result["enabled"] is True
     assert result["score"] == 82.0
     sent_prompt = client.post.call_args.kwargs["json"]["messages"][0]["content"]
-    assert "DELIVERED scenes and DELIVERED on_screen_text" in sent_prompt
-    assert "Do NOT reject or penalize absent voiceover" in sent_prompt
+    assert "do NOT penalize absent voiceover" in sent_prompt
+    assert "thematic context fit" in sent_prompt
 
 
 @pytest.mark.asyncio
@@ -276,4 +276,65 @@ async def test_script_agent_honors_explicit_brief_overlay_instead_of_overwriting
     assert "CURATED REAL QUOTES" not in captured["user_prompt"]
     assert "unbothered" in res.hook.lower()
     assert "compounding" in res.body.lower()
+
+
+@pytest.mark.asyncio
+async def test_visual_qa_rejects_out_of_context_music_reel_instead_of_inflating_score(tmp_path):
+    video = tmp_path / "out_of_context.mp4"
+    video.write_bytes(b"placeholder")
+    with (
+        patch("app.core.config.settings.ENABLE_VISUAL_QA", True),
+        patch("app.quality.evaluator.run_ffprobe_inspection", new_callable=AsyncMock,
+              return_value={"valid": True, "has_video": True, "has_audio": True,
+                            "duration": 9.0, "width": 1080, "height": 1920}),
+        patch("app.quality.evaluator._evaluate_story_quality", new_callable=AsyncMock,
+              return_value={"enabled": True, "score": 45.0, "feedback": ["Static chair disconnected from quote"], "suggestions": []}),
+        patch("app.quality.evaluator._evaluate_visual_semantics", new_callable=AsyncMock,
+              return_value=(42.0, ["Scene 1: static chair unrelated to courage quote"])),
+    ):
+        result = await QualityAgent().evaluate(
+            script=None,
+            scene_plan=_scene_plan(),
+            scene_assets={1: {"video_path": str(video), "duration": 4.5, "onscreen_text": "COURAGE IS GRACE"}},
+            final_video_path=str(video),
+            description="The Empty Chair in the Rain",
+            require_audio=True,
+            audio_mode="music-led",
+        )
+
+    assert result.visual_qa_enabled is True
+    assert result.overall_score < 65.0
+    assert result.passed is False
+
+
+@pytest.mark.asyncio
+async def test_script_agent_preserves_quote_author_attribution():
+    import json
+    from app.agents.script import ScriptAgent
+
+    agent = ScriptAgent(model="test-model")
+
+    async def _fake_run(system_prompt, user_prompt, json_mode=True, temperature=None):
+        return json.dumps({
+            "hook": "Courage is grace",
+            "body": "under pressure.",
+            "cta": "",
+            "estimated_duration": 9,
+            "word_count": 5,
+        })
+
+    agent.run = _fake_run
+    res = await agent.generate_script(
+        research_data={"summary": "Resilience under pressure."},
+        platform="Reels",
+        topic="Standing strong under storm pressure",
+        description="A climber pushing forward through heavy mountain wind",
+        reel_format="quote_reel",
+        target_duration=9,
+        candidate_quotes=[{"quote": "Courage is grace under pressure.", "author": "Ernest Hemingway"}],
+    )
+
+    assert "Courage is grace" in res.hook
+    assert "under pressure." in res.body
+    assert "— Ernest Hemingway" in res.body
 

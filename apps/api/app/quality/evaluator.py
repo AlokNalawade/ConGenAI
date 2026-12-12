@@ -14,8 +14,12 @@ from app.models.ai_contracts import QualityResult, ScriptResult, ScenePlan
 logger = logging.getLogger(__name__)
 
 
-async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[ScenePlan]) -> tuple[float, list[str]]:
-    """Score rendered scene frames against their narration using a local vision model."""
+async def _evaluate_visual_semantics(
+    scene_assets: dict,
+    scene_plan: Optional[ScenePlan],
+    topic_context: Optional[str] = None,
+) -> tuple[float, list[str]]:
+    """Score rendered scene frames against narration, quote text, and topic context using local vision QA."""
     from app.core.config import settings
 
     model = (settings.VISION_QA_MODEL or "").strip()
@@ -34,11 +38,12 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
             video_path = assets.get("video_path")
             scene = scenes.get(int(scene_number))
             narration = (assets.get("narration") or (scene.narration if scene else "") or "").strip()
+            onscreen_text = (assets.get("onscreen_text") or (scene.onscreen_text if scene else "") or "").strip()
             visual_brief = ((scene.visual_description if scene else "") or assets.get("visual_prompt") or "").strip()
             if not video_path or not os.path.isfile(video_path):
                 raise RuntimeError(f"Visual QA missing rendered video for scene {scene_number}.")
-            if not narration and not visual_brief:
-                raise RuntimeError(f"Visual QA has no narration or visual brief for scene {scene_number}.")
+            if not narration and not onscreen_text and not visual_brief:
+                raise RuntimeError(f"Visual QA has no narration, quote text, or visual brief for scene {scene_number}.")
 
             frame_path = os.path.join(temp_dir, f"scene_{scene_number}.jpg")
             duration = float(assets.get("duration") or 1.0)
@@ -51,11 +56,18 @@ async def _evaluate_visual_semantics(scene_assets: dict, scene_plan: Optional[Sc
                 encoded = base64.b64encode(image_file.read()).decode("ascii")
 
             prompt = (
-                "You are a strict video editor performing visual-to-narration quality control. "
-                "Judge only what is visible. Score relevance 0-100: 90-100 directly depicts the narration; "
-                "60-89 relevant but generic; 30-59 weak/ambiguous; 0-29 unrelated. Score clarity 0-100. "
-                "If this is merely generic atmosphere rather than the stated subject/action, relevance must be below 50. "
+                "You are a strict video editor performing visual-to-story and context quality control. "
+                "Judge only what is visible in the frame. Score relevance 0-100: "
+                "85-100 clearly depicts dynamic action/subjects supporting the Topic, Quote/On-screen Text, and Narration; "
+                "65-84 relevant visual fit with acceptable AI realism; "
+                "40-64 weak, static/boring prop, or disconnected from the quote/topic; "
+                "0-39 completely unrelated, garbled anatomy/artifacts, or frozen blank still. "
+                "Score clarity 0-100 (sharpness, natural motion look, absence of visual glitches or garbled text artifacts). "
+                "If the frame shows merely a static unrelated object (e.g. an empty chair or unlit candle) disconnected from "
+                "the quote/topic/narration, relevance MUST be below 50. "
                 "Return ONLY JSON: {relevance_score, clarity_score, reason}.\n"
+                f"Video Topic/Brief: {(topic_context or '')[:400]}\n"
+                f"On-screen Text / Quote: {onscreen_text}\n"
                 f"Scene narration: {narration}\nVisual direction: {visual_brief}"
             )
             try:
@@ -143,14 +155,14 @@ async def _evaluate_story_quality(
     is_quote_or_atmospheric = is_non_spoken and len(scenes) <= 2
     mode_rules = (
         "This is a 1-2 scene music-led/silent Quote or Atmospheric Reel (NO voiceover). "
-        "Note that the production pipeline intentionally condenses channel/research briefs into 1-2 continuous "
-        "atmospheric visual scenes paired with a standalone 2-line quote or thought under the channel's visual style pack. "
-        "Therefore, evaluate the DELIVERED scenes and DELIVERED on_screen_text on their own merits: "
-        "1) visual continuity, progression, and contrast across the 1-2 scenes; "
-        "2) whether the on-screen quote/text forms a clear, emotionally resonant hook -> payoff line pairing. "
-        "Do NOT reject or penalize absent voiceover, absent multi-cut skits, lighting/style differences (e.g. dark monochrome), "
-        "or differences between draft overlay lines/beat counts suggested in the upstream Creative brief/topic and the delivered standalone quote. "
-        "Only penalize genuine defects: nonsensical text, repeated identical visual scenes, or incoherent scene jumps. "
+        "Note that the production pipeline condenses channel briefs into 1-2 continuous visual scenes paired with "
+        "a standalone 2-line quote under the channel's visual style pack, so do NOT penalize absent voiceover or "
+        "upstream draft copy differences. However, DO enforce genuine story & visual cohesion: "
+        "1) visual progression, dynamism, and continuity across the 1-2 scenes (reject score < 50 if both scenes "
+        "are static/repetitive inanimate props like empty chairs, unlit candles, or pedestals with no story turn); "
+        "2) thematic context fit — whether the rendered visual subjects & action genuinely embody and elevate the "
+        "delivered on-screen quote and Topic (reject score < 50 if the visuals feel random or out-of-context with the quote); "
+        "3) clear emotional hook -> payoff line pairing. "
         if is_quote_or_atmospheric
         else (
             "Honour the user's Creative brief/topic faithfully: score visual continuity, pacing, and narrative payoff. "
@@ -375,7 +387,11 @@ class QualityAgent:
         visual_score = 0.0
         if visual_qa_enabled:
             try:
-                visual_score, visual_notes = await _evaluate_visual_semantics(scene_assets or {}, scene_plan)
+                visual_score, visual_notes = await _evaluate_visual_semantics(
+                    scene_assets or {},
+                    scene_plan,
+                    topic_context=description,
+                )
                 feedback.extend(visual_notes)
             except Exception as visual_error:
                 feedback.append(f"Visual semantic QA failed closed: {visual_error}")
@@ -531,16 +547,23 @@ class QualityAgent:
 
         # Story contributes to the overall score only when the local evaluator returned a valid assessment.
         is_brief_or_music = audio_mode in {"music-led", "silent"} or total_scenes <= 2
-        story_min = 40.0 if is_brief_or_music else 50.0
+        story_min = 55.0 if (visual_qa_enabled and is_brief_or_music) else (40.0 if is_brief_or_music else 50.0)
         if story_result.get("enabled"):
             if visual_qa_enabled:
-                overall = round((script_score * 0.20) + (audio_score * 0.20) + (video_score * 0.20) + (visual_score * 0.15) + (story_score * 0.25), 1)
+                overall = round(
+                    (story_score * 0.35)
+                    + (visual_score * 0.35)
+                    + (script_score * 0.10)
+                    + (audio_score * 0.10)
+                    + (video_score * 0.10),
+                    1,
+                )
                 passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (story_score >= story_min) and (audio_score >= 50.0) and story_gate_passed
             else:
                 overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (story_score * 0.25), 1)
                 passed = (overall >= 60.0) and (video_score >= 60.0) and (story_score >= story_min) and (audio_score >= 50.0) and story_gate_passed
         elif visual_qa_enabled:
-            overall = round((script_score * 0.25) + (audio_score * 0.25) + (video_score * 0.25) + (visual_score * 0.25), 1)
+            overall = round((visual_score * 0.45) + (script_score * 0.20) + (audio_score * 0.15) + (video_score * 0.20), 1)
             passed = (overall >= 65.0) and (video_score >= 60.0) and (visual_score >= 65.0) and (audio_score >= 50.0) and story_gate_passed
         else:
             overall = round((script_score * 0.30) + (audio_score * 0.35) + (video_score * 0.35), 1)

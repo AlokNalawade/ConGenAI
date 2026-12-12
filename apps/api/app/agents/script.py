@@ -141,7 +141,7 @@ Return ONLY valid JSON with the following structure:
                     quote_rules += (
                         "\n- CURATED REAL QUOTES FOR THIS TOPIC (REQUIRED — SELECT ONE VERBATIM OR SPLIT CLEANLY):\n"
                         + formatted_candidates
-                        + "\n  Choose the SINGLE best-fitting real quote above for the Topic/User Brief. Copy its exact words cleanly split across 'hook' (Line 1) and 'body' (Line 2) — do NOT invent your own generic motivational cliché when real quotes are listed above."
+                        + "\n  Choose the SINGLE best-fitting real quote above for the Topic/User Brief. Copy its exact words cleanly split across 'hook' (Line 1) and 'body' (Line 2), and append '\\n— Author' at the end of 'body' when the author is known — do NOT invent your own generic motivational cliché when real quotes are listed above."
                     )
             if avoid_quotes:
                 formatted_avoid = "\n".join(f"  - {q}" for q in avoid_quotes[:10])
@@ -195,20 +195,34 @@ Return ONLY valid JSON with the following structure:
                 combined_low = f"{validated.hook} {validated.body}".lower()
                 is_slop = any(marker in combined_low for marker in _AI_SLOP_QUOTE_MARKERS)
                 gen_tokens = set(re.findall(r"[a-z]{3,}", combined_low))
-                matches_curated = any(
-                    len(gen_tokens & set(re.findall(r"[a-z]{3,}", str(cq.get("quote", "")).lower()))) >= max(
-                        2, min(4, len(str(cq.get("quote", "")).split()) // 2)
-                    )
-                    for cq in candidate_quotes
-                    if cq.get("quote")
+                matched_quote = next(
+                    (
+                        cq
+                        for cq in candidate_quotes
+                        if cq.get("quote")
+                        and len(gen_tokens & set(re.findall(r"[a-z]{3,}", str(cq.get("quote", "")).lower())))
+                        >= max(2, min(4, len(str(cq.get("quote", "")).split()) // 2))
+                    ),
+                    None,
                 )
-                if is_slop or (not matches_curated and not (description and "quote" in description.lower() and '"' in description)):
+                matches_curated = matched_quote is not None
+                chosen_for_author = matched_quote
+                if is_slop or not matches_curated:
                     chosen = next((cq for cq in candidate_quotes if cq.get("quote")), None)
                     if chosen:
                         l1, l2 = _split_quote_two_lines(chosen["quote"])
                         if l1:
                             validated.hook = l1
                             validated.body = l2
+                            chosen_for_author = chosen
+                if chosen_for_author:
+                    author_name = str(chosen_for_author.get("author") or "").strip()
+                    if (
+                        author_name
+                        and author_name.lower() not in {"unknown", "anonymous"}
+                        and author_name.lower() not in f"{validated.hook} {validated.body}".lower()
+                    ):
+                        validated.body = f"{(validated.body or '').rstrip()}\n— {author_name}".strip()
             total_text = f"{validated.hook} {validated.body} {validated.cta}".strip()
             validated.word_count = len(total_text.split())
         if target_duration and target_duration > 0:

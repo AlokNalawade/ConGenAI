@@ -32,6 +32,8 @@ class RenderedSceneReviewService:
         visual_prompt: str,
         previous_video_path: Optional[str] = None,
         previous_scene_number: Optional[int] = None,
+        topic: str = "",
+        onscreen_text: str = "",
     ) -> Dict[str, Any]:
         if not self.model:
             raise RuntimeError("Rendered-scene review requires a local VISION_QA_MODEL.")
@@ -66,16 +68,18 @@ class RenderedSceneReviewService:
                 "You are reviewing frames from a 5-second local AI-generated video clip (Wan 2.2 5B). "
                 "Judge only visible evidence. The first three images are opening, middle and ending frames "
                 "from the CURRENT scene. A fourth image, if present, is the PREVIOUS scene for comparison. "
-                "Check: (1) does the clip show the core subject and setting intent, "
-                "(2) is it reasonably distinct from the previous scene, and "
-                "(3) is it free of severe distortion, blank/frozen frames, or completely wrong objects? "
-                "Be practical for a 5B video model: PASS (score 60+) whenever the main subject/setting matches the intent. "
+                "Check: (1) does the clip clearly show the intended subject/setting and support the Video Topic / On-screen Quote, "
+                "(2) is it visibly distinct with real motion compared to the previous scene (not a static frozen object), and "
+                "(3) is it free of severe distortion, morphed anatomy, blank/frozen frames, baked-in garbled AI text, or off-context props? "
+                "Be practical for a 5B video model: PASS (score 60+) whenever the main subject/setting clearly fits the scene prompt AND topic/quote with real motion. "
                 "Do NOT fail for missing micro-details, exact window/object geometry (e.g. round vs hexagonal glass), subtle swirl patterns, "
-                "subtle motion, or elements physically out of frame for that camera angle (e.g. rear exterior engines during a forward cockpit shot). "
-                "Fail (score below 60) ONLY for major subject mismatch, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
-                "If failed, provide a standalone, simple 20-35 word concrete repair_prompt with ONE subject, ONE setting, and ONE clear camera action (no impossible multi-angle details). "
+                "or elements physically out of frame for that camera angle. "
+                "Fail (score below 60) for major subject mismatch, out-of-context/generic still objects disconnected from the quote/topic, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
+                "If failed, provide a standalone, simple 20-35 word concrete repair_prompt with ONE subject, ONE setting, and ONE clear camera action that fits the Topic/Quote. "
                 "Return ONLY JSON with keys score, passed, summary, issues (array), repair_prompt.\n"
                 f"Frame labels: {json.dumps(labels)}\n"
+                f"Video Topic: {topic[:300]}\n"
+                f"On-screen Text / Quote: {onscreen_text[:400]}\n"
                 f"Scene number: {scene_number}\nNarration: {narration[:1200]}\n"
                 f"Required visual action: {visual_prompt[:1800]}"
             )

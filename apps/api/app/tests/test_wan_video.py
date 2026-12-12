@@ -345,6 +345,18 @@ async def test_quote_reel_typography_music_and_mux_e2e(tmp_path):
     assert "E I G H T F O L D S A G E" in ass_text
     assert "Style: Quote" in ass_text and ",5,90,90,40,1" in ass_text
 
+    author_ass_path = tmp_path / "quote_author.ass"
+    KineticSubtitleService.generate_minimal_quote_ass(
+        "Courage is grace\nunder pressure.\n— ERNEST HEMINGWAY",
+        duration=4.0,
+        output_path=str(author_ass_path),
+    )
+    author_ass = author_ass_path.read_text(encoding="utf-8")
+    assert "COURAGE IS GRACE\\NUNDER PRESSURE." in author_ass
+    assert "Style: QuoteAuthor,Georgia,22," in author_ass
+    assert ",0,1,0,0,100,100," in author_ass
+    assert r"{\rQuoteAuthor}— Ernest Hemingway" in author_ass
+
     bgm_wav = resolve_background_music(
         music_dir=str(tmp_path / "empty_music"),
         duration=3.0,

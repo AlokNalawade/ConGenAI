@@ -1870,6 +1870,8 @@ class ContentPipeline:
                     visual_prompt=data.get("visual_prompt") or ctx.title,
                     previous_video_path=previous_path,
                     previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
+                    topic=ctx.title or "",
+                    onscreen_text=data.get("onscreen_text") or "",
                 )
                 await log_manager.broadcast(
                     f"{'✅' if review.get('passed') else '⚠️'} Scene {sc_num} rendered review: "
@@ -1959,6 +1961,8 @@ class ContentPipeline:
                         visual_prompt=repair_prompt,
                         previous_video_path=previous_path,
                         previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
+                        topic=ctx.title or "",
+                        onscreen_text=data.get("onscreen_text") or "",
                     )
                     retry_score = float(retry_review.get("score") or 0.0)
                     if not retry_review.get("passed"):
