@@ -220,6 +220,12 @@ def validate_ai_response(raw_input: Any, model_cls: Type[T]) -> T:
         for str_field in ["hook", "body", "cta"]:
             if isinstance(data.get(str_field), (dict, list)):
                 data[str_field] = json.dumps(data[str_field])
+    elif model_cls == ScenePlan:
+        raw_scenes = data.get("scenes")
+        if isinstance(raw_scenes, list):
+            dict_scenes = [item for item in raw_scenes if isinstance(item, dict)]
+            if dict_scenes:
+                data["scenes"] = dict_scenes
 
     try:
         return model_cls.model_validate(data)

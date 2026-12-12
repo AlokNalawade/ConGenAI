@@ -911,3 +911,43 @@ async def test_wan_render_step_pauses_30s_between_scenes(monkeypatch, tmp_path):
             await db.execute(delete(DBPipelineRun).where(DBPipelineRun.content_id == content_id))
             await db.execute(delete(DBContent).where(DBContent.id == content_id))
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_scene_plan_filters_stray_string_entries_and_retries_schema_errors():
+    from app.models.ai_contracts import ScenePlan, validate_ai_response
+
+    # Stray string note alongside valid scene dicts is cleanly filtered out
+    parsed = validate_ai_response(
+        {
+            "scenes": [
+                {"scene_number": 1, "duration": 4.5, "narration": "Hold steady", "visual_description": "Climber on ridge", "visual_prompt": "Climber gripping snowy ridge"},
+                "scene_number_2_note_typo_ignore",
+                {"scene_number": 2, "duration": 4.5, "narration": "Keep climbing", "visual_description": "Climber ascending", "visual_prompt": "Climber cresting sunlit summit"},
+            ]
+        },
+        ScenePlan,
+    )
+    assert len(parsed.scenes) == 2
+
+    # Completely invalid first payload triggers a clean SceneAgent retry with correction feedback
+    agent = SceneAgent(model="qwen3.8:27b")
+    responses = [
+        {"scenes": ["scene_number_2_note_typo_ignore"]},
+        {
+            "story_arc": "Climber conquers storm.",
+            "scenes": [
+                {"scene_number": 1, "duration": 4.5, "narration": "Hold steady", "visual_description": "Storm climber", "visual_prompt": "Climber bracing against wind", "narrative_beat": "hook", "onscreen_text": "HOLD STEADY"},
+                {"scene_number": 2, "duration": 4.5, "narration": "Keep climbing", "visual_description": "Summit push", "visual_prompt": "Climber reaching bright summit", "narrative_beat": "payoff", "onscreen_text": "KEEP CLIMBING"},
+            ],
+        },
+    ]
+    with patch.object(agent, "run", new_callable=AsyncMock, side_effect=responses) as mock_run:
+        plan = await agent.plan_scenes(
+            script_data={"hook": "Hold steady", "body": "Keep climbing", "cta": ""},
+            platform="Reels",
+            reel_format="quote_reel",
+            target_duration=9,
+        )
+    assert mock_run.await_count == 2
+    assert len(plan.scenes) == 2

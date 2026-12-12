@@ -175,24 +175,23 @@ Return ONLY valid JSON with this structure:
         validated: Optional[ScenePlan] = None
         for attempt in range(2):
             prompt_for_run = user_prompt if not last_err else (
-                f"{user_prompt}\nCORRECTION REQUIRED: {last_err} Return valid ScenePlan JSON with exact scene count."
+                f"{user_prompt}\nCORRECTION REQUIRED: {last_err} Return valid ScenePlan JSON with exact scene count and only scene objects in 'scenes'."
             )
             raw_res = await self.run(self.SYSTEM_PROMPT, prompt_for_run, json_mode=True)
-            validated = validate_ai_response(raw_res, ScenePlan)
-            if reel_format == "quote_reel":
-                for sc in validated.scenes:
-                    if sc.onscreen_text:
-                        cleaned_overlay = re.sub(
-                            r"(?:\n|\s)*\b(?:save\s+this|follow\s+for\s+more|share\s+this|like\s+and\s+follow|subscribe)\.?$",
-                            "",
-                            sc.onscreen_text,
-                            flags=re.IGNORECASE,
-                        ).strip()
-                        sc.onscreen_text = cleaned_overlay or sc.onscreen_text
-            if not (target_duration and target_duration > 0):
-                break
             try:
-                validated = self._normalize_target_duration(validated, int(target_duration))
+                validated = validate_ai_response(raw_res, ScenePlan)
+                if reel_format == "quote_reel":
+                    for sc in validated.scenes:
+                        if sc.onscreen_text:
+                            cleaned_overlay = re.sub(
+                                r"(?:\n|\s)*\b(?:save\s+this|follow\s+for\s+more|share\s+this|like\s+and\s+follow|subscribe)\.?$",
+                                "",
+                                sc.onscreen_text,
+                                flags=re.IGNORECASE,
+                            ).strip()
+                            sc.onscreen_text = cleaned_overlay or sc.onscreen_text
+                if target_duration and target_duration > 0:
+                    validated = self._normalize_target_duration(validated, int(target_duration))
                 last_err = None
                 break
             except ValueError as exc:
