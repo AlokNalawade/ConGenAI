@@ -2119,7 +2119,13 @@ class ContentPipeline:
                 agent="QualityAgent",
             )
         if not quality_res.passed:
-            err_reasons = ", ".join(quality_res.feedback) if quality_res.feedback else f"overall score {quality_res.overall_score}"
-            raise RuntimeError(f"Quality check rejected render: {err_reasons}")
+            failure_markers = ("failed", "below", "missing", "rejected", "dropped", "unrelated", "weak", "error", "mismatch", "static")
+            ordered_feedback = sorted(
+                quality_res.feedback or [],
+                key=lambda item: (0 if any(m in item.lower() for m in failure_markers) else 1),
+            )
+            score_prefix = f"overall={quality_res.overall_score} (story={quality_res.story_score}, visual={quality_res.visual_score})"
+            err_reasons = ", ".join(ordered_feedback) if ordered_feedback else score_prefix
+            raise RuntimeError(f"Quality check rejected render [{score_prefix}]: {err_reasons}")
 
 

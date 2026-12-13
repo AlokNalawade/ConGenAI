@@ -394,7 +394,7 @@ class QualityAgent:
                 )
                 feedback.extend(visual_notes)
             except Exception as visual_error:
-                feedback.append(f"Visual semantic QA failed closed: {visual_error}")
+                feedback.insert(0, f"Visual semantic QA failed closed: {visual_error}")
                 suggestions.append("Check the local vision model, Ollama endpoint, and rendered scene assets; do not publish until visual QA passes.")
         else:
             suggestions.append("Visual semantic QA is disabled; this run checks technical validity, not whether frames match narration. Enable it with a local vision model before publishing.")
