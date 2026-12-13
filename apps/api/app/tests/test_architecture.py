@@ -356,6 +356,7 @@ async def test_process_restart_recovery():
 
     async with AsyncSessionLocal() as db:
         content = await _create_content(db, "Restart Recovery Test")
+        content.status = "rendering_video"
         content_id = content.id
 
         # Create a "running" job with stale heartbeat (10 min ago)
@@ -400,6 +401,8 @@ async def test_process_restart_recovery():
         )
         recovered_job = result.scalars().first()
         assert recovered_job.status == "queued"
+        c_row = (await db.execute(select(DBContent).filter(DBContent.id == content_id))).scalars().first()
+        assert c_row.status == "failed"
 
 
 # --- Test 6: Duplicate simultaneous requests (idempotency) ---

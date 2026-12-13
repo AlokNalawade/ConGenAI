@@ -461,9 +461,24 @@ async def recover_stale_jobs():
             logger.info("No stale jobs found on startup.")
         else:
             logger.warning(f"Found {len(stale_jobs)} stale jobs — re-enqueueing...")
+            active_mid_states = {
+                WorkflowState.RESEARCH.value,
+                WorkflowState.STRATEGY.value,
+                WorkflowState.SCRIPT.value,
+                WorkflowState.SCENES.value,
+                WorkflowState.ASSETS.value,
+                WorkflowState.VOICE.value,
+                WorkflowState.RENDER.value,
+                WorkflowState.QUALITY_CHECK.value,
+            }
             for job in stale_jobs:
                 job.status = "queued"
                 job.error = f"Re-queued: heartbeat stale since {job.last_heartbeat}"
+                if job.content_id:
+                    c_res = await db.execute(select(DBContent).filter(DBContent.id == job.content_id))
+                    c_row = c_res.scalars().first()
+                    if c_row and c_row.status in active_mid_states:
+                        c_row.status = WorkflowState.FAILED.value
             await db.commit()
 
     # Re-enqueue after committing status change
@@ -499,12 +514,39 @@ async def recover_queued_jobs():
         claimed_jobs = result.scalars().all()
         await db.commit()
 
-    if not claimed_jobs:
-        logger.info("No QUEUED jobs found on startup.")
+    orphaned_dispatching: list[PipelineJobDB] = []
+    try:
+        if await is_redis_available():
+            pool = await get_redis_pool()
+            queued_defs = await pool.queued_jobs()
+            redis_job_ids = {
+                jd.kwargs.get("job_id")
+                for jd in (queued_defs or [])
+                if isinstance(getattr(jd, "kwargs", None), dict)
+            }
+            claimed_ids = {j.id for j in claimed_jobs}
+            async with AsyncSessionLocal() as db:
+                disp_res = await db.execute(
+                    select(PipelineJobDB).filter(
+                        PipelineJobDB.status == "dispatching",
+                        PipelineJobDB.started_at.is_(None),
+                    )
+                )
+                for dj in disp_res.scalars().all():
+                    if dj.id not in claimed_ids and dj.id not in redis_job_ids:
+                        orphaned_dispatching.append(dj)
+    except Exception as exc:
+        logger.debug(f"Orphaned dispatching check skipped: {exc}")
+
+    to_dispatch = list(claimed_jobs) + orphaned_dispatching
+    if not to_dispatch:
+        logger.info("No QUEUED or orphaned DISPATCHING jobs found on startup.")
         return
 
-    logger.info(f"Atomically claimed {len(claimed_jobs)} QUEUED jobs — dispatching to Redis...")
-    for job in claimed_jobs:
+    logger.info(
+        f"Dispatching {len(claimed_jobs)} QUEUED + {len(orphaned_dispatching)} orphaned DISPATCHING jobs to Redis..."
+    )
+    for job in to_dispatch:
         try:
             await enqueue_pipeline_job(
                 job_id=job.id,
