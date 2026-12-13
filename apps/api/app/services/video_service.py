@@ -214,7 +214,7 @@ class VideoService:
         os.makedirs(self.output_dir, exist_ok=True)
         self.ffmpeg_cmd = resolve_ffmpeg_exe()
 
-    def create_scene_video(self, image_path: str, audio_path: str = None, text: str = None, duration: float = None) -> str:
+    def create_scene_video(self, image_path: str, audio_path: str = None, text: str = None, duration: float = None, brand_handle: str = None) -> str:
         filename = f"scene_{uuid.uuid4()}.mp4"
         filepath = os.path.join(self.output_dir, filename)
         
@@ -223,14 +223,14 @@ class VideoService:
             input_image = ffmpeg.input(image_path, loop=1)
             
             vf_filters = ['scale=1080:1920:flags=lanczos', 'format=yuv420p']
-            if text and text.strip():
+            if (text and text.strip()) or (brand_handle and brand_handle.strip()):
                 try:
                     ass_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
                     os.makedirs(ass_dir, exist_ok=True)
                     ass_path = os.path.join(ass_dir, f"sub_{uuid.uuid4().hex[:8]}.ass")
                     scene_dur = float(duration) if duration and float(duration) > 0 else 5.0
                     from app.services.kinetic_subtitle_service import KineticSubtitleService
-                    KineticSubtitleService.generate_kinetic_ass(text, scene_dur, ass_path)
+                    KineticSubtitleService.generate_kinetic_ass(text or "", scene_dur, ass_path, brand_handle=brand_handle)
                     if os.path.exists(ass_path):
                         escaped_ass = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
                         vf_filters.append(f"subtitles='{escaped_ass}'")
@@ -304,7 +304,7 @@ class VideoService:
             "setsar=1",
             "format=yuv420p",
         ]
-        if (text and text.strip()) or (caption_style == "quote_minimal" and brand_handle and brand_handle.strip()):
+        if (text and text.strip()) or (brand_handle and brand_handle.strip()):
             try:
                 ass_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
                 os.makedirs(ass_dir, exist_ok=True)
@@ -315,7 +315,9 @@ class VideoService:
                         text or "", scene_dur, ass_path, brand_handle=brand_handle
                     )
                 else:
-                    KineticSubtitleService.generate_kinetic_ass(text or "", scene_dur, ass_path)
+                    KineticSubtitleService.generate_kinetic_ass(
+                        text or "", scene_dur, ass_path, brand_handle=brand_handle
+                    )
                 if os.path.exists(ass_path):
                     escaped_ass = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
                     vf_filters.append(f"subtitles='{escaped_ass}'")

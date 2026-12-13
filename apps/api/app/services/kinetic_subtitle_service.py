@@ -51,6 +51,22 @@ class KineticSubtitleResult(BaseModel):
 
 
 class KineticSubtitleService:
+    _HANDLE_STYLE_LINE = (
+        "Style: Handle,Inter,20,&H45FFFFFF,&H00000000,&H99000000,&H00000000,"
+        "0,0,0,0,100,100,6,0,1,1,1,2,40,40,125,1"
+    )
+
+    @classmethod
+    def _build_brand_handle_line(cls, brand_handle: Optional[str], duration: float) -> Optional[str]:
+        clean_handle = (brand_handle or "").strip().upper()
+        if not clean_handle:
+            return None
+        spaced_handle = " ".join(list(clean_handle.replace(" ", ""))).replace("{", "").replace("}", "")
+        if not spaced_handle:
+            return None
+        end_str = cls._fmt_time(max(1.0, float(duration or 5.0)))
+        return f"Dialogue: 0,0:00:00.00,{end_str},Handle,,0,0,0,,{spaced_handle}"
+
     @staticmethod
     def detect_keyword_emoji(word: str) -> Optional[str]:
         """Check if a word contains a trigger keyword root and return the corresponding emoji."""
@@ -133,8 +149,9 @@ class KineticSubtitleService:
         output_path: str,
         highlight_color: str = "&H0000FFFF",  # Bright Yellow
         main_color: str = "&H00FFFFFF",       # Pure White
+        brand_handle: Optional[str] = None,
     ) -> KineticSubtitleResult:
-        """Generate styled ASS subtitle file with dynamic keyword emojis and return audio SFX cues."""
+        """Generate styled ASS subtitle file with dynamic keyword emojis and optional brand watermark."""
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         lines, sfx_cues, injected_emoji_count = cls._build_kinetic_dialogue_lines(
             text=text,
@@ -143,8 +160,13 @@ class KineticSubtitleService:
             highlight_color=highlight_color,
             main_color=main_color,
         )
-        if not lines:
+        handle_line = cls._build_brand_handle_line(brand_handle, duration)
+        if not lines and not handle_line:
             return KineticSubtitleResult(ass_file_path=output_path)
+
+        events = list(lines)
+        if handle_line:
+            events.append(handle_line)
 
         ass_header = f"""[Script Info]
 Title: ConGen Kinetic Animated Subtitles
@@ -156,12 +178,13 @@ PlayResY: 1920
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,4,3,2,40,40,360,1
+{cls._HANDLE_STYLE_LINE}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
         with open(output_path, "w", encoding="utf-8") as f:
-            f.write(ass_header + "\n".join(lines))
+            f.write(ass_header + "\n".join(events))
 
         return KineticSubtitleResult(
             ass_file_path=output_path,
@@ -176,24 +199,32 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         output_path: str,
         highlight_color: str = "&H0000FFFF",
         main_color: str = "&H00FFFFFF",
+        brand_handle: Optional[str] = None,
     ) -> Optional[str]:
         """Build a multi-scene ASS subtitle track for optional post-render caption overlays."""
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         all_lines: list[str] = []
+        max_end = 0.0
         for seg in segments:
+            start_off = float(seg.get("start_seconds") or 0.0)
+            seg_dur = float(seg.get("duration") or 5.0)
+            max_end = max(max_end, start_off + seg_dur)
             text = (seg.get("text") or "").strip()
             if not text:
                 continue
             lines, _, _ = cls._build_kinetic_dialogue_lines(
                 text=text,
-                start_offset=float(seg.get("start_seconds") or 0.0),
-                duration=float(seg.get("duration") or 5.0),
+                start_offset=start_off,
+                duration=seg_dur,
                 highlight_color=highlight_color,
                 main_color=main_color,
             )
             all_lines.extend(lines)
-        if not all_lines:
+        handle_line = cls._build_brand_handle_line(brand_handle, max_end or 5.0)
+        if not all_lines and not handle_line:
             return None
+        if handle_line:
+            all_lines.append(handle_line)
 
         ass_header = f"""[Script Info]
 Title: ConGen Kinetic Animated Subtitles
@@ -205,6 +236,7 @@ PlayResY: 1920
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,4,3,2,40,40,360,1
+{cls._HANDLE_STYLE_LINE}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -283,14 +315,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         dur = max(1.0, float(duration or 6.0))
 
-        def fmt_time(seconds: float) -> str:
-            hrs = int(seconds // 3600)
-            mins = int((seconds % 3600) // 60)
-            secs = int(seconds % 60)
-            cs = int((seconds - int(seconds)) * 100)
-            return f"{hrs:01d}:{mins:02d}:{secs:02d}.{cs:02d}"
-
-        ass_header = """[Script Info]
+        ass_header = f"""[Script Info]
 Title: ConGen Minimal Quote Overlay
 ScriptType: v4.00+
 WrapStyle: 0
@@ -301,21 +326,19 @@ PlayResY: 1920
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Quote,Georgia,36,&H00F4F4F5,&H00000000,&H99000000,&H99000000,1,0,0,0,100,100,2,0,1,1.0,1.5,5,90,90,40,1
 Style: QuoteAuthor,Georgia,22,&H00D4D4D8,&H00000000,&H99000000,&H99000000,0,1,0,0,100,100,1.5,0,1,1.0,1.2,5,90,90,40,1
-Style: Handle,Inter,20,&H45FFFFFF,&H00000000,&H99000000,&H00000000,0,0,0,0,100,100,6,0,1,1,1,2,40,40,125,1
+{cls._HANDLE_STYLE_LINE}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
         events = []
-        end_str = fmt_time(dur)
+        end_str = cls._fmt_time(dur)
         if formatted_quote:
             events.append(f"Dialogue: 0,0:00:00.00,{end_str},Quote,,0,0,0,,{{\\fad(350,250)}}{formatted_quote}")
 
-        clean_handle = (brand_handle or "").strip().upper()
-        if clean_handle:
-            spaced_handle = " ".join(list(clean_handle.replace(" ", "")))
-            spaced_handle = spaced_handle.replace("{", "").replace("}", "")
-            events.append(f"Dialogue: 0,0:00:00.00,{end_str},Handle,,0,0,0,,{spaced_handle}")
+        handle_line = cls._build_brand_handle_line(brand_handle, dur)
+        if handle_line:
+            events.append(handle_line)
 
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(ass_header + "\n".join(events))

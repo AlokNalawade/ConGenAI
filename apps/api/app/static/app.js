@@ -76,7 +76,7 @@ async function loadAudioOptions() {
         if (!res.ok) return;
         const opts = await res.json();
 
-        ['ideaMusicStyle', 'hitlMusicStyle'].forEach(id => {
+        ['ideaMusicStyle', 'hitlMusicStyle', 'channelMusicStyle'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
             const prev = el.value;
@@ -98,7 +98,7 @@ async function loadAudioOptions() {
             }
         });
 
-        ['ideaVoiceName', 'hitlVoiceName'].forEach(id => {
+        ['ideaVoiceName', 'hitlVoiceName', 'channelVoiceName'].forEach(id => {
             const el = document.getElementById(id);
             if (!el || !Array.isArray(opts.voices)) return;
             const prev = el.value;
@@ -123,6 +123,14 @@ function _parseMusicChoice(val) {
     if (val && val.startsWith('custom:')) {
         return { music_style: 'auto', music_track: val.slice(7) };
     }
+    return { music_style: val || 'auto', music_track: null };
+}
+
+function _musicOptionValue(meta) {
+    if (!meta || typeof meta !== 'object') return 'auto';
+    if (meta.music_track) return `custom:${meta.music_track}`;
+    return meta.music_style || 'auto';
+}
     return { music_style: val || 'auto', music_track: null };
 }
 
@@ -850,6 +858,7 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
         onIdeaDurationChange('');
         fetchPipeline();
     } catch (e) {
@@ -931,6 +940,7 @@ async function submitEndToEnd() {
             const batchData = await batchRes.json();
             toggleModal('ideaModal');
             document.getElementById('ideaForm').reset();
+            onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
             onIdeaDurationChange('');
             switchTab(document.getElementById('nav-dashboard'), 'dashboard');
             fetchPipeline();
@@ -968,6 +978,7 @@ async function submitEndToEnd() {
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
         onIdeaDurationChange('');
         
         switchTab(document.getElementById('nav-dashboard'), 'dashboard');
@@ -1304,15 +1315,26 @@ async function loadChannelsView() {
     }).join('');
 }
 
+function onChannelTypeChange(typeVal) {
+    const enableVoiceEl = document.getElementById('channelEnableVoice');
+    const enableTextEl = document.getElementById('channelEnableText');
+    const isQuote = typeVal === 'Quote Reel';
+    if (enableVoiceEl) enableVoiceEl.checked = !isQuote;
+    if (enableTextEl) enableTextEl.checked = isQuote;
+}
+
 function openChannelModal(channelId, presetKey) {
     const ch = channelId ? _channelsCache.find(c => c.id === channelId) : (presetKey ? _CHANNEL_PRESETS[presetKey] : null);
+    const meta = (ch && ch.metadata_json && typeof ch.metadata_json === 'object') ? ch.metadata_json : {};
+    const cType = ch?.content_type || 'Educational';
+    const isQuote = cType === 'Quote Reel';
     document.getElementById('channelEditId').value = channelId || '';
     document.getElementById('channelModalTitle').innerText = channelId ? 'Edit Channel Stream' : 'Create Channel Stream';
     document.getElementById('channelName').value = ch?.name || '';
     document.getElementById('channelNiche').value = ch?.niche || '';
     document.getElementById('channelDesc').value = ch?.description || '';
     document.getElementById('channelPlatform').value = ch?.platform || 'Shorts';
-    document.getElementById('channelType').value = ch?.content_type || 'Educational';
+    document.getElementById('channelType').value = cType;
     document.getElementById('channelVisualStyle').value = ch?.visual_style_pack || '';
     document.getElementById('channelDuration').value = ch?.target_duration || 15;
     document.getElementById('channelBrandHandle').value = ch?.brand_handle || '';
@@ -1320,7 +1342,26 @@ function openChannelModal(channelId, presetKey) {
     if (chComfyEl) chComfyEl.value = ch?.comfyui_path || '';
     const chStatusEl = document.getElementById('channelComfyuiStatus');
     if (chStatusEl) { chStatusEl.style.display = 'none'; chStatusEl.innerText = ''; }
-    const batchDefaultCount = (ch?.metadata_json && ch.metadata_json.default_batch_count) || 10;
+    const chVoiceEl = document.getElementById('channelEnableVoice');
+    if (chVoiceEl) chVoiceEl.checked = (typeof meta.enable_voice === 'boolean') ? meta.enable_voice : !isQuote;
+    const chMusicEl = document.getElementById('channelEnableMusic');
+    if (chMusicEl) chMusicEl.checked = (typeof meta.enable_music === 'boolean') ? meta.enable_music : true;
+    const chSfxEl = document.getElementById('channelEnableSfx');
+    if (chSfxEl) chSfxEl.checked = (typeof meta.enable_sfx === 'boolean') ? meta.enable_sfx : true;
+    const chTextEl = document.getElementById('channelEnableText');
+    if (chTextEl) chTextEl.checked = (typeof meta.enable_text === 'boolean') ? meta.enable_text : isQuote;
+    const chMusicStyleEl = document.getElementById('channelMusicStyle');
+    if (chMusicStyleEl) {
+        const targetMusicVal = _musicOptionValue(meta);
+        if (Array.from(chMusicStyleEl.options).some(o => o.value === targetMusicVal)) {
+            chMusicStyleEl.value = targetMusicVal;
+        }
+    }
+    const chVoiceNameEl = document.getElementById('channelVoiceName');
+    if (chVoiceNameEl && meta.voice_name && Array.from(chVoiceNameEl.options).some(o => o.value === meta.voice_name)) {
+        chVoiceNameEl.value = meta.voice_name;
+    }
+    const batchDefaultCount = meta.default_batch_count || 10;
     const countEl = document.getElementById('channelBatchCount');
     if (countEl) countEl.value = batchDefaultCount;
     const cooldownSecs = ch?.default_cooldown_seconds ?? 180;
@@ -1334,6 +1375,7 @@ function openChannelModal(channelId, presetKey) {
 async function saveChannel(e) {
     e.preventDefault();
     const editId = document.getElementById('channelEditId').value;
+    const prevChannel = editId ? _channelsCache.find(c => c.id === editId) : null;
     const rawRefs = (document.getElementById('channelReferenceList').value || '').split('\n').map(l => l.trim()).filter(Boolean);
     const reference_channels = rawRefs.map(line => {
         const parts = line.split('|').map(p => p.trim());
@@ -1347,12 +1389,24 @@ async function saveChannel(e) {
     const defaultBatchCount = Math.max(1, Math.min(50, parseInt(document.getElementById('channelBatchCount')?.value || '10', 10) || 10));
     const durVal = parseInt(document.getElementById('channelDuration').value || '0', 10);
     const contentType = document.getElementById('channelType').value;
-    const extraMeta = { default_batch_count: defaultBatchCount };
-    if (contentType === 'Quote Reel') {
-        extraMeta.enable_voice = false;
-        extraMeta.enable_text = true;
-        extraMeta.reel_format = 'quote_reel';
+    const musicChoice = _parseMusicChoice(document.getElementById('channelMusicStyle')?.value || 'auto');
+    const voiceName = document.getElementById('channelVoiceName')?.value || '';
+    const extraMeta = {
+        ...(prevChannel?.metadata_json && typeof prevChannel.metadata_json === 'object' ? prevChannel.metadata_json : {}),
+        default_batch_count: defaultBatchCount,
+        enable_voice: Boolean(document.getElementById('channelEnableVoice')?.checked ?? (contentType !== 'Quote Reel')),
+        enable_music: Boolean(document.getElementById('channelEnableMusic')?.checked ?? true),
+        enable_sfx: Boolean(document.getElementById('channelEnableSfx')?.checked ?? true),
+        enable_text: Boolean(document.getElementById('channelEnableText')?.checked ?? (contentType === 'Quote Reel')),
+        music_style: musicChoice.music_style,
+        reel_format: contentType === 'Quote Reel' ? 'quote_reel' : 'standard',
+    };
+    if (musicChoice.music_track) {
+        extraMeta.music_track = musicChoice.music_track;
+    } else {
+        delete extraMeta.music_track;
     }
+    if (voiceName) extraMeta.voice_name = voiceName;
     const payload = {
         name: document.getElementById('channelName').value.trim(),
         niche: document.getElementById('channelNiche').value.trim() || null,
@@ -1438,6 +1492,7 @@ function onIdeaChannelSelected(channelId) {
     if (!channelId) return;
     const ch = _channelsCache.find(c => c.id === channelId);
     if (!ch) return;
+    const meta = (ch.metadata_json && typeof ch.metadata_json === 'object') ? ch.metadata_json : {};
     if (ch.platform) document.getElementById('ideaPlatform').value = ch.platform;
     if (ch.content_type) {
         document.getElementById('ideaType').value = ch.content_type;
@@ -1446,7 +1501,36 @@ function onIdeaChannelSelected(channelId) {
     if (ch.visual_style_pack) document.getElementById('ideaVisualStyle').value = ch.visual_style_pack;
     if (ch.brand_handle) document.getElementById('ideaBrandHandle').value = ch.brand_handle;
     const ideaComfyEl = document.getElementById('ideaComfyuiPath');
-    if (ideaComfyEl && ch.comfyui_path) ideaComfyEl.value = ch.comfyui_path;
+    if (ideaComfyEl) ideaComfyEl.value = ch.comfyui_path || '';
+
+    // Inherit saved Channel audio, voice, SFX, music & on-screen text settings
+    if (typeof meta.enable_voice === 'boolean') {
+        const el = document.getElementById('ideaEnableVoice');
+        if (el) el.checked = meta.enable_voice;
+    }
+    if (typeof meta.enable_music === 'boolean') {
+        const el = document.getElementById('ideaEnableMusic');
+        if (el) el.checked = meta.enable_music;
+    }
+    if (typeof meta.enable_sfx === 'boolean') {
+        const el = document.getElementById('ideaEnableSfx');
+        if (el) el.checked = meta.enable_sfx;
+    }
+    if (typeof meta.enable_text === 'boolean') {
+        const el = document.getElementById('ideaEnableText');
+        if (el) el.checked = meta.enable_text;
+    }
+    const ideaMusicEl = document.getElementById('ideaMusicStyle');
+    if (ideaMusicEl) {
+        const targetMusic = _musicOptionValue(meta);
+        if (Array.from(ideaMusicEl.options).some(o => o.value === targetMusic)) {
+            ideaMusicEl.value = targetMusic;
+        }
+    }
+    const ideaVoiceEl = document.getElementById('ideaVoiceName');
+    if (ideaVoiceEl && meta.voice_name && Array.from(ideaVoiceEl.options).some(o => o.value === meta.voice_name)) {
+        ideaVoiceEl.value = meta.voice_name;
+    }
     const ideaCooldownEl = document.getElementById('ideaCooldownMin');
     if (ideaCooldownEl) {
         ideaCooldownEl.value = Math.round((((ch.default_cooldown_seconds ?? 180)) / 60) * 10) / 10;

@@ -4,7 +4,7 @@ import uuid
 import inspect
 import logging
 import asyncio
-from typing import Optional, Dict
+from typing import Optional, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import update
@@ -424,6 +424,8 @@ class ContentPipeline:
         ctx.idea_id = content.idea_id
         ctx.channel_id = getattr(content, "channel_id", None)
         channel_comfy_path: Optional[str] = None
+        channel_brand_handle: Optional[str] = None
+        channel_meta: Dict[str, Any] = {}
         idea_comfy_path: Optional[str] = None
         if ctx.idea_id:
             try:
@@ -441,6 +443,10 @@ class ContentPipeline:
                         ctx.reference_channels = list(ch_row.reference_channels)
                     if getattr(ch_row, "comfyui_path", None):
                         channel_comfy_path = str(ch_row.comfyui_path).strip() or None
+                    if getattr(ch_row, "brand_handle", None):
+                        channel_brand_handle = str(ch_row.brand_handle).strip() or None
+                    if isinstance(getattr(ch_row, "metadata_json", None), dict):
+                        channel_meta = dict(ch_row.metadata_json)
             except Exception:
                 pass
         raw_target_dur = content.target_duration
@@ -463,8 +469,9 @@ class ContentPipeline:
         )
         if inferred_quote_reel:
             ctx.reel_format = "quote_reel"
-        if content.metadata_json:
-            ctx.strategy_dna = content.metadata_json
+        effective_meta = {**channel_meta, **(content.metadata_json or {})}
+        if effective_meta:
+            ctx.strategy_dna = effective_meta
             if ctx.strategy_dna.get("target_audience"):
                 ctx.target_audience = ctx.strategy_dna["target_audience"]
             if ctx.strategy_dna.get("reel_format") and not inferred_quote_reel:
@@ -522,6 +529,8 @@ class ContentPipeline:
         elif ctx.reel_format == "quote_reel":
             ctx.enable_voice = False
             ctx.enable_text = True
+        if not ctx.brand_handle and channel_brand_handle:
+            ctx.brand_handle = channel_brand_handle
 
         # Resolve effective ComfyUI path/URL/workflow (Content metadata > Idea > Channel > global setting)
         from app.core.config import settings as _app_settings
@@ -1484,6 +1493,18 @@ class ContentPipeline:
         if first_error:
             raise first_error
 
+    @staticmethod
+    def _resolve_scene_display_text(
+        ctx: WorkflowContext, data: Dict[str, Any], is_first_scene: bool = False
+    ) -> Optional[str]:
+        """Return burned-in quote/caption text when text overlay is enabled, with script fallback."""
+        if not ctx.enable_text:
+            return None
+        text = data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
+        if not text and is_first_scene and ctx.script and getattr(ctx.script, "hook", None):
+            text = ctx.script.hook
+        return text
+
     async def _run_render_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.RENDER)
         ctx.current_state = WorkflowState.RENDER
@@ -1510,7 +1531,7 @@ class ContentPipeline:
                     data = ctx.scene_assets[sc_num]
                     img_path = data["image_path"]
                     audio_path = data["audio_path"]
-                    display_text = data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
+                    display_text = self._resolve_scene_display_text(ctx, data, is_first_scene=(sc_num == sorted_scenes[0]))
                     duration = data.get("duration", 5.0)
                     if _is_verbose_dev_logs():
                         await log_manager.broadcast(
@@ -1522,7 +1543,8 @@ class ContentPipeline:
                         image_path=img_path,
                         audio_path=audio_path,
                         text=display_text,
-                        duration=duration
+                        duration=duration,
+                        brand_handle=ctx.brand_handle or None,
                     )
                     scene_video_paths.append(scene_vid)
                     data["video_path"] = scene_vid
@@ -1747,12 +1769,8 @@ class ContentPipeline:
                                 if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
                                 else None
                             )
-                            display_text = (
-                                data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
-                                if ctx.enable_text
-                                else None
-                            )
-                            brand_overlay = ctx.brand_handle if ctx.enable_text else None
+                            display_text = self._resolve_scene_display_text(ctx, data, is_first_scene=(idx == 0))
+                            brand_overlay = ctx.brand_handle or None
                             is_animated = VisualDNAService.is_animated_pack(style_pack.name)
                             sanitized_prompt = sanitize_video_prompt(
                                 dna["positive_prompt"],
@@ -2076,9 +2094,9 @@ class ContentPipeline:
                         retry_path = await asyncio.to_thread(
                             video_agent.service.mux_audio,
                             raw_retry_vid, data.get("audio_path"), data.get("duration"),
-                            (data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)) if ctx.enable_text else None,
+                            self._resolve_scene_display_text(ctx, data, is_first_scene=(idx == 0)),
                             target_size, caption_style=caption_style,
-                            brand_handle=(ctx.brand_handle if ctx.enable_text else None),
+                            brand_handle=(ctx.brand_handle or None),
                             sfx_path=retry_sfx_path,
                         )
                     finally:
@@ -2162,6 +2180,7 @@ class ContentPipeline:
                 "aspect_ratio": aspect_ratio,
                 "audio_muxed_locally": True,
                 "has_burned_text": bool(ctx.enable_text),
+                "has_burned_watermark": bool(ctx.brand_handle),
             },
         )
         db.add(final_asset)

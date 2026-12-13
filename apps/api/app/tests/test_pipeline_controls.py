@@ -942,3 +942,144 @@ async def test_local_curated_quotes_replace_ai_slop_in_local_only_mode():
 
     assert "whole world tensed" not in res.hook.lower()
     assert f"{res.hook} {res.body}".strip().lower() in curated[0]["quote"].lower() or len(res.hook) >= 5
+
+
+def test_kinetic_ass_and_mux_audio_preserve_brand_watermark(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from app.core.config import settings
+    from app.services.kinetic_subtitle_service import KineticSubtitleService
+    from app.services.video_service import VideoService, resolve_ffmpeg_exe
+
+    ass_kinetic = tmp_path / "kinetic_brand.ass"
+    KineticSubtitleService.generate_kinetic_ass(
+        "Discipline beats regret.",
+        4.0,
+        str(ass_kinetic),
+        brand_handle="@monkandmuscle",
+    )
+    content = ass_kinetic.read_text(encoding="utf-8")
+    assert "Style: Handle," in content
+    assert "@ M O N K A N D M U S C L E" in content
+    assert "Discipline" in content
+
+    ass_watermark_only = tmp_path / "watermark_only.ass"
+    KineticSubtitleService.generate_kinetic_ass(
+        "",
+        3.0,
+        str(ass_watermark_only),
+        brand_handle="@monkandmuscle",
+    )
+    wm_content = ass_watermark_only.read_text(encoding="utf-8")
+    assert "Dialogue:" in wm_content and "@ M O N K A N D M U S C L E" in wm_content
+
+    ass_timeline = tmp_path / "timeline_wm.ass"
+    KineticSubtitleService.generate_timeline_ass(
+        [{"start_seconds": 0.0, "duration": 2.0, "text": "Stay steady"}],
+        str(ass_timeline),
+        brand_handle="@monkandmuscle",
+    )
+    tl_content = ass_timeline.read_text(encoding="utf-8")
+    assert "Style: Handle," in tl_content
+    assert "@ M O N K A N D M U S C L E" in tl_content
+
+    # End-to-end FFmpeg mux_audio smoke test with kinetic style + watermark only
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+    ffmpeg_bin = resolve_ffmpeg_exe()
+    raw_vid = tmp_path / "raw_scene.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin, "-y",
+            "-f", "lavfi", "-i", "color=c=#181824:s=320x576:d=2.0",
+            "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+            str(raw_vid),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    vs = VideoService()
+    muxed = vs.mux_audio(
+        str(raw_vid),
+        duration=2.0,
+        text=None,
+        target_size=(320, 576),
+        caption_style="kinetic",
+        brand_handle="@monkandmuscle",
+    )
+    assert os.path.isfile(muxed)
+
+
+@pytest.mark.asyncio
+async def test_channel_audio_text_metadata_inheritance_and_hydration(monkeypatch):
+    from app.db.models import Channel as DBChannel
+    from app.models.ai_contracts import ScriptResult
+
+    await init_db()
+    async with AsyncSessionLocal() as db:
+        ch = DBChannel(
+            name="Monk & Muscle",
+            niche="Stoic Discipline",
+            platform="Reels",
+            content_type="Entertainment",
+            brand_handle="@monkandmuscle",
+            metadata_json={
+                "enable_voice": False,
+                "enable_music": True,
+                "enable_sfx": True,
+                "enable_text": True,
+                "music_style": "lofi_chill",
+                "voice_name": "en-US-AndrewNeural",
+            },
+        )
+        db.add(ch)
+        await db.flush()
+
+        content = DBContent(
+            channel_id=ch.id,
+            title="Morning Silence",
+            description="Train while the city sleeps.",
+            content_type="Entertainment",
+            platform="Reels",
+            status="idea",
+            metadata_json={},
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        pipeline = ContentPipeline(
+            model_manager=ModelManager.for_profile("5090"),
+            model_router=ModelRouter.for_profile("5090"),
+        )
+        captured = {}
+
+        async def _capture_research(ctx, _db):
+            captured["ctx"] = ctx
+            raise RuntimeError("stop_after_hydrate")
+
+        monkeypatch.setattr(pipeline, "_run_research_step", _capture_research)
+        with pytest.raises(RuntimeError, match="stop_after_hydrate"):
+            await pipeline.run(cid, db, resume=False, raise_on_failure=True)
+
+        ctx = captured["ctx"]
+
+    assert ctx.brand_handle == "@monkandmuscle"
+    assert ctx.enable_voice is False
+    assert ctx.enable_music is True
+    assert ctx.enable_sfx is True
+    assert ctx.enable_text is True
+    assert ctx.music_style == "lofi_chill"
+    assert ctx.voice_name == "en-US-AndrewNeural"
+
+    ctx.script = ScriptResult(
+        hook="Discipline is choosing the harder right.",
+        body="Every morning counts.",
+        cta="",
+        estimated_duration=6,
+    )
+    assert (
+        ContentPipeline._resolve_scene_display_text(ctx, {"onscreen_text": None, "narration": None}, is_first_scene=True)
+        == "Discipline is choosing the harder right."
+    )

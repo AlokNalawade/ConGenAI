@@ -520,6 +520,7 @@
                         </div>
                     </div>
                     <div style="margin-top: 12px; padding: 12px 14px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
+                        <div style="font-size: 11px; font-weight: 600; color: #a29bfe; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">Audio, Narration &amp; On-Screen Text</div>
                         <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                             <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
                                 <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
@@ -828,7 +829,7 @@
                         </div>
                         <div class="form-group">
                             <label>Content Type</label>
-                            <select id="channelType">
+                            <select id="channelType" onchange="onChannelTypeChange(this.value)">
                                 <option value="Educational">Educational</option>
                                 <option value="Entertainment">Entertainment</option>
                                 <option value="Quote Reel">Dark Quote Reel (Minimal)</option>
@@ -866,6 +867,45 @@
                         <div class="form-group">
                             <label>Overnight GPU Cooldown Between Videos (min)</label>
                             <input type="number" id="channelCooldownMin" min="0" max="60" step="0.5" value="3">
+                        </div>
+                    </div>
+                    <div style="margin-top: 10px; margin-bottom: 10px; padding: 12px 14px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
+                        <div style="font-size: 11px; font-weight: 600; color: #a29bfe; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 10px;">Default Audio, Narration &amp; On-Screen Text</div>
+                        <div class="form-row" style="margin-bottom: 10px;">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Music Style / Custom Track</label>
+                                <select id="channelMusicStyle">
+                                    <option value="auto">Auto (Match Topic Mood)</option>
+                                    <option value="space_ambient">Deep Space / Sci-Fi Ambient</option>
+                                    <option value="dark_pulse">Dark Cinematic Pulse</option>
+                                    <option value="epic_tension">Epic Tension / Riser</option>
+                                    <option value="lofi_chill">Warm Ambient Lo-Fi</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Voice (Narration TTS)</label>
+                                <select id="channelVoiceName">
+                                    <option value="en-US-ChristopherNeural">Christopher (US Male · Calm)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+                            <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                <input type="checkbox" id="channelEnableVoice" checked style="width: 15px; height: 15px; accent-color: #00b894; cursor: pointer;">
+                                Narration (TTS)
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                <input type="checkbox" id="channelEnableMusic" checked style="width: 15px; height: 15px; accent-color: #00cec9; cursor: pointer;">
+                                Music
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                <input type="checkbox" id="channelEnableSfx" checked style="width: 15px; height: 15px; accent-color: #a29bfe; cursor: pointer;">
+                                Realistic Sound / SFX
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 13px;">
+                                <input type="checkbox" id="channelEnableText" style="width: 15px; height: 15px; accent-color: #fdcb6e; cursor: pointer;">
+                                On-Screen Text / Captions
+                            </label>
                         </div>
                     </div>
                     <div class="form-group" style="margin-top: 6px;">
@@ -924,6 +964,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.9.0"></script>
+    <script src="app.js?v=2.10.0"></script>
 </body>
 </html>

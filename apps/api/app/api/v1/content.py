@@ -557,6 +557,7 @@ async def remix_content_audio(
             aud_path = await tts_service.generate_voice(fallback_text, voice=requested_voice)
             voice_segments.append({"path": aud_path, "start_seconds": 0.0, "duration": total_video_dur})
 
+    brand_handle = str(prev_meta.get("brand_handle") or "").strip() or None
     source_meta = dict(source_video_asset.metadata_json or {})
     had_burned_text = bool(
         source_meta.get(
@@ -566,6 +567,9 @@ async def remix_content_audio(
     )
     want_text = body.enable_text if body.enable_text is not None else bool(prev_meta.get("enable_text", False))
     should_burn_text = bool(want_text and not had_burned_text and text_segments)
+    should_burn_watermark = bool(
+        brand_handle and not had_burned_text and not source_meta.get("has_burned_watermark")
+    )
     text_removal_requires_regen = bool(body.enable_text is False and had_burned_text)
 
     sfx_path: Optional[str] = None
@@ -592,12 +596,16 @@ async def remix_content_audio(
                 topic_hint=f"{db_content.title or ''} {db_content.description or ''}",
             )
 
-        if should_burn_text:
+        if should_burn_text or should_burn_watermark:
             from app.services.kinetic_subtitle_service import KineticSubtitleService
             sub_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
             os.makedirs(sub_dir, exist_ok=True)
             ass_candidate = os.path.join(sub_dir, f"mix_sub_{uuid.uuid4().hex[:8]}.ass")
-            subtitle_ass_path = KineticSubtitleService.generate_timeline_ass(text_segments, ass_candidate)
+            subtitle_ass_path = KineticSubtitleService.generate_timeline_ass(
+                text_segments if should_burn_text else [{"start_seconds": 0.0, "duration": total_video_dur, "text": ""}],
+                ass_candidate,
+                brand_handle=(brand_handle if not source_meta.get("has_burned_watermark") else None),
+            )
 
         video_service = VideoService()
         new_video_path = await asyncio.to_thread(
@@ -633,6 +641,9 @@ async def remix_content_audio(
     await db.execute(delete(DBAsset).where(DBAsset.content_id == content_id, DBAsset.asset_type == "video"))
 
     new_has_burned_text = bool(had_burned_text or should_burn_text)
+    new_has_burned_watermark = bool(
+        brand_handle and (source_meta.get("has_burned_watermark") or had_burned_text or should_burn_text or should_burn_watermark)
+    )
     new_asset = DBAsset(
         content_id=content_id,
         pipeline_run_id=target_run_id,
@@ -647,6 +658,7 @@ async def remix_content_audio(
         metadata_json={
             **source_meta,
             "has_burned_text": new_has_burned_text,
+            "has_burned_watermark": new_has_burned_watermark,
             "audio_mix": {
                 "enable_voice": body.enable_voice,
                 "enable_music": body.enable_music,
