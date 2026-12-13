@@ -820,13 +820,28 @@ class ContentPipeline:
                 "avoid_overlap_with": dna_ref.get("avoid_overlap_with") or [],
             }
 
+        research_desc = ctx.description
+        if ctx.reel_format == "quote_reel" and ctx.candidate_quotes:
+            from app.agents.script import _brief_has_explicit_quote_or_overlay
+            if not _brief_has_explicit_quote_or_overlay(ctx.description):
+                pq = ctx.candidate_quotes[0]
+                pq_text = str(pq.get("quote") or "").strip()
+                pq_author = str(pq.get("author") or "").strip()
+                if pq_text:
+                    attr = f" — {pq_author}" if pq_author else ""
+                    anchor_note = (
+                        f'PINNED QUOTE ANCHOR (USE THIS EXACT QUOTE FOR THIS REEL): "{pq_text}"{attr}\n'
+                        "Align the theme, mood, and 1-2 simple visual scenes strictly around this quote so visuals and text tell one unified story."
+                    )
+                    research_desc = f"{ctx.description}\n\n{anchor_note}".strip() if ctx.description else anchor_note
+
         async with self.semaphores.research:
             async with AgentTracker(db, ctx.content_id, "RESEARCH", "ResearchAgent", provider=compute_config.llm.provider, model=research_model, pipeline_run_id=ctx.pipeline_run_id):
                 research_res = await agent.research_topic(
                     topic=ctx.title,
                     target_audience=ctx.target_audience,
                     platform=ctx.platform,
-                    description=ctx.description,
+                    description=research_desc,
                     grounded_sources=grounded_sources,
                     channel_context=channel_ctx,
                 )
@@ -876,6 +891,20 @@ class ContentPipeline:
             description=ctx.description,
             reel_format=ctx.reel_format,
         )
+        strategy_desc = ctx.description
+        if ctx.reel_format == "quote_reel" and ctx.candidate_quotes:
+            from app.agents.script import _brief_has_explicit_quote_or_overlay
+            if not _brief_has_explicit_quote_or_overlay(ctx.description):
+                pq = ctx.candidate_quotes[0]
+                pq_text = str(pq.get("quote") or "").strip()
+                pq_author = str(pq.get("author") or "").strip()
+                if pq_text:
+                    attr = f" — {pq_author}" if pq_author else ""
+                    strategy_desc = (
+                        f"{ctx.description or ''}\n\n"
+                        f'PINNED QUOTE ANCHOR: "{pq_text}"{attr}'
+                    ).strip()
+
         research_dict = ctx.research.model_dump() if ctx.research else {}
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "STRATEGY", "StrategyAgent", provider=compute_config.llm.provider, model=strategy_model, pipeline_run_id=ctx.pipeline_run_id):
@@ -884,7 +913,7 @@ class ContentPipeline:
                     research_data=research_dict,
                     platform=ctx.platform,
                     strategy_dna=ctx.strategy_dna,
-                    description=ctx.description,
+                    description=strategy_desc,
                     visual_style=resolved_style,
                     reel_format=ctx.reel_format,
                     target_duration=ctx.target_duration,
@@ -1099,6 +1128,7 @@ class ContentPipeline:
                 from app.core.config import settings
                 if (
                     len(scene_plan.scenes) > 1
+                    and not (ctx.reel_format == "quote_reel" and len(scene_plan.scenes) <= 2)
                     and getattr(settings, "ENABLE_STORY_DIRECTOR", True)
                     and not os.getenv("TESTING")
                 ):

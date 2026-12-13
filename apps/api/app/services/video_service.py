@@ -159,13 +159,33 @@ def resolve_background_music(
         sr = 44100
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
 
-        # Deep dark cinematic sub-bass + rhythmic pulse + fifth drone
-        pulse = np.exp(-2.8 * (t % 0.625))
-        wave_mono = (
-            0.34 * np.sin(2.0 * np.pi * 55.0 * t) * (0.45 + 0.55 * pulse)
-            + 0.18 * np.sin(2.0 * np.pi * 82.41 * t)
-            + 0.12 * np.sin(2.0 * np.pi * 110.0 * t) * pulse
-        )
+        # Warm emotional cinematic piano-pad progression (Am -> F -> C -> G) with soft note swells
+        chords = [
+            (110.00, 220.00, 261.63, 329.63),  # Am
+            (87.31, 174.61, 220.00, 261.63),   # F
+            (130.81, 196.00, 261.63, 329.63),  # C
+            (98.00, 196.00, 246.94, 293.66),   # G
+        ]
+        bar_len = max(1.5, dur / 4.0)
+        wave_mono = np.zeros_like(t)
+        for idx, freqs in enumerate(chords):
+            start_t = idx * bar_len
+            end_t = (idx + 1) * bar_len if idx < len(chords) - 1 else dur + 0.1
+            mask = (t >= start_t) & (t < end_t)
+            if not np.any(mask):
+                continue
+            local_t = t[mask] - start_t
+            env = np.minimum(1.0, local_t / 0.18) * np.exp(-0.45 * local_t)
+            bass_env = np.minimum(1.0, local_t / 0.12) * np.exp(-0.25 * local_t)
+            f_bass, f1, f2, f3 = freqs
+            pad = (
+                0.28 * np.sin(2.0 * np.pi * f_bass * local_t) * bass_env
+                + 0.18 * np.sin(2.0 * np.pi * f1 * local_t) * env
+                + 0.14 * np.sin(2.0 * np.pi * f2 * local_t) * env
+                + 0.10 * np.sin(2.0 * np.pi * f3 * local_t) * env
+                + 0.04 * np.sin(4.0 * np.pi * f2 * local_t) * np.exp(-1.1 * local_t)
+            )
+            wave_mono[mask] = pad
         fade_in = min(int(0.4 * sr), len(t) // 4)
         fade_out = min(int(0.6 * sr), len(t) // 4)
         if fade_in > 0:

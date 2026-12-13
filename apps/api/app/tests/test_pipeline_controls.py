@@ -891,7 +891,7 @@ async def test_quote_reel_retrieves_quotes_once_and_reuses_in_script_step(monkey
         patch.object(pipeline.model_manager, "ensure_loaded", new_callable=AsyncMock),
         patch("app.services.research_collector.collect_grounded_facts", new_callable=AsyncMock, return_value=[]),
         patch("app.services.research_collector.collect_quotes", new_callable=AsyncMock, return_value=sample_quotes) as mock_collect_quotes,
-        patch("app.workflows.content_pipeline.ResearchAgent.research_topic", new_callable=AsyncMock, return_value=ResearchResult(summary="Ok", key_points=[])),
+        patch("app.workflows.content_pipeline.ResearchAgent.research_topic", new_callable=AsyncMock, return_value=ResearchResult(summary="Ok", key_points=[])) as mock_research_topic,
         patch("app.workflows.content_pipeline.ScriptAgent.generate_script", new_callable=AsyncMock, return_value=ScriptResult(hook="Still water runs deeper", body="than any storm.", cta="", estimated_duration=10)) as mock_gen_script,
         patch("app.workflows.content_pipeline.AgentTracker", return_value=MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock())),
     ):
@@ -900,6 +900,8 @@ async def test_quote_reel_retrieves_quotes_once_and_reuses_in_script_step(monkey
 
     assert mock_collect_quotes.await_count == 1
     assert mock_load_recent.await_count == 1
+    assert "PINNED QUOTE ANCHOR" in mock_research_topic.await_args.kwargs["description"]
+    assert "Still water runs deeper than any storm." in mock_research_topic.await_args.kwargs["description"]
     assert mock_gen_script.await_args.kwargs["candidate_quotes"] == sample_quotes
     assert mock_gen_script.await_args.kwargs["avoid_quotes"] == ["Prior quote"]
 
