@@ -459,23 +459,47 @@ class ContentPipeline:
                     ctx.target_duration = max(3, min(180, parsed_dur))
             except (TypeError, ValueError):
                 pass
+        effective_meta = {**channel_meta, **(content.metadata_json or {})}
         title_desc_lower = f"{ctx.title} {ctx.description}".lower()
+        channel_theme_text = " ".join(
+            filter(
+                None,
+                [
+                    ctx.channel_name,
+                    str(effective_meta.get("channel_niche") or ""),
+                    ctx.title,
+                    ctx.description,
+                ],
+            )
+        ).lower()
+        has_quote_niche = bool(
+            re.search(
+                r"\b(?:motivat\w*|stoic\w*|quote\w*|discipline|wisdom|mindset|philosoph\w*|leader\w*|sage\w*)\b",
+                channel_theme_text,
+            )
+        )
+        is_text_without_voice = (
+            effective_meta.get("enable_voice") is False
+            and bool(effective_meta.get("enable_text"))
+        )
         inferred_quote_reel = bool(
             str(content.content_type or "").strip().lower() in {"quote reel", "quote_reel"}
             or re.search(
                 r"\b(?:motivational|stoic|inspirational|discipline|dark)\s+quote\b|\bquote\s+(?:reel|video|with\s+background)\b",
                 title_desc_lower,
             )
+            or (is_text_without_voice and has_quote_niche)
         )
         if inferred_quote_reel:
             ctx.reel_format = "quote_reel"
-        effective_meta = {**channel_meta, **(content.metadata_json or {})}
         if effective_meta:
             ctx.strategy_dna = effective_meta
             if ctx.strategy_dna.get("target_audience"):
                 ctx.target_audience = ctx.strategy_dna["target_audience"]
             if ctx.strategy_dna.get("reel_format") and not inferred_quote_reel:
                 ctx.reel_format = str(ctx.strategy_dna["reel_format"])
+            if inferred_quote_reel:
+                ctx.reel_format = "quote_reel"
             if ctx.strategy_dna.get("brand_handle"):
                 ctx.brand_handle = str(ctx.strategy_dna["brand_handle"]).strip() or None
             if ctx.reel_format == "quote_reel" and "voice" not in title_desc_lower and "narrat" not in title_desc_lower and "enable_voice" not in ctx.strategy_dna:
@@ -786,6 +810,61 @@ class ContentPipeline:
 
         return ctx
 
+    async def _ensure_candidate_quotes(self, ctx: WorkflowContext, db: AsyncSession) -> None:
+        """Load attributed quotes once per run, honoring batch pre-assigned quotes first."""
+        if ctx.quotes_fetched:
+            return
+        if not ctx.recent_quotes:
+            ctx.recent_quotes = await self._load_recent_quotes(db)
+
+        from app.services.quote_bank import pick_curated_local_quotes
+        from app.services.research_collector import collect_quotes
+
+        batch_quote = str((ctx.strategy_dna or {}).get("selected_quote") or "").strip()
+        batch_author = str((ctx.strategy_dna or {}).get("selected_author") or "").strip()
+
+        fetched = await collect_quotes(
+            ctx.title,
+            ctx.description,
+            avoid_quotes=ctx.recent_quotes,
+            max_quotes=12,
+            target_duration=ctx.target_duration,
+        )
+        local_quotes = pick_curated_local_quotes(
+            ctx.title,
+            ctx.description,
+            avoid_quotes=ctx.recent_quotes,
+            max_quotes=12,
+            target_duration=ctx.target_duration,
+        )
+
+        combined: list[dict[str, str]] = []
+        seen_q: set[str] = set()
+        if batch_quote:
+            combined.append({
+                "quote": batch_quote,
+                "author": batch_author or "Unknown",
+                "source": "channel-batch",
+                "url": "",
+            })
+            seen_q.add(batch_quote.lower())
+
+        for item in fetched:
+            qt = str(item.get("quote") or "").strip()
+            if qt and qt.lower() not in seen_q:
+                combined.append(item)
+                seen_q.add(qt.lower())
+
+        if not fetched or not os.getenv("TESTING"):
+            for item in local_quotes:
+                qt = str(item.get("quote") or "").strip()
+                if qt and qt.lower() not in seen_q and len(combined) < 12:
+                    combined.append(item)
+                    seen_q.add(qt.lower())
+
+        ctx.candidate_quotes = combined
+        ctx.quotes_fetched = True
+
     @retry_async(max_attempts=2, delay=1.0)
     async def _run_research_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.RESEARCH)
@@ -796,36 +875,10 @@ class ContentPipeline:
         await self.model_manager.ensure_loaded(research_model)
         agent = ResearchAgent(model=research_model)
 
-        from app.services.research_collector import collect_grounded_facts, collect_quotes
-        from app.services.quote_bank import pick_curated_local_quotes
+        from app.services.research_collector import collect_grounded_facts
         grounded_sources = await collect_grounded_facts(ctx.title, ctx.description)
         if ctx.reel_format == "quote_reel":
-            if not ctx.quotes_fetched:
-                if not ctx.recent_quotes:
-                    ctx.recent_quotes = await self._load_recent_quotes(db)
-                ctx.candidate_quotes = await collect_quotes(
-                    ctx.title,
-                    ctx.description,
-                    avoid_quotes=ctx.recent_quotes,
-                    max_quotes=12,
-                    target_duration=ctx.target_duration,
-                )
-                local_quotes = pick_curated_local_quotes(
-                    ctx.title,
-                    ctx.description,
-                    avoid_quotes=ctx.recent_quotes,
-                    max_quotes=12,
-                    target_duration=ctx.target_duration,
-                )
-                if not ctx.candidate_quotes:
-                    ctx.candidate_quotes = local_quotes
-                elif not os.getenv("TESTING"):
-                    seen_q = {q["quote"].strip().lower() for q in ctx.candidate_quotes if q.get("quote")}
-                    for lq in local_quotes:
-                        if lq["quote"].strip().lower() not in seen_q and len(ctx.candidate_quotes) < 12:
-                            ctx.candidate_quotes.append(lq)
-                            seen_q.add(lq["quote"].strip().lower())
-                ctx.quotes_fetched = True
+            await self._ensure_candidate_quotes(ctx, db)
             for qh in ctx.candidate_quotes[:8]:
                 grounded_sources.append({
                     "title": f"Real Quote ({qh.get('author', 'Unknown')})",
@@ -864,7 +917,11 @@ class ContentPipeline:
         research_desc = ctx.description
         if ctx.reel_format == "quote_reel" and ctx.candidate_quotes:
             from app.agents.script import _brief_has_explicit_quote_or_overlay
-            if not _brief_has_explicit_quote_or_overlay(ctx.description):
+            has_batch_quote = bool(
+                isinstance(ctx.strategy_dna, dict)
+                and (ctx.strategy_dna.get("selected_quote") or ctx.strategy_dna.get("batch_sequence"))
+            )
+            if has_batch_quote or not _brief_has_explicit_quote_or_overlay(ctx.description):
                 pq = ctx.candidate_quotes[0]
                 pq_text = str(pq.get("quote") or "").strip()
                 pq_author = str(pq.get("author") or "").strip()
@@ -872,7 +929,7 @@ class ContentPipeline:
                     attr = f" — {pq_author}" if pq_author else ""
                     anchor_note = (
                         f'PINNED QUOTE ANCHOR (USE THIS EXACT QUOTE FOR THIS REEL): "{pq_text}"{attr}\n'
-                        "Align the theme, mood, and 1-2 simple visual scenes strictly around this quote so visuals and text tell one unified story."
+                        "Align the theme, mood, and simple visual scenes strictly around this quote so visuals and text tell one unified story."
                     )
                     research_desc = f"{ctx.description}\n\n{anchor_note}".strip() if ctx.description else anchor_note
 
@@ -1001,47 +1058,22 @@ class ContentPipeline:
         recent_quotes: list[str] = list(ctx.recent_quotes or [])
         candidate_quotes: list[dict[str, str]] = list(ctx.candidate_quotes or [])
         if ctx.reel_format == "quote_reel":
-            if not recent_quotes:
-                recent_quotes = await self._load_recent_quotes(db)
-                ctx.recent_quotes = list(recent_quotes)
-            if not ctx.quotes_fetched:
-                from app.services.research_collector import collect_quotes
-                from app.services.quote_bank import pick_curated_local_quotes
-                candidate_quotes = await collect_quotes(
-                    ctx.title,
-                    ctx.description,
-                    avoid_quotes=recent_quotes,
-                    max_quotes=12,
-                    target_duration=ctx.target_duration,
-                )
-                local_quotes = pick_curated_local_quotes(
-                    ctx.title,
-                    ctx.description,
-                    avoid_quotes=recent_quotes,
-                    max_quotes=12,
-                    target_duration=ctx.target_duration,
-                )
-                if not candidate_quotes:
-                    candidate_quotes = local_quotes
-                elif not os.getenv("TESTING"):
-                    seen_q = {q["quote"].strip().lower() for q in candidate_quotes if q.get("quote")}
-                    for lq in local_quotes:
-                        if lq["quote"].strip().lower() not in seen_q and len(candidate_quotes) < 12:
-                            candidate_quotes.append(lq)
-                            seen_q.add(lq["quote"].strip().lower())
-                ctx.candidate_quotes = list(candidate_quotes)
-                ctx.quotes_fetched = True
-                if candidate_quotes:
+            was_fetched = bool(ctx.quotes_fetched)
+            await self._ensure_candidate_quotes(ctx, db)
+            recent_quotes = list(ctx.recent_quotes or [])
+            candidate_quotes = list(ctx.candidate_quotes or [])
+            if candidate_quotes:
+                if not was_fetched:
                     source_kind = candidate_quotes[0].get("source", "curated")
                     await log_manager.broadcast(
                         f"📜 Loaded {len(candidate_quotes)} curated quotes ({source_kind}) for quote selection.",
                         agent="ScriptAgent",
                     )
-            elif candidate_quotes:
-                await log_manager.broadcast(
-                    f"📜 Reusing {len(candidate_quotes)} curated quotes retrieved during research.",
-                    agent="ScriptAgent",
-                )
+                else:
+                    await log_manager.broadcast(
+                        f"📜 Reusing {len(candidate_quotes)} curated quotes retrieved during research.",
+                        agent="ScriptAgent",
+                    )
 
         async with self.semaphores.llm:
             async with AgentTracker(db, ctx.content_id, "SCRIPT", "ScriptAgent", provider=compute_config.llm.provider, model=script_model, pipeline_run_id=ctx.pipeline_run_id):

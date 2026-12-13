@@ -76,13 +76,22 @@ Return ONLY valid JSON with the following structure:
         content_type: str = "Educational",
         target_duration: Optional[int] = None,
         visual_style_pack: Optional[str] = None,
+        available_quotes: Optional[List[Dict[str, str]]] = None,
+        is_quote_channel: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """Research trending topics inspired by saved reference channels and return `count` distinct video briefs."""
         from app.services.story_pacing import build_reel_story_blueprint
 
         target_count = max(1, min(50, int(count)))
         dur_secs = int(target_duration) if (target_duration and int(target_duration) > 0) else None
-        is_quote_reel = str(content_type or "").strip().lower() in {"quote reel", "quote_reel"} or (dur_secs is not None and dur_secs <= 12)
+        is_quote_reel = (
+            bool(is_quote_channel)
+            if is_quote_channel is not None
+            else (
+                str(content_type or "").strip().lower() in {"quote reel", "quote_reel"}
+                or (dur_secs is not None and dur_secs <= 12)
+            )
+        )
         blueprint = build_reel_story_blueprint(
             dur_secs or (10 if is_quote_reel else 30),
             reel_format=("quote_reel" if is_quote_reel else "standard"),
@@ -94,9 +103,16 @@ Return ONLY valid JSON with the following structure:
         )
 
         if is_quote_reel:
+            quote_pairing_note = (
+                "NEVER invent generic slogans or write 'Text overlay: ...' inside 'description'. "
+                "Instead, describe ONLY the pure visual setting/motion and pair each video with one famous attributed quote from 'available_real_quotes' via 'selected_quote' and 'selected_author'. "
+                if available_quotes
+                else ""
+            )
             format_rule = (
                 f"4. FORMAT & DURATION LOCK ({blueprint.target_duration}s Quote/Atmospheric Reel · tier={blueprint.tier}, {max_clips} continuous clip(s), ZERO voiceover): "
-                "Each 'description' MUST match that runtime scope (for 1-2 clips: 1-2 concrete visual discipline moments; for 3+ clips: a clear beginning->escalation->climax human discipline progression) "
+                + quote_pairing_note
+                + "Each 'description' MUST match that runtime scope (for 1-2 clips: 1-2 concrete visual discipline moments; for 3+ clips: a clear beginning->escalation->climax human discipline progression) "
                 "using simple, well-lit realistic human scenes (e.g. runner on morning bridge, boxer training in warm gym lighting, swimmer in clear pool, hiker on a misty trail, craftsman at a bench). "
                 "NEVER pitch medieval knights/armor, steep snow slopes, pitch-dark silhouettes, static empty candles, multi-cut skits, or red X stamps.\n"
             )
@@ -159,6 +175,7 @@ Return ONLY valid JSON with the following structure:
                 "reference_channels": reference_channels or [],
                 "existing_or_already_picked_titles": already_titles[-40:],
                 "grounded_trend_sources": grounded_sources or [],
+                **({"available_real_quotes": available_quotes[:max(target_count * 2, 16)]} if available_quotes else {}),
             }
             user_prompt = (
                 f"Generate EXACTLY {remaining} distinct, non-overlapping video concepts for this channel.\n"
@@ -184,6 +201,8 @@ Return ONLY valid JSON with the following structure:
                             "target_audience": str(item.get("target_audience") or "General").strip(),
                             "trend_signal": str(item.get("trend_signal") or "Inspired by reference channels & current niche trends").strip(),
                             "differentiator": str(item.get("differentiator") or f"Distinct angle #{len(collected) + 1}").strip(),
+                            "selected_quote": str(item.get("selected_quote") or "").strip(),
+                            "selected_author": str(item.get("selected_author") or "").strip(),
                         })
                         if len(collected) >= target_count:
                             break
@@ -221,8 +240,35 @@ Return ONLY valid JSON with the following structure:
             })
 
         batch_titles = [c["title"] for c in collected]
-        for pos, item in enumerate(collected):
-            item["avoid_overlap_with"] = [t for j, t in enumerate(batch_titles) if j != pos][:10]
+        if available_quotes:
+            valid_map = {
+                str(q.get("quote") or "").strip().lower(): q
+                for q in available_quotes
+                if q.get("quote")
+            }
+            used_norms: set[str] = set()
+            for pos, item in enumerate(collected):
+                item["avoid_overlap_with"] = [t for j, t in enumerate(batch_titles) if j != pos][:10]
+                chosen_q = valid_map.get(str(item.get("selected_quote") or "").strip().lower())
+                if chosen_q:
+                    norm_q = chosen_q["quote"].strip().lower()
+                    if norm_q in used_norms:
+                        chosen_q = None
+                    else:
+                        used_norms.add(norm_q)
+                if not chosen_q:
+                    chosen_q = next(
+                        (q for q in available_quotes if q.get("quote") and q["quote"].strip().lower() not in used_norms),
+                        available_quotes[pos % len(available_quotes)],
+                    )
+                    if chosen_q and chosen_q.get("quote"):
+                        used_norms.add(chosen_q["quote"].strip().lower())
+                if chosen_q:
+                    item["selected_quote"] = str(chosen_q.get("quote") or "").strip()
+                    item["selected_author"] = str(chosen_q.get("author") or "").strip()
+        else:
+            for pos, item in enumerate(collected):
+                item["avoid_overlap_with"] = [t for j, t in enumerate(batch_titles) if j != pos][:10]
 
         await log_manager.broadcast(
             f"✅ ResearchAgent prepared {len(collected)} distinct video briefs for '{channel_name}'.",

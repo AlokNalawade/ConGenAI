@@ -115,7 +115,8 @@ Return ONLY valid JSON with the following structure:
                 "Use a stark, memorable imperative addressed directly to craft, mastery, or endurance.",
                 "Use an unsentimental observation about price, patience, or unseen preparation.",
             ])
-            explicit_brief_quote = _brief_has_explicit_quote_or_overlay(description)
+            has_batch_quote = any(c.get("source") == "channel-batch" for c in (candidate_quotes or []))
+            explicit_brief_quote = False if has_batch_quote else _brief_has_explicit_quote_or_overlay(description)
             quote_rules = (
                 f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s · {blueprint.target_clips} clip(s) · ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
                 f"- Write ONE vivid 2-line quote ({blueprint.quote_word_min}-{blueprint.quote_word_max} words total across hook + body) rooted in the Topic and User Brief.\n"

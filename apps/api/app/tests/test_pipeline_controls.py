@@ -1166,3 +1166,75 @@ def test_quote_bank_covers_historians_leaders_sages_entrepreneurs_movies():
         quotes = pick_curated_local_quotes(category_query, target_duration=20, max_quotes=5)
         assert len(quotes) == 5
         assert all(q["quote"] and q["author"] for q in quotes)
+
+
+@pytest.mark.asyncio
+async def test_motivation_entertainment_text_only_channel_uses_real_quotes(monkeypatch):
+    from app.db.models import Channel as DBChannel
+
+    await init_db()
+    async with AsyncSessionLocal() as db:
+        ch = DBChannel(
+            name="Motivation Channel",
+            niche="Motivation, Stoic Mindset & Discipline",
+            platform="Reels",
+            content_type="Entertainment",
+            brand_handle="@monkandmuscle",
+            target_duration=10,
+            metadata_json={
+                "enable_voice": False,
+                "enable_music": True,
+                "enable_sfx": True,
+                "enable_text": True,
+                "reel_format": "standard",
+            },
+        )
+        db.add(ch)
+        await db.flush()
+
+        content = DBContent(
+            channel_id=ch.id,
+            title="The Water Keeps Score",
+            description="Runner crosses stone bridge at dawn.",
+            content_type="Entertainment",
+            platform="Reels",
+            target_duration=10,
+            status="idea",
+            metadata_json={
+                "selected_quote": "Waste no more time arguing about what a good man should be. Be one.",
+                "selected_author": "Marcus Aurelius",
+                "batch_sequence": 1,
+            },
+        )
+        db.add(content)
+        await db.commit()
+        await db.refresh(content)
+        cid = content.id
+
+        pipeline = ContentPipeline(
+            model_manager=ModelManager.for_profile("5090"),
+            model_router=ModelRouter.for_profile("5090"),
+        )
+        captured = {}
+
+        async def _stop_at_strategy(ctx, _db):
+            captured["ctx"] = ctx
+            raise RuntimeError("stop_after_research")
+
+        monkeypatch.setattr(pipeline, "_run_strategy_step", _stop_at_strategy)
+        monkeypatch.setattr(
+            "app.workflows.content_pipeline.ResearchAgent.research_topic",
+            AsyncMock(return_value=ResearchResult(summary="Ok", key_points=[])),
+        )
+        monkeypatch.setattr(
+            "app.workflows.content_pipeline.AgentTracker",
+            lambda *a, **kw: MagicMock(__aenter__=AsyncMock(), __aexit__=AsyncMock()),
+        )
+        with pytest.raises(RuntimeError, match="stop_after_research"):
+            await pipeline.run(cid, db, resume=False, raise_on_failure=True)
+
+        ctx = captured["ctx"]
+        assert ctx.reel_format == "quote_reel"
+        assert ctx.quotes_fetched is True
+        assert ctx.candidate_quotes[0]["quote"] == "Waste no more time arguing about what a good man should be. Be one."
+        assert ctx.candidate_quotes[0]["author"] == "Marcus Aurelius"

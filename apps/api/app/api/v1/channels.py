@@ -33,7 +33,8 @@ from app.models.schemas import (
     ChannelUpdate,
     ReferenceChannelItem,
 )
-from app.services.research_collector import collect_grounded_facts
+from app.services.quote_bank import pick_curated_local_quotes
+from app.services.research_collector import collect_grounded_facts, collect_quotes
 from app.workflows.task_queue import enqueue_pipeline_job
 from app.workflows.workflow_state import WorkflowState
 
@@ -367,6 +368,42 @@ async def generate_channel_batch(
     search_seed = req.topic_hint or ch.niche or ch.name
     grounded_sources = await collect_grounded_facts(search_seed, ch.description or "")
 
+    ch_meta = dict(ch.metadata_json or {})
+    theme_blob = f"{ch.name} {ch.niche or ''} {ch.description or ''}".lower()
+    is_quote_channel = bool(
+        (ch.content_type or "").strip().lower() in {"quote reel", "quote_reel"}
+        or (
+            ch_meta.get("enable_voice") is False
+            and bool(ch_meta.get("enable_text"))
+            and re.search(
+                r"\b(?:motivat\w*|stoic\w*|quote\w*|discipline|wisdom|mindset|philosoph\w*|leader\w*|sage\w*)\b",
+                theme_blob,
+            )
+        )
+    )
+    batch_quotes: List[Dict[str, str]] = []
+    if is_quote_channel:
+        quote_target = max(16, int(req.count) * 2)
+        online_q = await collect_quotes(
+            search_seed,
+            ch.description or "",
+            max_quotes=quote_target,
+            target_duration=ch.target_duration,
+        )
+        local_q = pick_curated_local_quotes(
+            search_seed,
+            ch.description or "",
+            max_quotes=quote_target,
+            target_duration=ch.target_duration,
+        )
+        seen_q_norms: set[str] = set()
+        for q_item in list(online_q) + list(local_q):
+            qt = str(q_item.get("quote") or "").strip()
+            qn = " ".join(re.findall(r"[a-z0-9]+", qt.lower()))
+            if qt and qn and qn not in seen_q_norms:
+                seen_q_norms.add(qn)
+                batch_quotes.append(q_item)
+
     research_model = (req.model_overrides or {}).get("research") or compute_config.llm.model
     agent = ResearchAgent(model=research_model)
     concepts = await agent.research_channel_trends_and_topics(
@@ -382,6 +419,8 @@ async def generate_channel_batch(
         content_type=ch.content_type or "Educational",
         target_duration=ch.target_duration,
         visual_style_pack=ch.visual_style_pack,
+        available_quotes=batch_quotes or None,
+        is_quote_channel=is_quote_channel,
     )
 
     batch_id = f"batch_{uuid.uuid4().hex[:8]}"
@@ -411,8 +450,9 @@ async def generate_channel_batch(
         base_meta["comfyui_path"] = req.comfyui_path.strip()
     elif ch.comfyui_path and not base_meta.get("comfyui_path"):
         base_meta["comfyui_path"] = ch.comfyui_path
-    if (ch.content_type or "").lower() == "quote reel":
-        base_meta.setdefault("reel_format", "quote_reel")
+    if is_quote_channel or (ch.content_type or "").lower() == "quote reel":
+        base_meta["reel_format"] = "quote_reel"
+        base_meta.setdefault("enable_text", True)
 
     job_records = []
     for seq_idx, concept in enumerate(concepts, 1):
@@ -446,6 +486,10 @@ async def generate_channel_batch(
             "batch_sequence": seq_idx,
             "cooldown_seconds": cooldown_secs,
         }
+        if concept.get("selected_quote"):
+            meta["selected_quote"] = concept["selected_quote"]
+        if concept.get("selected_author"):
+            meta["selected_author"] = concept["selected_author"]
 
         content = DBContent(
             idea_id=idea.id,

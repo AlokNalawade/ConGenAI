@@ -1387,17 +1387,22 @@ async function saveChannel(e) {
     const defaultBatchCount = Math.max(1, Math.min(50, parseInt(document.getElementById('channelBatchCount')?.value || '10', 10) || 10));
     const durVal = parseInt(document.getElementById('channelDuration').value || '0', 10);
     const contentType = document.getElementById('channelType').value;
+    const chNameVal = document.getElementById('channelName').value.trim();
+    const chNicheVal = document.getElementById('channelNiche').value.trim();
+    const enableVoiceVal = Boolean(document.getElementById('channelEnableVoice')?.checked ?? (contentType !== 'Quote Reel'));
+    const enableTextVal = Boolean(document.getElementById('channelEnableText')?.checked ?? (contentType === 'Quote Reel'));
+    const isQuoteMode = contentType === 'Quote Reel' || (!enableVoiceVal && enableTextVal && /motivat|stoic|quote|discipline|wisdom|mindset|philosoph|leader|sage/i.test(`${chNameVal} ${chNicheVal}`));
     const musicChoice = _parseMusicChoice(document.getElementById('channelMusicStyle')?.value || 'auto');
     const voiceName = document.getElementById('channelVoiceName')?.value || '';
     const extraMeta = {
         ...(prevChannel?.metadata_json && typeof prevChannel.metadata_json === 'object' ? prevChannel.metadata_json : {}),
         default_batch_count: defaultBatchCount,
-        enable_voice: Boolean(document.getElementById('channelEnableVoice')?.checked ?? (contentType !== 'Quote Reel')),
+        enable_voice: enableVoiceVal,
         enable_music: Boolean(document.getElementById('channelEnableMusic')?.checked ?? true),
         enable_sfx: Boolean(document.getElementById('channelEnableSfx')?.checked ?? true),
-        enable_text: Boolean(document.getElementById('channelEnableText')?.checked ?? (contentType === 'Quote Reel')),
+        enable_text: enableTextVal,
         music_style: musicChoice.music_style,
-        reel_format: contentType === 'Quote Reel' ? 'quote_reel' : 'standard',
+        reel_format: isQuoteMode ? 'quote_reel' : 'standard',
     };
     if (musicChoice.music_track) {
         extraMeta.music_track = musicChoice.music_track;
