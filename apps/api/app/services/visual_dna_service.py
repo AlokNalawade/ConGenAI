@@ -47,9 +47,9 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         name="dark_monochrome_epic",
         display_name="Dark Monochrome Epic",
         description="Moody desaturated charcoal monochrome, atmospheric mist, subtle slow motion for visual quote reels.",
-        prompt_prefix="moody desaturated dark monochrome cinematography, dramatic overcast mist and drifting dust, high-contrast chiaroscuro rim lighting,",
-        prompt_suffix="slow motion, subtle wind and atmospheric motion, clear luminous subject highlights, visible facial and texture detail, shallow depth of field, cinematic film still",
-        negative_prompt="pitch black, crushed shadows, underexposed, solid black silhouette, bright neon colors, oversaturated rainbow, cartoon, anime, text overlay, subtitles, watermark, split-screen, static frame, blurry, modern smartphone",
+        prompt_prefix="cinematic monochrome film photography, natural diffused daylight and crisp rim lighting, clearly visible subject and facial detail,",
+        prompt_suffix="smooth natural motion, balanced midtone exposure, shallow depth of field, cinematic film still",
+        negative_prompt="pitch black, crushed shadows, underexposed, solid black silhouette, snowboard, skis, extra limbs, distorted face, bright neon colors, cartoon, anime, text overlay, subtitles, watermark, split-screen, static frame, blurry, modern smartphone",
         color_palette=["#09090b", "#18181b", "#d4d4d8", "#71717a"],
         default_seed=2029,
     ),
@@ -162,7 +162,9 @@ class VisualDNAService:
         if reel_format == "quote_reel" or "quote reel" in combined:
             if any(kw in tokens for kw in _TECH_KEYWORDS):
                 return "dark_tech_cyberpunk"
-            return "dark_monochrome_epic"
+            if any(kw in tokens for kw in ("warrior", "stoic", "monochrome", "dark", "sword", "knight", "shadow", "night")):
+                return "dark_monochrome_epic"
+            return "cinematic_documentary"
         if any(phrase in combined for phrase in _REALISTIC_PHRASES):
             if any(kw in tokens for kw in _TECH_KEYWORDS):
                 return "dark_tech_cyberpunk"

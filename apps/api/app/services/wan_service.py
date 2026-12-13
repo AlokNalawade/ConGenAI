@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_WAN_MODEL_ID = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 DEFAULT_NEGATIVE_PROMPT = (
     "split-screen, collage, side-by-side, vs badge, text overlay, subtitle text, "
-    "blurry, low quality, distorted, watermark, deformed hands, static frame, flicker"
+    "pitch black, crushed shadows, underexposed, distorted face, extra limbs, deformed hands, "
+    "blurry, low quality, distorted, watermark, static frame, flicker"
 )
 
 _MOTION_CUES = (
@@ -44,6 +45,11 @@ def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16", is_animated: 
         r"\boctane\s+render\b",
         r"\bsingle\s+static\s+frame\b",
         r"\bstatic\s+hold\b",
+        r"\b(?:deep\s+|void[- ]|pitch[- ])?crushed\s+blacks?(?:\s+shadows)?(?:\s+surrounds\s+all)?\b",
+        r"\bvoid[- ]black\b",
+        r"\bnear[- ]silhouette\b",
+        r"\bdeep\s+crushed\s+black\s+surrounds\s+all\b",
+        r"\brooster[- ]tail\b",
     ]
     if is_animated is False:
         patterns.extend([

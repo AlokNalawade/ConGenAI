@@ -16,6 +16,16 @@ from app.services.video_service import extract_video_frame
 logger = logging.getLogger(__name__)
 
 
+def _measure_frame_luma(image_path: str) -> Optional[float]:
+    """Return average grayscale luminance (0-255) for an extracted frame, or None if unreadable."""
+    try:
+        from PIL import Image, ImageStat
+        with Image.open(image_path) as img:
+            return float(ImageStat.Stat(img.convert("L")).mean[0])
+    except Exception:
+        return None
+
+
 class RenderedSceneReviewService:
     """Compare sampled frames with the scene brief and adjacent-scene continuity."""
 
@@ -58,24 +68,39 @@ class RenderedSceneReviewService:
 
             images = []
             labels = []
+            lumas = []
             for label, path in image_paths:
+                if label.startswith("CURRENT SCENE"):
+                    luma = _measure_frame_luma(path)
+                    if luma is not None:
+                        lumas.append(luma)
                 with open(path, "rb") as handle:
                     import base64
                     images.append(base64.b64encode(handle.read()).decode("ascii"))
                 labels.append(label)
 
+            if lumas and (sum(lumas) / len(lumas)) < 24.0:
+                avg_luma = sum(lumas) / len(lumas)
+                clean_subj = (visual_prompt or topic or "the main person").split(",")[0][:120]
+                return {
+                    "passed": False,
+                    "score": 20.0,
+                    "summary": f"Scene {scene_number} is severely underexposed / nearly pitch black (mean luma {avg_luma:.1f}/255).",
+                    "issues": ["Frame is mostly black with insufficient lighting or visible subject detail."],
+                    "repair_prompt": f"Well-lit medium shot of {clean_subj} in clear diffused daylight or warm key light, face and body clearly visible, smooth steady motion",
+                }
+
             prompt = (
                 "You are reviewing frames from a 5-second local AI-generated video clip (Wan 2.2 5B). "
                 "Judge only visible evidence. The first three images are opening, middle and ending frames "
                 "from the CURRENT scene. A fourth image, if present, is the PREVIOUS scene for comparison. "
-                "Check: (1) does the clip clearly show the intended subject/setting and support the Video Topic / On-screen Quote, "
-                "(2) is it visibly distinct with real motion compared to the previous scene (not a static frozen object), and "
-                "(3) is it free of severe distortion, morphed anatomy, blank/frozen frames, baked-in garbled AI text, or off-context props? "
-                "Be practical for a 5B video model: PASS (score 60+) whenever the main subject/setting clearly fits the scene prompt AND topic/quote with real motion. "
-                "Do NOT fail for missing micro-details, exact window/object geometry (e.g. round vs hexagonal glass), subtle swirl patterns, "
-                "or elements physically out of frame for that camera angle. "
-                "Fail (score below 60) for major subject mismatch, out-of-context/generic still objects disconnected from the quote/topic, frozen/blank/garbled frames, or near-duplicate repetition of the previous scene. "
-                "If failed, provide a standalone, simple 20-35 word concrete repair_prompt with ONE subject, ONE setting, and ONE clear camera action that fits the Topic/Quote. "
+                "Check STRICTLY: (1) does the actual physical activity and subject match the prompt and Video Topic / Quote "
+                "(e.g. if the prompt specifies running/walking/training and the clip instead shows snowboarding, skiing, sitting, or a wrong sport, Fail (score below 60)), "
+                "(2) is it free of severe underexposure/mostly black frames, distorted limbs/faces, floating/malformed weapons, baked-in AI text, or static frozen objects, and "
+                "(3) if PREVIOUS SCENE is shown, does it preserve consistent clothing/headwear (fail if armor/helmet/hood appears or vanishes inexplicably) while still having distinct progression? "
+                "PASS (score 60+) ONLY when the activity clearly matches the prompt & topic, lighting clearly reveals the subject, motion progresses across frames, and anatomy/continuity hold. "
+                "Do NOT fail for missing micro-details, exact window/object geometry, or elements physically out of frame. "
+                "If failed, provide a simple, concrete 20-30 word repair_prompt describing ONE realistic well-lit person performing ONE clear action (no armor, no snowboards, no crushed dark shadows). "
                 "Return ONLY JSON with keys score, passed, summary, issues (array), repair_prompt.\n"
                 f"Frame labels: {json.dumps(labels)}\n"
                 f"Video Topic: {topic[:300]}\n"

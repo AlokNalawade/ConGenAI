@@ -338,3 +338,38 @@ async def test_script_agent_preserves_quote_author_attribution():
     assert "under pressure." in res.body
     assert "— Ernest Hemingway" in res.body
 
+
+@pytest.mark.asyncio
+async def test_script_agent_does_not_append_duplicate_author_attribution():
+    import json
+    from app.agents.script import ScriptAgent
+
+    agent = ScriptAgent(model="test-model")
+
+    async def _fake_run(system_prompt, user_prompt, json_mode=True, temperature=None):
+        return json.dumps({
+            "hook": "Success is not final, failure is not fatal:",
+            "body": "It is the courage to continue that counts.\n— W. Churchill",
+            "cta": "",
+            "estimated_duration": 10,
+            "word_count": 17,
+        })
+
+    agent.run = _fake_run
+    res = await agent.generate_script(
+        research_data={"summary": "Resilience under pressure."},
+        platform="Reels",
+        topic="Keep moving forward",
+        description="A runner pushing across a bridge at sunrise",
+        reel_format="quote_reel",
+        target_duration=10,
+        candidate_quotes=[
+            {"quote": "Courage is not the absence of fear, but rather the assessment that something else is more important.", "author": "Franklin D. Roosevelt"},
+            {"quote": "Success is not final, failure is not fatal: it is the courage to continue that counts.", "author": "Winston Churchill"},
+        ],
+    )
+
+    assert "— W. Churchill" in res.body
+    assert "Franklin D. Roosevelt" not in res.body
+    assert res.body.count("—") == 1
+

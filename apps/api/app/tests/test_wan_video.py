@@ -319,6 +319,15 @@ def test_wan_prompt_sanitizer_strips_contradictory_style_terms():
     assert "live-action" not in animated_clean.lower()
     assert "35mm film" not in animated_clean.lower()
 
+    exposure_clean = sanitize_video_prompt(
+        "Runner ascending mountain ridge, deep crushed black surrounds all, void-black shadows, near-silhouette",
+        aspect_ratio="9:16",
+        is_animated=False,
+    )
+    assert "crushed black" not in exposure_clean.lower()
+    assert "void-black" not in exposure_clean.lower()
+    assert "near-silhouette" not in exposure_clean.lower()
+
 
 @pytest.mark.asyncio
 async def test_quote_reel_typography_music_and_mux_e2e(tmp_path):

@@ -45,6 +45,30 @@ async def test_rendered_scene_review_uses_local_ollama_and_returns_repair_prompt
 
 
 @pytest.mark.asyncio
+async def test_rendered_scene_review_rejects_underexposed_black_frames(tmp_path):
+    from PIL import Image
+
+    clip = tmp_path / "dark_scene.mp4"
+    clip.write_bytes(b"local-test-video")
+    frames = []
+    for name in ("open.jpg", "middle.jpg", "end.jpg"):
+        path = tmp_path / name
+        Image.new("RGB", (64, 64), (3, 3, 3)).save(path)
+        frames.append(str(path))
+
+    with (
+        patch("app.services.rendered_scene_review.extract_video_frame", side_effect=frames),
+        patch("app.services.rendered_scene_review.httpx.AsyncClient") as client_cls,
+    ):
+        result = await RenderedSceneReviewService(model="qwen3.8:27b").review_clip(
+            str(clip), 2, "Keep going.", "Boxer standing in warm gym spotlight", topic="Endurance"
+        )
+    assert result["passed"] is False
+    assert "underexposed" in result["summary"].lower()
+    assert not client_cls.called
+
+
+@pytest.mark.asyncio
 async def test_rendered_scene_review_rejects_missing_clip():
     with pytest.raises(RuntimeError, match="cannot find Scene 4"):
         await RenderedSceneReviewService(model="qwen3.8:27b").review_clip(

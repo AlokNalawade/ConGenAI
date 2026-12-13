@@ -52,6 +52,18 @@ async def _evaluate_visual_semantics(
             )
             if not frame_path:
                 raise RuntimeError(f"Visual QA could not extract a frame for scene {scene_number}.")
+            try:
+                from PIL import Image, ImageStat
+                with Image.open(frame_path) as img:
+                    mean_luma = float(ImageStat.Stat(img.convert("L")).mean[0])
+                if mean_luma < 24.0:
+                    raise RuntimeError(
+                        f"Scene {scene_number} rendered frame is severely underexposed / nearly black (luma {mean_luma:.1f}/255)."
+                    )
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
             with open(frame_path, "rb") as image_file:
                 encoded = base64.b64encode(image_file.read()).decode("ascii")
 

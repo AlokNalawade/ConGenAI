@@ -55,10 +55,11 @@ Return ONLY valid JSON with the following structure:
         if reel_format == "quote_reel":
             directives += (
                 "\nREEL FORMAT: TIMELESS QUOTE REEL (TEXT-ONLY OVER CINEMATIC VISUALS)\n"
-                "- Pair an authentic, memorable 2-line quote matched to the exact theme and mood of the topic (heroic, devotional, stoic, or inspiring as requested) with cohesive slow-motion visuals.\n"
+                "- Pair an authentic, memorable 2-line quote matched to the exact theme and mood of the topic with simple, well-lit, real-world human discipline visuals (clearly visible face/outfit, natural daylight or warm key lighting — NEVER crushed black silhouettes, medieval armor/swords, or extreme snow slopes).\n"
+                "- Keep the exact same character clothing/headwear across all scenes (never add a helmet or hood in Scene 1 and drop it in Scene 2).\n"
                 "- Prefer real timeless wisdom from retrieved sources/quotes over generic self-help clichés ('the world tensed', 'you were not made to', 'work in silence').\n"
-                "- NEVER write quote text that describes visual props in the scene (e.g., never mention 'blades', 'armor', 'chainmail', 'rain', 'ridge' in the quote itself), and NEVER propose social CTAs like 'Save this' or 'Follow'.\n"
-                "- Keep format_guidelines focused on centered crisp uppercase quote typography and atmospheric visuals matching the topic.\n"
+                "- NEVER write quote text that describes visual props in the scene, and NEVER propose social CTAs like 'Save this' or 'Follow'.\n"
+                "- Keep format_guidelines focused on centered crisp uppercase quote typography and clean, simple action visuals supporting the quote.\n"
             )
         if visual_style:
             directives += f"\nLOCKED VISUAL STYLE (DO NOT OVERRIDE OR CONTRADICT): {visual_style}\n"
