@@ -808,15 +808,23 @@ class ContentPipeline:
                     ctx.description,
                     avoid_quotes=ctx.recent_quotes,
                     max_quotes=12,
+                    target_duration=ctx.target_duration,
+                )
+                local_quotes = pick_curated_local_quotes(
+                    ctx.title,
+                    ctx.description,
+                    avoid_quotes=ctx.recent_quotes,
+                    max_quotes=12,
+                    target_duration=ctx.target_duration,
                 )
                 if not ctx.candidate_quotes:
-                    ctx.candidate_quotes = pick_curated_local_quotes(
-                        ctx.title,
-                        ctx.description,
-                        avoid_quotes=ctx.recent_quotes,
-                        max_quotes=12,
-                        target_duration=ctx.target_duration,
-                    )
+                    ctx.candidate_quotes = local_quotes
+                elif not os.getenv("TESTING"):
+                    seen_q = {q["quote"].strip().lower() for q in ctx.candidate_quotes if q.get("quote")}
+                    for lq in local_quotes:
+                        if lq["quote"].strip().lower() not in seen_q and len(ctx.candidate_quotes) < 12:
+                            ctx.candidate_quotes.append(lq)
+                            seen_q.add(lq["quote"].strip().lower())
                 ctx.quotes_fetched = True
             for qh in ctx.candidate_quotes[:8]:
                 grounded_sources.append({
@@ -1004,15 +1012,23 @@ class ContentPipeline:
                     ctx.description,
                     avoid_quotes=recent_quotes,
                     max_quotes=12,
+                    target_duration=ctx.target_duration,
+                )
+                local_quotes = pick_curated_local_quotes(
+                    ctx.title,
+                    ctx.description,
+                    avoid_quotes=recent_quotes,
+                    max_quotes=12,
+                    target_duration=ctx.target_duration,
                 )
                 if not candidate_quotes:
-                    candidate_quotes = pick_curated_local_quotes(
-                        ctx.title,
-                        ctx.description,
-                        avoid_quotes=recent_quotes,
-                        max_quotes=12,
-                        target_duration=ctx.target_duration,
-                    )
+                    candidate_quotes = local_quotes
+                elif not os.getenv("TESTING"):
+                    seen_q = {q["quote"].strip().lower() for q in candidate_quotes if q.get("quote")}
+                    for lq in local_quotes:
+                        if lq["quote"].strip().lower() not in seen_q and len(candidate_quotes) < 12:
+                            candidate_quotes.append(lq)
+                            seen_q.add(lq["quote"].strip().lower())
                 ctx.candidate_quotes = list(candidate_quotes)
                 ctx.quotes_fetched = True
                 if candidate_quotes:

@@ -164,6 +164,14 @@ _THEME_SYNONYMS: Dict[str, tuple[str, ...]] = {
     "ocean": ("sea", "leap", "limits", "faith", "storm", "journey"),
     "discipline": ("habit", "self", "control", "master", "focus", "persistence", "effort", "work"),
     "motivational": ("courage", "strength", "mind", "action", "purpose", "life", "character", "will", "fail", "rise"),
+    "history": ("history", "past", "empire", "power", "victory", "war", "time", "wisdom"),
+    "historian": ("history", "past", "truth", "empire", "civilization", "wisdom"),
+    "politician": ("leader", "power", "freedom", "courage", "justice", "nation", "people"),
+    "leader": ("leader", "courage", "vision", "power", "victory", "duty", "hope"),
+    "sage": ("wisdom", "mind", "still", "peace", "truth", "spirit", "path"),
+    "thinker": ("wisdom", "truth", "mind", "reason", "freedom", "knowledge"),
+    "entrepreneur": ("business", "work", "risk", "build", "fail", "focus", "vision", "success"),
+    "movie": ("fight", "fall", "rise", "power", "fear", "hope", "heart"),
 }
 
 
@@ -178,6 +186,7 @@ async def collect_quotes(
     max_quotes: int = 12,
     allow_live_network: bool = False,
     allow_external: Optional[bool] = None,
+    target_duration: Optional[int] = None,
 ) -> List[Dict[str, str]]:
     """Fetch curated short quotes from public no-key APIs when opted in.
 
@@ -186,6 +195,9 @@ async def collect_quotes(
     TESTING is enabled without allow_live_network/allow_external, or offline.
     """
     from app.core.config import settings
+    from app.services.story_pacing import build_reel_story_blueprint
+
+    blueprint = build_reel_story_blueprint(target_duration, reel_format="quote_reel", enable_voice=False)
 
     if allow_external is None:
         enabled = bool(getattr(settings, "ALLOW_EXTERNAL_QUOTES", False))
@@ -228,7 +240,27 @@ async def collect_quotes(
                 except Exception as exc:
                     logger.debug("DummyJSON quote fetch failed (skip=%s): %s", skip, exc)
 
-            # 2. Stoic Quotes API for classical philosophical quotes.
+            # 2. ZenQuotes hosts curated thinker, leader, philosopher, and entrepreneur quotes (free, no key).
+            if not os.getenv("TESTING"):
+                try:
+                    z_resp = await client.get("https://zenquotes.io/api/quotes")
+                    if z_resp.status_code == 200:
+                        z_payload = z_resp.json()
+                        if isinstance(z_payload, list):
+                            for item in z_payload:
+                                q_text = str(item.get("q") or "").strip()
+                                author = str(item.get("a") or "Unknown").strip()
+                                if q_text and author.lower() not in {"unknown", "zenquotes.io"}:
+                                    raw_pool.append({
+                                        "quote": q_text,
+                                        "author": author,
+                                        "source": "zenquotes",
+                                        "url": "https://zenquotes.io",
+                                    })
+                except Exception as exc:
+                    logger.debug("ZenQuotes fetch failed: %s", exc)
+
+            # 3. Stoic Quotes API for classical philosophical quotes (fails soft when unavailable).
             try:
                 resp = await client.get("https://stoic-quotes.com/api/quotes", params={"num": 10})
                 if resp.status_code == 200:
@@ -251,10 +283,11 @@ async def collect_quotes(
 
     scored: List[tuple[float, Dict[str, str]]] = []
     seen_norms: set[str] = set()
+    max_words_cap = 32 if (target_duration and target_duration >= 15) else 22
     for entry in raw_pool:
         q_text = " ".join(entry["quote"].split())
         words = q_text.split()
-        if not (5 <= len(words) <= 22):
+        if not (5 <= len(words) <= max_words_cap):
             continue
         low = q_text.lower()
         if any(cliche in low for cliche in _CLICHE_QUOTE_SUBSTRINGS):
@@ -267,9 +300,14 @@ async def collect_quotes(
         seen_norms.add(norm)
         q_words = set(re.findall(r"[a-z]{3,}", low))
         overlap = len(q_words & expanded_terms)
-        # Concise 7-16 word quotes read cleanest on short vertical reels; jitter keeps repeated runs fresh.
-        concise_bonus = 1.0 if 7 <= len(words) <= 16 else 0.2
-        score = (overlap * 2.5) + concise_bonus + random.uniform(0.0, 1.8)
+        # Fit quote length to the requested reel size cleanly; jitter keeps repeated runs fresh.
+        if blueprint.quote_word_min <= len(words) <= blueprint.quote_word_max:
+            size_bonus = 1.6
+        elif 7 <= len(words) <= 16:
+            size_bonus = 1.0
+        else:
+            size_bonus = 0.2
+        score = (overlap * 2.5) + size_bonus + random.uniform(0.0, 1.8)
         scored.append((score, {
             "quote": q_text,
             "author": entry["author"],

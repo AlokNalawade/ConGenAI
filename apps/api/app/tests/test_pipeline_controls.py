@@ -1151,3 +1151,18 @@ async def test_quote_bank_and_agents_scale_with_reel_duration():
         )
     scene_prompt = mock_scene_run.call_args.args[1]
     assert "PROGRESSIVE QUOTE STORYTELLING (3 clips" in scene_prompt
+
+
+def test_quote_bank_covers_historians_leaders_sages_entrepreneurs_movies():
+    from app.services.quote_bank import pick_curated_local_quotes
+
+    for category_query in (
+        "Lessons from great historians",
+        "Iconic leader and politician courage",
+        "Ancient sage wisdom and calm mind",
+        "Entrepreneur focus and building wealth",
+        "Inspiring movie hero comebacks",
+    ):
+        quotes = pick_curated_local_quotes(category_query, target_duration=20, max_quotes=5)
+        assert len(quotes) == 5
+        assert all(q["quote"] and q["author"] for q in quotes)
