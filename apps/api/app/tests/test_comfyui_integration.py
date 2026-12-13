@@ -58,6 +58,23 @@ def test_resolve_comfyui_target_variants(tmp_path):
 
 
 def test_build_and_patch_comfy_workflows():
+    # Prefers Z-Image-Turbo (Lumina2 CLIP + ModelSamplingAuraFlow) while skipping video-only UNETs
+    zimg_caps = {
+        "checkpoints": [],
+        "unets": ["minimax_h3_fl2va_pruned_int8_convrot.safetensors", "z_image_turbo_bf16.safetensors"],
+        "clips": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen_3_4b.safetensors"],
+        "single_clips": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen_3_4b.safetensors"],
+        "vaes": ["ae.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors"],
+    }
+    zwf, zmodel = _build_default_image_workflow(zimg_caps, "Two BJJ athletes in white gis", "blurry", 1080, 1920, 42)
+    assert zmodel == "z_image_turbo_bf16.safetensors"
+    assert zwf["1"]["class_type"] == "UNETLoader"
+    assert zwf["2"]["class_type"] == "ModelSamplingAuraFlow"
+    assert zwf["3"]["inputs"]["clip_name"] == "qwen_3_4b.safetensors"
+    assert zwf["3"]["inputs"]["type"] == "lumina2"
+    assert zwf["7"]["inputs"]["steps"] == 8
+    assert zwf["7"]["inputs"]["sampler_name"] == "res_multistep"
+
     # Prefers Flux UNET when DualCLIPLoader + VAELoader exist
     flux_caps = {
         "checkpoints": ["sd_xl_base_1.0.safetensors"],

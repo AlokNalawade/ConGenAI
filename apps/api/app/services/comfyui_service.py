@@ -28,6 +28,8 @@ _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".gif")
 
 _PREFERRED_MODEL_TOKENS = (
+    "z_image_turbo",
+    "z_image",
     "flux1-dev",
     "flux1-schnell",
     "flux",
@@ -39,6 +41,7 @@ _PREFERRED_MODEL_TOKENS = (
     "dreamshaper",
     "pony",
 )
+_VIDEO_ONLY_UNET_TOKENS = ("minimax_h3", "pika_h3", "wan", "ltx", "hunyuan_video", "cogvideo", "mochi")
 
 
 @dataclass
@@ -227,6 +230,7 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
         "checkpoints": [],
         "unets": [],
         "clips": [],
+        "single_clips": [],
         "vaes": [],
         "supports_video": False,
     }
@@ -252,10 +256,20 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
     except Exception:
         pass
     try:
+        sclip_r = await client.get(f"{base_url}/object_info/CLIPLoader")
+        if sclip_r.status_code == 200:
+            data = sclip_r.json().get("CLIPLoader", {})
+            caps["single_clips"] = _extract_combo_choices(data, "clip_name")
+    except Exception:
+        pass
+    try:
         vae_r = await client.get(f"{base_url}/object_info/VAELoader")
         if vae_r.status_code == 200:
             data = vae_r.json().get("VAELoader", {})
-            caps["vaes"] = _extract_combo_choices(data, "vae_name")
+            caps["vaes"] = [
+                v for v in _extract_combo_choices(data, "vae_name")
+                if v.lower() not in {"pixel_space"}
+            ]
     except Exception:
         pass
     for node_name in ("SaveVideo", "VHS_VideoCombine"):
@@ -290,17 +304,62 @@ def _build_default_image_workflow(
     height: int,
     seed: int,
 ) -> tuple[Dict[str, Any], str]:
-    """Build an API workflow for the best installed ComfyUI checkpoint or Flux UNET."""
+    """Build an API workflow for the best installed ComfyUI Z-Image, Flux UNET, or Checkpoint."""
     gen_w, gen_h = _snap_comfy_dimensions(width, height)
     checkpoints: List[str] = list(caps.get("checkpoints") or [])
-    unets: List[str] = list(caps.get("unets") or [])
+    unets: List[str] = [
+        u for u in (caps.get("unets") or [])
+        if not any(tok in u.lower() for tok in _VIDEO_ONLY_UNET_TOKENS)
+    ]
     clips: List[str] = list(caps.get("clips") or [])
-    vaes: List[str] = list(caps.get("vaes") or [])
+    single_clips: List[str] = list(caps.get("single_clips") or []) or clips
+    vaes: List[str] = [
+        v for v in (caps.get("vaes") or [])
+        if "audio_vae" not in v.lower() and "video_vae" not in v.lower() and v.lower() != "pixel_space"
+    ]
 
     best_unet = _rank_model_choice(unets)
     best_ckpt = _rank_model_choice(checkpoints)
 
-    if best_unet and any("flux" in u.lower() for u in [best_unet]) and len(clips) >= 1 and vaes:
+    # 1. Z-Image-Turbo / Z-Image-Base (Lumina2 CLIP + AuraFlow + ae.safetensors)
+    if best_unet and ("z_image" in best_unet.lower() or "z-image" in best_unet.lower()) and single_clips and vaes:
+        clip_name = next(
+            (c for c in single_clips if "qwen_3_4b" in c.lower() or "gemma" in c.lower() or "lumina" in c.lower()),
+            single_clips[0],
+        )
+        ae = next((v for v in vaes if "ae" in v.lower() or "flux" in v.lower()), vaes[0])
+        is_turbo = "turbo" in best_unet.lower()
+        steps = 8 if is_turbo else 24
+        workflow = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": best_unet, "weight_dtype": "default"}},
+            "2": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 3.0}},
+            "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "lumina2", "device": "default"}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
+            "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+            "6": {"class_type": "EmptySD3LatentImage", "inputs": {"width": gen_w, "height": gen_h, "batch_size": 1}},
+            "7": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": int(seed),
+                    "steps": steps,
+                    "cfg": 1.0,
+                    "sampler_name": "res_multistep",
+                    "scheduler": "simple",
+                    "denoise": 1.0,
+                    "model": ["2", 0],
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "latent_image": ["6", 0],
+                },
+            },
+            "8": {"class_type": "VAELoader", "inputs": {"vae_name": ae}},
+            "9": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["8", 0]}},
+            "10": {"class_type": "SaveImage", "inputs": {"filename_prefix": "congenai_scene", "images": ["9", 0]}},
+        }
+        return workflow, best_unet
+
+    # 2. Flux UNET (DualCLIPLoader + EmptySD3LatentImage + ae.safetensors)
+    if best_unet and "flux" in best_unet.lower() and len(clips) >= 1 and vaes:
         t5 = next((c for c in clips if "t5" in c.lower()), clips[0])
         clip_l = next((c for c in clips if "clip_l" in c.lower()), clips[-1])
         ae = next((v for v in vaes if "ae" in v.lower() or "flux" in v.lower()), vaes[0])
