@@ -180,6 +180,19 @@ async def close_redis_pool():
         _redis_pool = None
 
 
+async def get_queued_redis_job_ids(pool: Optional[ArqRedis] = None) -> set[str]:
+    """Return pipeline job IDs currently present in Redis's pending arq queue."""
+    if not await is_redis_available():
+        return set()
+    active_pool = pool or await get_redis_pool()
+    queued_defs = await active_pool.queued_jobs()
+    return {
+        jd.kwargs.get("job_id")
+        for jd in (queued_defs or [])
+        if isinstance(getattr(jd, "kwargs", None), dict) and jd.kwargs.get("job_id")
+    }
+
+
 # --- Enqueue ---
 
 async def enqueue_pipeline_job(
@@ -499,11 +512,12 @@ async def recover_stale_jobs():
 async def recover_queued_jobs():
     """
     Find jobs in QUEUED state that were never dispatched to Redis (e.g. Redis was
-    down when the API accepted the request) and atomically claim them ('queued' -> 'dispatching')
-    before enqueueing to Redis.
+    down when the API accepted the request), plus orphaned DISPATCHING jobs
+    whose worker process crashed before picking them up, and enqueue them to Redis.
 
     This prevents duplicate dispatches if multiple workers or recovery loops run simultaneously.
     """
+    claimed_specs: list[tuple[str, str, str, dict, bool]] = []
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             update(PipelineJobDB)
@@ -511,58 +525,79 @@ async def recover_queued_jobs():
             .values(status="dispatching")
             .returning(PipelineJobDB)
         )
-        claimed_jobs = result.scalars().all()
+        for job in result.scalars().all():
+            claimed_specs.append((
+                job.id,
+                str(job.content_id),
+                str(job.pipeline_run_id) if job.pipeline_run_id else str(uuid.uuid4()),
+                dict(job.model_overrides or {}),
+                bool(job.resume),
+            ))
         await db.commit()
 
-    orphaned_dispatching: list[PipelineJobDB] = []
+    orphaned_specs: list[tuple[str, str, str, dict, bool]] = []
     try:
         if await is_redis_available():
-            pool = await get_redis_pool()
-            queued_defs = await pool.queued_jobs()
-            redis_job_ids = {
-                jd.kwargs.get("job_id")
-                for jd in (queued_defs or [])
-                if isinstance(getattr(jd, "kwargs", None), dict)
-            }
-            claimed_ids = {j.id for j in claimed_jobs}
+            try:
+                redis_job_ids = await get_queued_redis_job_ids()
+            except Exception as exc:
+                logger.warning(f"Failed inspecting Redis queue during startup recovery; assuming empty queue: {exc}")
+                redis_job_ids = set()
+
+            claimed_ids = {spec[0] for spec in claimed_specs}
             async with AsyncSessionLocal() as db:
                 disp_res = await db.execute(
-                    select(PipelineJobDB).filter(
+                    select(PipelineJobDB)
+                    .filter(
                         PipelineJobDB.status == "dispatching",
                         PipelineJobDB.started_at.is_(None),
                     )
+                    .order_by(PipelineJobDB.created_at.asc())
                 )
                 for dj in disp_res.scalars().all():
                     if dj.id not in claimed_ids and dj.id not in redis_job_ids:
-                        orphaned_dispatching.append(dj)
+                        orphaned_specs.append((
+                            dj.id,
+                            str(dj.content_id),
+                            str(dj.pipeline_run_id) if dj.pipeline_run_id else str(uuid.uuid4()),
+                            dict(dj.model_overrides or {}),
+                            bool(dj.resume),
+                        ))
     except Exception as exc:
-        logger.debug(f"Orphaned dispatching check skipped: {exc}")
+        logger.warning(f"Orphaned dispatching check failed: {exc}")
 
-    to_dispatch = list(claimed_jobs) + orphaned_dispatching
+    to_dispatch = claimed_specs + orphaned_specs
     if not to_dispatch:
         logger.info("No QUEUED or orphaned DISPATCHING jobs found on startup.")
         return
 
-    logger.info(
-        f"Dispatching {len(claimed_jobs)} QUEUED + {len(orphaned_dispatching)} orphaned DISPATCHING jobs to Redis..."
+    msg = (
+        f"Dispatching {len(claimed_specs)} QUEUED + {len(orphaned_specs)} "
+        f"orphaned DISPATCHING jobs to Redis..."
     )
-    for job in to_dispatch:
+    logger.info(msg)
+    try:
+        await log_manager.broadcast(f"♻️ [Worker] {msg}", agent="Worker")
+    except Exception:
+        pass
+
+    for job_id, content_id, pipeline_run_id, model_overrides, resume in to_dispatch:
         try:
             await enqueue_pipeline_job(
-                job_id=job.id,
-                content_id=str(job.content_id),
-                pipeline_run_id=str(job.pipeline_run_id) if job.pipeline_run_id else str(uuid.uuid4()),
-                model_overrides=job.model_overrides or {},
-                resume=bool(job.resume),
+                job_id=job_id,
+                content_id=content_id,
+                pipeline_run_id=pipeline_run_id,
+                model_overrides=model_overrides,
+                resume=resume,
             )
-            logger.info(f"Dispatched claimed job {job.id} to Redis")
+            logger.info(f"Dispatched claimed job {job_id} to Redis")
         except Exception as e:
-            logger.error(f"Failed to dispatch claimed job {job.id}: {e}")
+            logger.error(f"Failed to dispatch claimed job {job_id}: {e}")
             # Revert to queued so next recovery cycle can pick it up
             async with AsyncSessionLocal() as db:
                 await db.execute(
                     update(PipelineJobDB)
-                    .where(PipelineJobDB.id == job.id, PipelineJobDB.status == "dispatching")
+                    .where(PipelineJobDB.id == job_id, PipelineJobDB.status == "dispatching")
                     .values(status="queued")
                 )
                 await db.commit()
@@ -658,5 +693,10 @@ if __name__ == "__main__":
     # Allow running as: PYTHONPATH=apps/api python -m app.workflows.task_queue
     from arq.cli import cli
     import sys
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     sys.argv = ["arq", "app.workflows.task_queue.WorkerSettings"]
     cli()

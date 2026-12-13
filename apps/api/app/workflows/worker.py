@@ -115,6 +115,7 @@ class JobManager:
 
         Issue #4: Uses INSERT with ON CONFLICT for race-safe idempotency.
         """
+        explicit_run_id = pipeline_run_id is not None
         job_id = f"job_{uuid.uuid4().hex[:8]}"
         pipeline_run_id = pipeline_run_id or str(uuid.uuid4())
 
@@ -164,7 +165,7 @@ class JobManager:
                 await db.commit()
                 logger.info(f"Created pipeline job {job_id} in DB")
             except IntegrityError:
-                # Idempotency constraint or active job constraint hit — return existing job
+                # Idempotency constraint or active job constraint hit — return or re-enqueue existing job
                 await db.rollback()
                 if idempotency_key:
                     result = await db.execute(
@@ -178,58 +179,102 @@ class JobManager:
                         logger.info(
                             f"Idempotency hit (DB constraint): returning existing job {existing.id}"
                         )
-                        return _db_to_job(existing)
+                        existing_job = _db_to_job(existing)
+                        await self._ensure_dispatched_if_unstarted(existing_job, enqueue=enqueue)
+                        return existing_job
                 # Check if partial unique index for active job was triggered
                 active = await self.get_active_job_by_content(str(content_id))
                 if active:
+                    if active.status in ("queued", "dispatching") and active.started_at is None:
+                        async with AsyncSessionLocal() as fix_db:
+                            updates: Dict[str, Any] = {
+                                "resume": 1 if resume else 0,
+                                "error": None,
+                            }
+                            if model_overrides is not None:
+                                updates["model_overrides"] = model_overrides
+                            if explicit_run_id:
+                                updates["pipeline_run_id"] = run_uuid
+                            await fix_db.execute(
+                                update(PipelineJobDB)
+                                .where(
+                                    PipelineJobDB.id == active.job_id,
+                                    PipelineJobDB.status.in_(["queued", "dispatching"]),
+                                    PipelineJobDB.started_at.is_(None),
+                                )
+                                .values(**updates)
+                            )
+                            await fix_db.commit()
+                        active = await self.get_job(active.job_id) or active
+                        await self._ensure_dispatched_if_unstarted(active, enqueue=enqueue)
                     logger.info(
                         f"Active job collision (DB constraint): returning existing active job {active.job_id}"
                     )
                     return active
                 raise
 
-        # Atomically claim for dispatch and enqueue to Redis unless testing or enqueue=False
-        if enqueue and os.getenv("TESTING", "false").lower() not in ("true", "1"):
-            claimed = False
+        await self._ensure_dispatched_if_unstarted(job, enqueue=enqueue)
+        return job
+
+    async def _ensure_dispatched_if_unstarted(
+        self,
+        job: PipelineJob,
+        enqueue: bool = True,
+    ) -> None:
+        """Atomically claim a queued job (or verify an orphaned dispatching job) and enqueue to Redis."""
+        if not enqueue or os.getenv("TESTING", "false").lower() in ("true", "1"):
+            return
+        if job.started_at is not None or job.status not in ("queued", "dispatching"):
+            return
+
+        from app.workflows.task_queue import (
+            enqueue_pipeline_job,
+            get_queued_redis_job_ids,
+            is_redis_available,
+        )
+
+        # If queued in DB, atomically transition to dispatching first
+        if job.status == "queued":
             async with AsyncSessionLocal() as db:
                 claim_res = await db.execute(
                     update(PipelineJobDB)
                     .where(
                         PipelineJobDB.id == job.job_id,
-                        PipelineJobDB.status == "queued"
+                        PipelineJobDB.status == "queued",
                     )
                     .values(status="dispatching")
                 )
                 await db.commit()
-                if claim_res.rowcount > 0:
-                    claimed = True
-                    job.status = "dispatching"
+                if claim_res.rowcount == 0:
+                    return
+                job.status = "dispatching"
+        else:
+            # Already dispatching (started_at is None): only enqueue if missing from Redis
+            try:
+                if await is_redis_available() and job.job_id in await get_queued_redis_job_ids():
+                    return
+            except Exception as exc:
+                logger.warning(f"Could not inspect Redis queue for job {job.job_id}: {exc}")
 
-            if claimed:
-                try:
-                    from app.workflows.task_queue import enqueue_pipeline_job
-
-                    await enqueue_pipeline_job(
-                        job_id=job.job_id,
-                        content_id=job.content_id,
-                        pipeline_run_id=job.pipeline_run_id,
-                        model_overrides=job.model_overrides,
-                        resume=job.resume,
-                    )
-                except Exception as e:
-                    logger.warning(f"Redis enqueue failed for job {job.job_id}: {e}")
-                    # Revert to queued so recovery loop can retry when Redis comes back
-                    async with AsyncSessionLocal() as db:
-                        await db.execute(
-                            update(PipelineJobDB)
-                            .where(PipelineJobDB.id == job.job_id, PipelineJobDB.status == "dispatching")
-                            .values(status="queued")
-                        )
-                        await db.commit()
-                    if not compute_config.allow_ephemeral_jobs:
-                        raise
-
-        return job
+        try:
+            await enqueue_pipeline_job(
+                job_id=job.job_id,
+                content_id=job.content_id,
+                pipeline_run_id=job.pipeline_run_id,
+                model_overrides=job.model_overrides,
+                resume=job.resume,
+            )
+        except Exception as e:
+            logger.warning(f"Redis enqueue failed for job {job.job_id}: {e}")
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(PipelineJobDB)
+                    .where(PipelineJobDB.id == job.job_id, PipelineJobDB.status == "dispatching")
+                    .values(status="queued")
+                )
+                await db.commit()
+            if not compute_config.allow_ephemeral_jobs:
+                raise
 
     async def get_job(self, job_id: str) -> Optional[PipelineJob]:
         """

@@ -115,6 +115,12 @@ async def resume_content_pipeline(
     resume_run_id = str(latest_run.id) if (latest_run and latest_run.status != "completed") else None
     resume_overrides = latest_run.model_overrides if (latest_run and latest_run.status != "completed") else None
 
+    if latest_run and latest_run.status in ("failed", "cancelled"):
+        latest_run.status = "queued"
+        latest_run.current_stage = "RESUMING"
+        latest_run.error = None
+        await db.commit()
+
     job = await job_manager.create_job(
         content_id=str(content_id),
         model_overrides=resume_overrides,
@@ -123,9 +129,14 @@ async def resume_content_pipeline(
     )
     return {
         "job_id": job.job_id,
+        "job_status": job.status,
         "content_id": str(content_id),
-        "status": "resumed",
-        "message": f"Resuming pipeline for content {content_id} from last valid stage.",
+        "status": "already_running" if job.status == "running" else "resumed",
+        "message": (
+            f"Pipeline job '{job.job_id}' is already running."
+            if job.status == "running"
+            else f"Resuming pipeline for content {content_id} from last valid stage."
+        ),
     }
 
 

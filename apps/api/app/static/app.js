@@ -233,8 +233,10 @@ function renderKanban(contents) {
         let colId = 'planning';
         const s = content.status || 'idea';
 
-        // Clear optimistic activeTasks state once the backend has advanced or completed
-        if (activeTasks[content.id] && (!['idea', 'planning'].includes(s) || ['awaiting_approval', 'approved', 'completed', 'failed', 'cancelled'].includes(s))) {
+        const hasActiveJob = ['queued', 'dispatching', 'running', 'resuming'].includes(content.active_job_status);
+
+        // Clear optimistic activeTasks state once backend settles into non-active terminal/idle state
+        if (activeTasks[content.id] && !hasActiveJob && (!['idea', 'planning'].includes(s) || ['awaiting_approval', 'approved', 'completed', 'failed', 'cancelled'].includes(s))) {
             delete activeTasks[content.id];
         }
         
@@ -252,10 +254,13 @@ function renderKanban(contents) {
         const safeTitle = escapeHtml(content.title || '');
 
         let actionBtn = '';
-        if (taskState) {
+        if (taskState || hasActiveJob) {
+            const activeLabel = taskState
+                ? (taskState.label || 'Processing')
+                : (content.active_job_status === 'running' ? 'Processing...' : 'Queued in Queue');
             actionBtn = `
                 <div style="display: flex; gap: 8px; width: 100%;">
-                    <button class="btn-sm btn-action" disabled style="flex: 1; background: rgba(108, 92, 231, 0.3); border: 1px solid rgba(162, 155, 254, 0.4); font-weight: 600;"><i class="ri-loader-4-line spin" style="color: #00b894;"></i> ${taskState.label || 'Processing'}</button>
+                    <button class="btn-sm btn-action" disabled style="flex: 1; background: rgba(108, 92, 231, 0.3); border: 1px solid rgba(162, 155, 254, 0.4); font-weight: 600;"><i class="ri-loader-4-line spin" style="color: #00b894;"></i> ${activeLabel}</button>
                     <button class="btn-sm" onclick="killPipeline('${content.id}', '${safeTitle}')" style="padding: 6px 10px; background: rgba(214, 48, 49, 0.25); border: 1px solid rgba(255, 118, 117, 0.5); color: #ff7675; border-radius: 8px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Kill running pipeline"><i class="ri-stop-circle-fill"></i> Kill</button>
                 </div>`;
         } else if (['idea', 'planning'].includes(s)) {
@@ -357,12 +362,22 @@ async function resumePipelineWorker(contentId) {
     updateBannerStatus();
     try {
         const res = await fetch(`${API_BASE}/content/${contentId}/resume`, { method: 'POST' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
         await fetchPipeline();
+        if (typeof loadInspectorView === 'function' && document.getElementById('view-pipeline')?.style.display !== 'none') {
+            await loadInspectorView();
+            if (typeof inspectContent === 'function' && _inspectorContentId === contentId) {
+                await inspectContent(contentId);
+            }
+        }
     } catch (e) {
         console.error("Failed to resume pipeline job:", e);
         delete activeTasks[contentId];
         updateBannerStatus();
+        alert(`Failed to resume pipeline: ${e.message}`);
     }
 }
 
@@ -1991,8 +2006,8 @@ function _buildInspectorHTML(d, contentId) {
     const job = d.active_job;
     const currentStage = d.pipeline_run_stage || '';
     const isRunning = d.pipeline_run_status === 'running' || (job && ['queued', 'dispatching', 'running', 'resuming'].includes(job.status));
-    const isFailed = d.pipeline_run_status === 'failed';
-    const isCancelled = d.pipeline_run_status === 'cancelled' || d.status === 'cancelled';
+    const isFailed = !isRunning && (d.pipeline_run_status === 'failed' || d.status === 'failed');
+    const isCancelled = !isRunning && (d.pipeline_run_status === 'cancelled' || d.status === 'cancelled');
 
     const stageIcon = s => ({
         done: '<i class="ri-checkbox-circle-fill" style="color:#00b894;"></i>',
@@ -2151,9 +2166,15 @@ function _buildInspectorHTML(d, contentId) {
         </div>`;
     } else if (isFailed) {
         statusBar = `
-        <div class="glass" style="border-radius:12px;padding:12px 16px;border:1px solid rgba(255,118,117,0.4);">
-            <div style="font-size:13px;font-weight:700;color:#ff7675;">⚠ Pipeline failed</div>
-            <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${escapeHtml(d.pipeline_run_error || 'Unknown error')}</div>
+        <div class="glass" style="border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(255,118,117,0.4);">
+            <div style="min-width:0;flex:1;">
+                <div style="font-size:13px;font-weight:700;color:#ff7675;">⚠ Pipeline failed</div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:4px;word-break:break-word;">${escapeHtml(d.pipeline_run_error || 'Unknown error')}</div>
+            </div>
+            <button onclick="resumePipelineWorker('${contentId}')"
+                style="padding:7px 14px;font-size:12px;border-radius:8px;border:1px solid rgba(255,118,117,0.45);background:rgba(214,48,49,0.25);color:#ff7675;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <i class="ri-refresh-line"></i> Retry / Resume
+            </button>
         </div>`;
     }
 

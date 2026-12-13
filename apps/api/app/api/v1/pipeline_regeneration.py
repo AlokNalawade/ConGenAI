@@ -185,7 +185,7 @@ async def regenerate_content(
         if reason:
             latest_run.reason = reason
 
-        await update_workflow_state(db, content_id, WorkflowState.ASSETS)
+        await update_workflow_state(db, content_id, WorkflowState.ASSETS, force=True)
         await db.commit()
 
         job = await job_manager.create_job(
@@ -232,7 +232,7 @@ async def regenerate_content(
         if reason:
             latest_run.reason = reason
 
-        await update_workflow_state(db, content_id, WorkflowState.GENERATING_ASSETS)
+        await update_workflow_state(db, content_id, WorkflowState.ASSETS, force=True)
         await db.commit()
 
         job = await job_manager.create_job(
@@ -278,7 +278,7 @@ async def regenerate_content(
             .values(is_current=False)
         )
         _bump_seed_offset(content)
-        await update_workflow_state(db, content_id, WorkflowState.RESEARCH)
+        await update_workflow_state(db, content_id, WorkflowState.RESEARCH, force=True)
         await db.commit()
 
         job = await job_manager.create_job(

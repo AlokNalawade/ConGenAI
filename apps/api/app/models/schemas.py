@@ -108,6 +108,7 @@ class Content(ContentBase):
     updated_at: Optional[datetime] = None
     progress_percent: Optional[int] = None
     stage_detail: Optional[str] = None
+    active_job_status: Optional[str] = None
 
     class Config:
         from_attributes = True

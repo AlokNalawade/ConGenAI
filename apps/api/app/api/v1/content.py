@@ -258,10 +258,13 @@ async def read_contents(skip: int = 0, limit: int = 100, db: AsyncSession = Depe
             schema_item.channel_name = str(item.metadata_json["channel_name"])
         job = latest_job_by_content.get(str(item.id))
         if job and job.status in ("queued", "dispatching", "running", "resuming"):
+            schema_item.active_job_status = job.status
             if job.progress_percent is not None:
                 schema_item.progress_percent = int(job.progress_percent)
             if job.current_stage and job.current_stage != "NEW":
                 schema_item.stage_detail = job.current_stage
+            elif job.status in ("queued", "dispatching"):
+                schema_item.stage_detail = "Queued for worker"
         elif item.status in ("awaiting_approval", "approved", "completed", "published"):
             schema_item.progress_percent = 100
         elif item.status in ("failed", "cancelled"):

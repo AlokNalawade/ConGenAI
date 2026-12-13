@@ -825,3 +825,127 @@ async def test_visuals_only_regeneration(tmp_path):
             MockIB.return_value.generate_image.assert_called()
             MockVB.return_value.generate_voice.assert_called()
             MockVidB.return_value.assemble_final.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_recover_queued_jobs_dispatches_orphaned_dispatching():
+    """Orphaned 'dispatching' jobs (started_at=None, absent from Redis) must recover on startup."""
+    await _setup_db()
+
+    async with AsyncSessionLocal() as db:
+        c_orphan = await _create_content(db, "Orphan Dispatching Test")
+        c_in_redis = await _create_content(db, "In Redis Dispatching Test")
+
+        orphan_run_id = uuid.uuid4()
+        redis_run_id = uuid.uuid4()
+        db.add(DBPipelineRun(id=orphan_run_id, content_id=c_orphan.id, status="queued", current_stage="INIT", is_current=True))
+        db.add(DBPipelineRun(id=redis_run_id, content_id=c_in_redis.id, status="queued", current_stage="INIT", is_current=True))
+        await db.flush()
+
+        orphan_job_id = f"job_{uuid.uuid4().hex[:8]}"
+        in_redis_job_id = f"job_{uuid.uuid4().hex[:8]}"
+        db.add(PipelineJobDB(
+            id=orphan_job_id,
+            content_id=c_orphan.id,
+            status="dispatching",
+            started_at=None,
+            pipeline_run_id=orphan_run_id,
+        ))
+        db.add(PipelineJobDB(
+            id=in_redis_job_id,
+            content_id=c_in_redis.id,
+            status="dispatching",
+            started_at=None,
+            pipeline_run_id=redis_run_id,
+        ))
+        await db.commit()
+
+    with patch("app.workflows.task_queue.is_redis_available", new_callable=AsyncMock, return_value=True), \
+         patch("app.workflows.task_queue.get_queued_redis_job_ids", new_callable=AsyncMock, return_value={in_redis_job_id}), \
+         patch("app.workflows.task_queue.enqueue_pipeline_job", new_callable=AsyncMock) as mock_enqueue:
+        from app.workflows.task_queue import recover_queued_jobs
+        await recover_queued_jobs()
+
+        dispatched_ids = [call.kwargs["job_id"] for call in mock_enqueue.call_args_list]
+        assert orphan_job_id in dispatched_ids
+        assert in_redis_job_id not in dispatched_ids
+
+
+@pytest.mark.asyncio
+async def test_resume_re_enqueues_orphaned_dispatching_job(monkeypatch):
+    """POST /resume must re-enqueue an orphaned dispatching active job instead of no-oping."""
+    await _setup_db()
+
+    async with AsyncSessionLocal() as db:
+        content = await _create_content(db, "Orphan Resume Re-enqueue Test")
+        content.status = WorkflowState.FAILED.value
+        run_id = uuid.uuid4()
+        run_db = DBPipelineRun(
+            id=run_id,
+            content_id=content.id,
+            status="failed",
+            current_stage="RENDER",
+            error="Worker died earlier",
+            is_current=True,
+        )
+        db.add(run_db)
+        await db.flush()
+
+        existing_job_id = f"job_{uuid.uuid4().hex[:8]}"
+        db.add(PipelineJobDB(
+            id=existing_job_id,
+            content_id=content.id,
+            status="dispatching",
+            started_at=None,
+            resume=0,
+            pipeline_run_id=run_id,
+        ))
+        await db.commit()
+
+        monkeypatch.setenv("TESTING", "0")
+        with patch("app.workflows.task_queue.is_redis_available", new_callable=AsyncMock, return_value=True), \
+             patch("app.workflows.task_queue.get_queued_redis_job_ids", new_callable=AsyncMock, return_value=set()), \
+             patch("app.workflows.task_queue.enqueue_pipeline_job", new_callable=AsyncMock) as mock_enqueue:
+            from app.api.v1.pipeline import resume_content_pipeline
+            resp = await resume_content_pipeline(content_id=content.id, db=db)
+
+        assert resp["job_id"] == existing_job_id
+        assert resp["status"] == "resumed"
+        assert mock_enqueue.called
+        assert mock_enqueue.call_args.kwargs["job_id"] == existing_job_id
+        assert mock_enqueue.call_args.kwargs["resume"] is True
+
+        await db.refresh(run_db)
+        assert run_db.status == "queued"
+        assert run_db.error is None
+
+
+@pytest.mark.asyncio
+async def test_regenerate_visuals_transitions_to_generating_assets():
+    """regenerate_content(mode='visuals') must transition to WorkflowState.ASSETS without AttributeError."""
+    await _setup_db()
+
+    async with AsyncSessionLocal() as db:
+        content = await _create_content(db, "Visual Regen Enum Test")
+        content.status = WorkflowState.AWAITING_APPROVAL.value
+        run_id = uuid.uuid4()
+        db.add(DBPipelineRun(
+            id=run_id,
+            content_id=content.id,
+            status="completed",
+            current_stage="AWAITING_APPROVAL",
+            is_current=True,
+        ))
+        await db.commit()
+
+        from app.api.v1.pipeline_regeneration import regenerate_content, RegenerateBody
+        resp = await regenerate_content(
+            content_id=content.id,
+            body=RegenerateBody(mode="visuals"),
+            db=db,
+        )
+
+        assert resp["status"] == "202_accepted"
+        assert resp["mode"] == "visuals"
+        await db.refresh(content)
+        assert content.status == WorkflowState.ASSETS.value
