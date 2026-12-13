@@ -307,6 +307,10 @@ function renderKanban(contents) {
         const channelBadge = content.channel_name
             ? `<span class="tag" style="background: rgba(108, 92, 231, 0.2); color: #a29bfe;">📺 ${escapeHtml(content.channel_name)}</span>`
             : '';
+        const meta = (content.metadata_json && typeof content.metadata_json === 'object') ? content.metadata_json : {};
+        const quotePreview = meta.selected_quote
+            ? `<div style="margin: 6px 0 8px; padding: 6px 9px; border-left: 2px solid #fdcb6e; background: rgba(253,203,110,0.07); border-radius: 6px; font-size: 11px; color: #f4f4f5; line-height: 1.35;">"${escapeHtml(meta.selected_quote)}"${meta.selected_author ? ` <span style="color:#d4d4d8;font-style:italic;">— ${escapeHtml(meta.selected_author)}</span>` : ''}</div>`
+            : '';
 
         card.innerHTML = `
             <div class="card-tags" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 6px; flex-wrap: wrap;">
@@ -321,6 +325,7 @@ function renderKanban(contents) {
             </div>
             ${progressBar}
             <div class="card-title">${escapeHtml(content.title)}</div>
+            ${quotePreview}
             <div class="card-desc">${escapeHtml(content.description || 'No description provided.')}</div>
             <div class="card-actions" style="margin-top: 12px; display: flex; gap: 8px; align-items: center;">
                 <div style="flex: 1; min-width: 0; display: flex;">${actionBtn}</div>

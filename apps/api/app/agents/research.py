@@ -105,7 +105,8 @@ Return ONLY valid JSON with the following structure:
         if is_quote_reel:
             quote_pairing_note = (
                 "NEVER invent generic slogans or write 'Text overlay: ...' inside 'description'. "
-                "Instead, describe ONLY the pure visual setting/motion and pair each video with one famous attributed quote from 'available_real_quotes' via 'selected_quote' and 'selected_author'. "
+                "Pick ONLY well-known quotes from 'available_real_quotes' via 'selected_quote' and 'selected_author'. "
+                "Pair each quote with epic, atmospheric, viral-grade visuals (dawn athletes, stormy oceans, mountain ridges, ancient stone arenas, candlelit desks, lonely discipline) — avoid mundane chores like kitchen chopping or making beds. "
                 if available_quotes
                 else ""
             )

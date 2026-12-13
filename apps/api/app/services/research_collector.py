@@ -175,6 +175,17 @@ _THEME_SYNONYMS: Dict[str, tuple[str, ...]] = {
 }
 
 
+_ICONIC_AUTHORS = (
+    "marcus aurelius", "seneca", "epictetus", "winston churchill", "abraham lincoln",
+    "theodore roosevelt", "nelson mandela", "napoleon", "martin luther king", "chanakya",
+    "swami vivekananda", "vivekananda", "buddha", "lao tzu", "confucius", "rumi",
+    "bruce lee", "sun tzu", "miyamoto musashi", "steve jobs", "naval ravikant",
+    "warren buffett", "henry ford", "albert einstein", "einstein", "feynman", "socrates",
+    "aristotle", "plato", "viktor frankl", "muhammad ali", "benjamin franklin",
+    "maya angelou", "mark twain", "hemingway", "abdul kalam", "john f. kennedy",
+)
+
+
 def _norm_quote_text(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
 
@@ -307,7 +318,9 @@ async def collect_quotes(
             size_bonus = 1.0
         else:
             size_bonus = 0.2
-        score = (overlap * 2.5) + size_bonus + random.uniform(0.0, 1.8)
+        author_low = str(entry.get("author") or "").lower()
+        iconic_bonus = 4.0 if any(ic in author_low for ic in _ICONIC_AUTHORS) else 0.0
+        score = (overlap * 2.5) + size_bonus + iconic_bonus + random.uniform(0.0, 1.8)
         scored.append((score, {
             "quote": q_text,
             "author": entry["author"],

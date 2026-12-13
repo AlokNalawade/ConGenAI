@@ -397,7 +397,15 @@ async def generate_channel_batch(
             target_duration=ch.target_duration,
         )
         seen_q_norms: set[str] = set()
-        for q_item in list(online_q) + list(local_q):
+        # Interleave curated iconic quotes (historians/leaders/sages/entrepreneurs/cinema) with live online quotes
+        max_len = max(len(online_q), len(local_q))
+        interleaved: List[Dict[str, str]] = []
+        for idx in range(max_len):
+            if idx < len(local_q):
+                interleaved.append(local_q[idx])
+            if idx < len(online_q):
+                interleaved.append(online_q[idx])
+        for q_item in interleaved:
             qt = str(q_item.get("quote") or "").strip()
             qn = " ".join(re.findall(r"[a-z0-9]+", qt.lower()))
             if qt and qn and qn not in seen_q_norms:
