@@ -723,6 +723,33 @@ class ContentPipeline:
             await ensure_not_cancelled(str(content_id), db, run_id)
             await self._run_quality_step(ctx, db)
 
+            # Generate & save copy-paste viral post caption alongside the final video
+            try:
+                from app.services.social_caption_service import SocialCaptionService
+
+                dna = ctx.strategy_dna if isinstance(ctx.strategy_dna, dict) else {}
+                caption_model = self.model_router.route("script", ctx.model_overrides)
+                social_caption = await SocialCaptionService.generate_caption(
+                    title=ctx.title,
+                    hook=ctx.script.hook if ctx.script else None,
+                    body=ctx.script.body if ctx.script else None,
+                    selected_quote=dna.get("selected_quote"),
+                    selected_author=dna.get("selected_author"),
+                    brand_handle=ctx.brand_handle,
+                    platform=ctx.platform,
+                    niche=str(dna.get("channel_niche") or ""),
+                    content_type=getattr(content, "content_type", "") or "",
+                    model=caption_model,
+                )
+                db_content_row = await db.get(DBContent, content_id)
+                if db_content_row is not None:
+                    updated_meta = dict(db_content_row.metadata_json or {})
+                    updated_meta["social_caption"] = social_caption
+                    db_content_row.metadata_json = updated_meta
+                    await db.commit()
+            except Exception as cap_err:
+                logger.warning(f"Social caption generation skipped: {cap_err}")
+
             # STEP 8: TRANSITION TO AWAITING APPROVAL
             await ensure_not_cancelled(str(content_id), db, run_id)
             await update_workflow_state(

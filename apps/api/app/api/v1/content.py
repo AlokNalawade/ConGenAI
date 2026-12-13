@@ -327,24 +327,26 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
         if cid not in video_by_content:
             video_by_content[cid] = a
 
-    # Latest script hook for each content in one query
+    # Latest script hook & body for each content in one query
     scripts_res = await db.execute(
         select(DBScript)
         .filter(DBScript.content_id.in_(content_ids))
         .order_by(DBScript.created_at.desc())
     )
     all_scripts = scripts_res.scalars().all()
-    hook_by_content = {}
+    script_by_content: Dict[str, DBScript] = {}
     for s in all_scripts:
         cid = str(s.content_id)
-        if cid not in hook_by_content:
-            hook_by_content[cid] = s.hook
+        if cid not in script_by_content:
+            script_by_content[cid] = s
 
     channel_ids = list({c.channel_id for c in all_content if c.channel_id})
     channel_names: Dict[str, str] = {}
     if channel_ids:
         ch_res = await db.execute(select(DBChannel.id, DBChannel.name).filter(DBChannel.id.in_(channel_ids)))
         channel_names = {str(ch_id): ch_name for ch_id, ch_name in ch_res.all()}
+
+    from app.services.social_caption_service import resolve_content_social_caption
 
     results = []
     for c in all_content:
@@ -355,6 +357,7 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
         ch_name = channel_names.get(str(c.channel_id)) if c.channel_id else (
             str(c.metadata_json.get("channel_name")) if isinstance(c.metadata_json, dict) and c.metadata_json.get("channel_name") else None
         )
+        sc_row = script_by_content.get(cid)
         results.append({
             "id": cid,
             "channel_id": str(c.channel_id) if c.channel_id else None,
@@ -368,7 +371,12 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "video_path": asset.path,
             "video_duration": asset.duration,
-            "hook": hook_by_content.get(cid),
+            "hook": sc_row.hook if sc_row else None,
+            "social_caption": resolve_content_social_caption(
+                c,
+                hook=sc_row.hook if sc_row else None,
+                body=sc_row.body if sc_row else None,
+            ),
         })
 
     return results
@@ -386,7 +394,20 @@ async def read_content(content_id: uuid.UUID, db: AsyncSession = Depends(get_db)
     content = result.scalars().first()
     if content is None:
         raise HTTPException(status_code=404, detail="Content not found")
-    return content
+    from app.services.social_caption_service import resolve_content_social_caption
+
+    sc_row = (
+        await db.execute(
+            select(DBScript).filter(DBScript.content_id == content_id).order_by(DBScript.created_at.desc())
+        )
+    ).scalars().first()
+    schema_item = Content.model_validate(content)
+    schema_item.social_caption = resolve_content_social_caption(
+        content,
+        hook=sc_row.hook if sc_row else None,
+        body=sc_row.body if sc_row else None,
+    )
+    return schema_item
 
 class AudioMixRequest(BaseModel):
     enable_voice: bool = True

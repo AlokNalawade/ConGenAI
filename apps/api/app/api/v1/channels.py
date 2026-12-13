@@ -258,11 +258,13 @@ async def list_channel_videos(channel_id: uuid.UUID, db: AsyncSession = Depends(
     s_res = await db.execute(
         select(DBScript).filter(DBScript.content_id.in_(content_ids)).order_by(DBScript.created_at.desc())
     )
-    hook_by_content: Dict[str, Optional[str]] = {}
+    script_by_content: Dict[str, DBScript] = {}
     for sc in s_res.scalars().all():
         cid = str(sc.content_id)
-        if cid not in hook_by_content:
-            hook_by_content[cid] = sc.hook
+        if cid not in script_by_content:
+            script_by_content[cid] = sc
+
+    from app.services.social_caption_service import resolve_content_social_caption
 
     videos = []
     for c in contents:
@@ -270,6 +272,7 @@ async def list_channel_videos(channel_id: uuid.UUID, db: AsyncSession = Depends(
         asset = video_by_content.get(cid)
         if not asset:
             continue
+        sc_row = script_by_content.get(cid)
         videos.append({
             "id": cid,
             "channel_id": str(channel_id),
@@ -283,7 +286,14 @@ async def list_channel_videos(channel_id: uuid.UUID, db: AsyncSession = Depends(
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "video_path": asset.path,
             "video_duration": asset.duration,
-            "hook": hook_by_content.get(cid),
+            "hook": sc_row.hook if sc_row else None,
+            "social_caption": resolve_content_social_caption(
+                c,
+                hook=sc_row.hook if sc_row else None,
+                body=sc_row.body if sc_row else None,
+                brand_handle=ch.brand_handle,
+                niche=ch.niche or "",
+            ),
         })
     return {"channel": _channel_to_schema(ch), "videos": videos}
 

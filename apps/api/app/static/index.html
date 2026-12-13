@@ -723,6 +723,15 @@
                                 <label style="font-size: 11px; font-weight: 700; color: #a29bfe;">CALL TO ACTION (CTA)</label>
                                 <div id="hitlCtaText" style="padding: 10px; background: rgba(0,0,0,0.3); border-radius: 8px; font-size: 13px; margin-top: 4px;">Loading...</div>
                             </div>
+                            <div style="margin-bottom: 4px;">
+                                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+                                    <label style="font-size: 11px; font-weight: 700; color: #00cec9; margin: 0;">POST CAPTION &amp; HASHTAGS (COPY-PASTE READY)</label>
+                                    <button type="button" onclick="copyTextWithFeedback(document.getElementById('hitlSocialCaption')?.value || '', this)" style="padding: 4px 10px; font-size: 11px; border-radius: 7px; border: 1px solid rgba(0, 206, 201, 0.4); background: rgba(0, 206, 201, 0.14); color: #00cec9; font-weight: 600; cursor: pointer;">
+                                        <i class="ri-file-copy-line"></i> Copy Caption
+                                    </button>
+                                </div>
+                                <textarea id="hitlSocialCaption" rows="5" style="padding: 10px; background: rgba(0,0,0,0.35); border: 1px solid rgba(0, 206, 201, 0.25); border-radius: 8px; font-size: 12px; color: #f4f4f5; width: 100%; resize: vertical; line-height: 1.45;" placeholder="Social caption & hashtags..."></textarea>
+                            </div>
                         </div>
 
                         <!-- Scenes Content -->
@@ -964,6 +973,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.10.3"></script>
+    <script src="app.js?v=2.10.4"></script>
 </body>
 </html>

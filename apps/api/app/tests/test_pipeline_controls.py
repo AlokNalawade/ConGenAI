@@ -1242,3 +1242,62 @@ async def test_motivation_entertainment_text_only_channel_uses_real_quotes(monke
         assert ctx.quotes_fetched is True
         assert ctx.candidate_quotes[0]["quote"] == "Waste no more time arguing about what a good man should be. Be one."
         assert ctx.candidate_quotes[0]["author"] == "Marcus Aurelius"
+
+
+@pytest.mark.asyncio
+async def test_social_caption_generation_and_api_exposure(tmp_path, monkeypatch):
+    from app.core.config import settings
+    from app.services.social_caption_service import SocialCaptionService
+
+    caption = await SocialCaptionService.generate_caption(
+        title="The Fight You Can't Show Anyone",
+        selected_quote="Do not take someone's silence as his pride, perhaps he is busy fighting with his self.",
+        selected_author="Ali ibn Abi Talib (R.A)",
+        brand_handle="@monkandmuscle",
+        platform="Reels",
+        niche="Motivation, Stoic Mindset & Discipline",
+        content_type="Quote Reel",
+    )
+    assert "Do not take someone's silence as his pride" in caption
+    assert "Ali ibn Abi Talib" in caption
+    assert "@monkandmuscle" in caption
+    assert "#" in caption
+
+    await init_db()
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+    vid_file = tmp_path / "videos" / "cap_demo.mp4"
+    vid_file.parent.mkdir(parents=True, exist_ok=True)
+    vid_file.write_bytes(b"placeholder")
+
+    async with AsyncSessionLocal() as db:
+        content = DBContent(
+            title="Discipline Caption Test",
+            description="Daily discipline reel",
+            content_type="Quote Reel",
+            platform="Reels",
+            status="awaiting_approval",
+            metadata_json={
+                "selected_quote": "Fortune favors the bold.",
+                "selected_author": "Virgil",
+                "brand_handle": "@monkandmuscle",
+            },
+        )
+        db.add(content)
+        await db.flush()
+        cid = content.id
+        db.add(DBAsset(content_id=cid, asset_type="video", path=str(vid_file), duration=10.0, status="completed"))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        v_resp = await client.get("/api/v1/content/videos")
+        assert v_resp.status_code == 200
+        items = [x for x in v_resp.json() if x["id"] == str(cid)]
+        assert len(items) == 1
+        assert "Fortune favors the bold." in items[0]["social_caption"]
+        assert "Virgil" in items[0]["social_caption"]
+        assert "@monkandmuscle" in items[0]["social_caption"]
+
+        c_resp = await client.get(f"/api/v1/content/{cid}")
+        assert c_resp.status_code == 200
+        assert "Fortune favors the bold." in c_resp.json()["social_caption"]
+        await client.delete(f"/api/v1/content/{cid}")

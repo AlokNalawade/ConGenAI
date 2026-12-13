@@ -556,6 +556,37 @@ function filterVideos() {
     _renderVideosGrid(list);
 }
 
+async function copyTextWithFeedback(text, btnEl) {
+    if (!text) return;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+        }
+        if (btnEl) {
+            const orig = btnEl.innerHTML;
+            btnEl.innerHTML = '<i class="ri-check-line"></i> Copied!';
+            setTimeout(() => { btnEl.innerHTML = orig; }, 1800);
+        }
+    } catch (err) {
+        alert('Copy failed: ' + err.message);
+    }
+}
+
+function copyVideoCaption(videoId, btnEl) {
+    const item = _allVideos.find(x => x.id === videoId);
+    if (!item || !item.social_caption) return;
+    copyTextWithFeedback(item.social_caption, btnEl);
+}
+
 function _buildVideoCardHtml(v) {
     const statusMeta = {
         awaiting_approval: { label: 'Awaiting Review', color: '#fdcb6e', bg: 'rgba(253,203,110,0.12)' },
@@ -599,12 +630,26 @@ function _buildVideoCardHtml(v) {
             <h3 style="font-size:14px;font-weight:700;margin-bottom:${hook ? '6px' : '12px'};line-height:1.35;color:#fff;">
                 ${escapeHtml(v.title || 'Untitled')}
             </h3>
-            ${hook ? `<p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5;font-style:italic;">"${hook}"</p>` : ''}
+            ${hook ? `<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px;line-height:1.5;font-style:italic;">"${hook}"</p>` : ''}
+            ${v.social_caption ? `
+            <details style="margin-bottom:10px;background:rgba(0,206,201,0.06);border:1px solid rgba(0,206,201,0.2);border-radius:8px;padding:6px 9px;">
+                <summary style="cursor:pointer;font-size:11px;font-weight:600;color:#00cec9;display:flex;align-items:center;justify-content:space-between;list-style:none;">
+                    <span><i class="ri-chat-quote-line"></i> Post Caption &amp; Hashtags</span>
+                    <span style="font-size:10px;opacity:0.8;">Preview</span>
+                </summary>
+                <pre style="white-space:pre-wrap;font-family:inherit;font-size:11px;color:#e5e7eb;margin:6px 0 0;line-height:1.4;max-height:140px;overflow-y:auto;">${escapeHtml(v.social_caption)}</pre>
+            </details>` : ''}
             <div style="display:flex;gap:8px;">
                 <button onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')"
                     style="flex:1;padding:7px;font-size:12px;border-radius:9px;border:none;background:linear-gradient(135deg,#00b894,#00cec9);color:#fff;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
                     <i class="ri-play-fill"></i> Play
                 </button>
+                ${v.social_caption ? `
+                <button onclick="copyVideoCaption('${v.id}', this)"
+                    style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(0,206,201,0.35);background:rgba(0,206,201,0.12);color:#00cec9;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:4px;"
+                    title="Copy Post Caption &amp; Hashtags">
+                    <i class="ri-file-copy-line"></i> Caption
+                </button>` : ''}
                 <button onclick="switchTab(document.getElementById('nav-pipeline'),'pipeline');inspectContent('${v.id}')"
                     style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(162,155,254,0.3);background:rgba(162,155,254,0.1);color:#a29bfe;cursor:pointer;display:flex;align-items:center;gap:4px;"
                     title="Open in Inspector">
@@ -1817,6 +1862,10 @@ async function openHitlInspector(contentId) {
             }
             if (hVoice && meta.voice_name && Array.from(hVoice.options).some(o => o.value === meta.voice_name)) {
                 hVoice.value = meta.voice_name;
+            }
+            const hCaption = document.getElementById('hitlSocialCaption');
+            if (hCaption) {
+                hCaption.value = cData.social_caption || meta.social_caption || '';
             }
         }
         if (res.ok) {

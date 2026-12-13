@@ -112,6 +112,7 @@ class Content(ContentBase):
     progress_percent: Optional[int] = None
     stage_detail: Optional[str] = None
     active_job_status: Optional[str] = None
+    social_caption: Optional[str] = None
 
     class Config:
         from_attributes = True
