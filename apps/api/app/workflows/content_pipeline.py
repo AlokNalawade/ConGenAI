@@ -16,6 +16,7 @@ from app.workflows.cancellation import PipelineCancelledError, ensure_not_cancel
 
 from app.db.models import (
     Content as DBContent,
+    ContentIdea as DBContentIdea,
     Channel as DBChannel,
     Research as DBResearch,
     Strategy as DBStrategy,
@@ -422,6 +423,15 @@ class ContentPipeline:
         ctx.platform = content.platform or "Shorts"
         ctx.idea_id = content.idea_id
         ctx.channel_id = getattr(content, "channel_id", None)
+        channel_comfy_path: Optional[str] = None
+        idea_comfy_path: Optional[str] = None
+        if ctx.idea_id:
+            try:
+                idea_row = await db.get(DBContentIdea, ctx.idea_id)
+                if idea_row and getattr(idea_row, "comfyui_path", None):
+                    idea_comfy_path = str(idea_row.comfyui_path).strip() or None
+            except Exception:
+                pass
         if ctx.channel_id:
             try:
                 ch_row = await db.get(DBChannel, ctx.channel_id)
@@ -429,6 +439,8 @@ class ContentPipeline:
                     ctx.channel_name = ch_row.name
                     if isinstance(ch_row.reference_channels, list):
                         ctx.reference_channels = list(ch_row.reference_channels)
+                    if getattr(ch_row, "comfyui_path", None):
+                        channel_comfy_path = str(ch_row.comfyui_path).strip() or None
             except Exception:
                 pass
         raw_target_dur = content.target_duration
@@ -510,6 +522,17 @@ class ContentPipeline:
         elif ctx.reel_format == "quote_reel":
             ctx.enable_voice = False
             ctx.enable_text = True
+
+        # Resolve effective ComfyUI path/URL/workflow (Content metadata > Idea > Channel > global setting)
+        from app.core.config import settings as _app_settings
+        meta_comfy = str((ctx.strategy_dna or {}).get("comfyui_path") or "").strip() or None
+        global_comfy = str(getattr(_app_settings, "COMFYUI_PATH", "") or "").strip() or None
+        ctx.comfyui_path = meta_comfy or idea_comfy_path or channel_comfy_path or global_comfy
+        if ctx.comfyui_path:
+            await log_manager.broadcast(
+                f"🎛️ [ComfyUI] Active path configured: {ctx.comfyui_path}",
+                agent="ContentPipeline",
+            )
 
         # Issue #2: Distinguish start_new_run vs resume_run
         if resume and pipeline_run_id:
@@ -1260,6 +1283,9 @@ class ContentPipeline:
                 agent="ContentPipeline",
             )
 
+        is_vertical_assets = str(ctx.platform or "shorts").lower() in {"shorts", "reels", "tiktok"}
+        asset_w, asset_h = (1080, 1920) if is_vertical_assets else (1920, 1080)
+
         async def _process_scene_assets(scene_num: int, scene_db_id: uuid.UUID, prompt: str, narration: str, scene_dur: float):
             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
             # Check B-roll anti-repetition matching
@@ -1270,26 +1296,49 @@ class ContentPipeline:
             # Enhance visual prompt with Visual DNA consistent styling
             dna_result = VisualDNAService.decorate_prompt(prompt, style_pack_name=style_pack_name)
             enhanced_prompt = dna_result.get("positive_prompt", prompt)
+            neg_prompt = dna_result.get("negative_prompt") or ""
+            scene_seed = (
+                int(dna_result.get("seed", 42))
+                + int(scene_num)
+                + int(ctx.seed_offset or 0)
+                + int(ctx.scene_seed_offsets.get(int(scene_num), 0) or 0)
+            )
 
             # Check existing image asset
             existing_img = next((a for a in existing_assets if a.scene_id == scene_db_id and a.asset_type == "image" and os.path.exists(a.path) and os.path.getsize(a.path) > 100), None)
             if existing_img:
                 img_path = existing_img.path
+                img_provider = existing_img.provider or compute_config.image.provider
+                img_model = existing_img.model or compute_config.image.model
             else:
                 async with self.semaphores.image_gpu:
                     async with AgentTracker(db, ctx.content_id, "ASSETS_IMAGE", "ImageAgent", provider=compute_config.image.provider, model=compute_config.image.model, pipeline_run_id=ctx.pipeline_run_id):
                         if _is_verbose_dev_logs():
                             await log_manager.broadcast(
-                                f"🖌️ Scene {scene_num} image prompt (style={style_pack_name}):\n"
+                                f"🖌️ Scene {scene_num} image prompt (style={style_pack_name}, comfyui={'yes' if ctx.comfyui_path else 'auto'}):\n"
                                 f"  Raw Prompt: {prompt}\n"
                                 f"  Decorated Prompt: {enhanced_prompt}",
                                 agent="ImageAgent",
                             )
-                        img_path = await image_agent.generate_image(prompt=enhanced_prompt)
-                        # Ensure vertical saliency framing
-                        if img_path and os.path.exists(img_path):
+                        if ctx.comfyui_path or neg_prompt or (asset_w, asset_h) != (1080, 1920):
+                            img_path = await image_agent.generate_image(
+                                prompt=enhanced_prompt,
+                                width=asset_w,
+                                height=asset_h,
+                                comfyui_path=ctx.comfyui_path,
+                                negative_prompt=neg_prompt,
+                                seed=scene_seed,
+                            )
+                        else:
+                            img_path = await image_agent.generate_image(prompt=enhanced_prompt)
+                        raw_provider = getattr(getattr(image_agent, "service", None), "last_provider", None)
+                        raw_model = getattr(getattr(image_agent, "service", None), "last_model", None)
+                        img_provider = raw_provider if isinstance(raw_provider, str) and raw_provider else compute_config.image.provider
+                        img_model = raw_model if isinstance(raw_model, str) and raw_model else compute_config.image.model
+                        # Ensure vertical saliency framing for non-ComfyUI fallback images
+                        if img_path and os.path.exists(img_path) and img_provider != "comfyui":
                             try:
-                                AutoReframeService.reframe_image(img_path, img_path, target_resolution=(1080, 1920))
+                                AutoReframeService.reframe_image(img_path, img_path, target_resolution=(asset_w, asset_h))
                             except Exception:
                                 pass
             
@@ -1297,7 +1346,7 @@ class ContentPipeline:
             if not ctx.enable_voice:
                 audio_path = None
                 actual_duration = scene_dur
-                return scene_num, scene_db_id, prompt, img_path, audio_path, actual_duration, existing_img is not None, False
+                return scene_num, scene_db_id, prompt, img_path, img_provider, img_model, audio_path, actual_duration, existing_img is not None, False
 
             existing_aud = next((a for a in existing_assets if a.scene_id == scene_db_id and a.asset_type == "audio" and os.path.exists(a.path) and os.path.getsize(a.path) > 100), None)
             if existing_aud:
@@ -1327,7 +1376,7 @@ class ContentPipeline:
                         min_scene_dur = scene_dur if ctx.target_duration else 0.0
                         actual_duration = max(min_scene_dur, round(probed + 0.25, 2))
 
-            return scene_num, scene_db_id, prompt, img_path, audio_path, actual_duration, existing_img is not None, existing_aud is not None
+            return scene_num, scene_db_id, prompt, img_path, img_provider, img_model, audio_path, actual_duration, existing_img is not None, existing_aud is not None
 
         tasks = [
             _process_scene_assets(
@@ -1348,7 +1397,7 @@ class ContentPipeline:
                     first_error = res
                 continue
 
-            scene_num, scene_db_id, prompt, img_path, audio_path, actual_duration, had_img, had_aud = res
+            scene_num, scene_db_id, prompt, img_path, img_provider, img_model, audio_path, actual_duration, had_img, had_aud = res
             prev_scene_data = dict(ctx.scene_assets.get(scene_num, {}))
             ctx.scene_assets[scene_num] = {}
 
@@ -1361,8 +1410,8 @@ class ContentPipeline:
                     path=img_path,
                     filename=os.path.basename(img_path),
                     mime_type="image/jpeg",
-                    provider=compute_config.image.provider,
-                    model=compute_config.image.model,
+                    provider=img_provider,
+                    model=img_model,
                     prompt=prompt,
                     status="completed"
                 )
@@ -1416,6 +1465,7 @@ class ContentPipeline:
                 "sound_effect": scene_record.sound_effect if scene_record else None,
                 "visual_prompt": scene_record.visual_prompt if scene_record else prompt,
                 "image_path": img_path,
+                "image_provider": img_provider,
                 "audio_path": audio_path,
                 "video_path": prev_video_path or (existing_vid_asset.path if existing_vid_asset else None),
                 "video_prompt": prev_scene_data.get("video_prompt") or (existing_vid_asset.prompt if existing_vid_asset else None),
@@ -1665,10 +1715,20 @@ class ContentPipeline:
                 remaining -= chunk
             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
 
+        from app.services.comfyui_service import ComfyUIService, workflow_has_video_output
+        use_comfy_video = bool(ctx.comfyui_path and workflow_has_video_output(ctx.comfyui_path))
+        comfy_service = ComfyUIService() if (use_comfy_video or ctx.comfyui_path) else None
+
         try:
             async with self.semaphores.image_gpu:
                 async with self.semaphores.ffmpeg:
-                    async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider="wan-diffusers", model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
+                    async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider=("comfyui" if use_comfy_video else "wan-diffusers"), model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
+                        if not use_comfy_video and (ctx.comfyui_path or any(ctx.scene_assets[s].get("image_provider") == "comfyui" for s in sorted_scenes)):
+                            try:
+                                await ComfyUIService().free_vram(ctx.comfyui_path)
+                            except Exception:
+                                pass
+
                         total_scenes = max(1, len(sorted_scenes))
                         for idx, sc_num in enumerate(sorted_scenes):
                             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
@@ -1680,6 +1740,11 @@ class ContentPipeline:
                             duration = max(1.0, float(data.get("duration") or 5.0))
                             total_seed_offset = int(ctx.seed_offset or 0) + int(ctx.scene_seed_offsets.get(int(sc_num), 0) or 0)
                             scene_seed = int(dna.get("seed", 42)) + int(sc_num) + total_seed_offset
+                            cond_img_path = (
+                                data.get("image_path")
+                                if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
+                                else None
+                            )
                             display_text = (
                                 data.get("onscreen_text") or (data.get("narration") if ctx.enable_voice else None)
                                 if ctx.enable_text
@@ -1704,13 +1769,14 @@ class ContentPipeline:
                                 data.get("video_has_text") is None
                                 or bool(data.get("video_has_text")) == bool(display_text)
                             )
+                            expected_provider = "comfyui" if use_comfy_video else "wan-diffusers"
                             reusable = (
                                 existing_scene_vid
                                 and os.path.isfile(existing_scene_vid)
                                 and os.path.getsize(existing_scene_vid) > 1000
                                 and data.get("video_prompt") == sanitized_prompt
-                                and data.get("video_provider") == "wan-diffusers"
-                                and data.get("video_model") == service.model_id
+                                and data.get("video_provider") == expected_provider
+                                and (use_comfy_video or data.get("video_model") == service.model_id)
                                 and seed_matches
                                 and text_matches
                             )
@@ -1735,8 +1801,9 @@ class ContentPipeline:
                                     agent="WanVideoAgent",
                                 )
                             if _is_verbose_dev_logs():
+                                mode_label = "ComfyUI Video" if use_comfy_video else ("Wan 2.2 TI2V (ComfyUI keyframe)" if cond_img_path else "Wan 2.2")
                                 await log_manager.broadcast(
-                                    f"🎞️ Scene {sc_num}: Wan 2.2 render starting (style={style_pack.name}, seed={scene_seed}, {aspect_ratio}, dur={min(duration, 5.0):.1f}s)\n"
+                                    f"🎞️ Scene {sc_num}: {mode_label} render starting (style={style_pack.name}, seed={scene_seed}, {aspect_ratio}, dur={min(duration, 5.0):.1f}s)\n"
                                     f"  Raw Visual Prompt: {raw_prompt}\n"
                                     f"  Final Wan Prompt: {sanitized_prompt}\n"
                                     f"  Negative Prompt: {neg_prompt}\n"
@@ -1745,24 +1812,38 @@ class ContentPipeline:
                                 )
                             else:
                                 await log_manager.broadcast(
-                                    f"🎞️ Scene {sc_num}: generating Wan 2.2 clip (seed={scene_seed}, {aspect_ratio})",
+                                    f"🎞️ Scene {sc_num}: generating clip (seed={scene_seed}, {aspect_ratio})",
                                     agent="WanVideoAgent",
                                 )
-                            wan_progress_cb = self._make_wan_step_callback(
-                                ctx,
-                                scene_pct_start,
-                                scene_pct_end,
-                                f"RENDER · Scene {idx + 1}/{total_scenes}",
-                            )
-                            result = await service.generate(
-                                prompt=sanitized_prompt,
-                                duration=min(duration, 5.0),
-                                aspect_ratio=aspect_ratio,
-                                seed=scene_seed,
-                                negative_prompt=neg_prompt,
-                                cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
-                                progress_callback=wan_progress_cb,
-                            )
+                            if use_comfy_video and comfy_service is not None:
+                                result = await comfy_service.generate_video(
+                                    prompt=sanitized_prompt,
+                                    negative_prompt=neg_prompt,
+                                    width=target_size[0],
+                                    height=target_size[1],
+                                    seed=scene_seed,
+                                    comfyui_path=ctx.comfyui_path,
+                                    cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                                )
+                            else:
+                                wan_progress_cb = self._make_wan_step_callback(
+                                    ctx,
+                                    scene_pct_start,
+                                    scene_pct_end,
+                                    f"RENDER · Scene {idx + 1}/{total_scenes}",
+                                )
+                                gen_kwargs: Dict[str, Any] = {
+                                    "prompt": sanitized_prompt,
+                                    "duration": min(duration, 5.0),
+                                    "aspect_ratio": aspect_ratio,
+                                    "seed": scene_seed,
+                                    "negative_prompt": neg_prompt,
+                                    "cancel_check": (lambda: is_cancelled_sync(str(ctx.content_id))),
+                                    "progress_callback": wan_progress_cb,
+                                }
+                                if cond_img_path:
+                                    gen_kwargs["image_path"] = cond_img_path
+                                result = await service.generate(**gen_kwargs)
                             await self._update_job_progress(
                                 db, ctx, scene_pct_end,
                                 f"RENDER · Scene {idx + 1}/{total_scenes} done",
@@ -1831,8 +1912,8 @@ class ContentPipeline:
                                     pass
                             data["video_path"] = scene_vid
                             data["video_prompt"] = sanitized_prompt
-                            data["video_provider"] = "wan-diffusers"
-                            data["video_model"] = service.model_id
+                            data["video_provider"] = expected_provider
+                            data["video_model"] = result.get("model") or service.model_id
                             data["video_seed"] = scene_seed
                             data["video_has_text"] = bool(display_text)
                             scene_video_paths.append(scene_vid)
@@ -1852,8 +1933,8 @@ class ContentPipeline:
                                         filename=os.path.basename(scene_vid),
                                         mime_type="video/mp4",
                                         duration=duration,
-                                        provider="wan-diffusers",
-                                        model=service.model_id,
+                                        provider=expected_provider,
+                                        model=result.get("model") or service.model_id,
                                         prompt=sanitized_prompt,
                                         seed=scene_seed,
                                         status="completed",

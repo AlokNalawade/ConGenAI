@@ -1,0 +1,757 @@
+"""Local ComfyUI client, path/workflow resolver, and high-quality image/video generation service."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlencode, urlparse
+
+import httpx
+from PIL import Image
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+_COMFY_PROCS: Dict[str, subprocess.Popen] = {}
+
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".gif")
+
+_PREFERRED_MODEL_TOKENS = (
+    "flux1-dev",
+    "flux1-schnell",
+    "flux",
+    "juggernaut",
+    "realvis",
+    "sd_xl",
+    "sdxl",
+    "sd3",
+    "dreamshaper",
+    "pony",
+)
+
+
+@dataclass
+class ComfyUITarget:
+    raw: str
+    mode: str  # "url" | "workflow" | "install_dir" | "default_host"
+    base_url: str
+    exists: bool = True
+    install_dir: Optional[str] = None
+    main_py: Optional[str] = None
+    python_exe: Optional[str] = None
+    workflow_json_path: Optional[str] = None
+
+
+def _default_comfy_host() -> str:
+    host = (
+        getattr(settings, "COMFYUI_HOST", "")
+        or os.getenv("COMFYUI_HOST", "http://127.0.0.1:8188")
+        or "http://127.0.0.1:8188"
+    )
+    return host.strip().rstrip("/")
+
+
+def _find_comfy_install_files(path_str: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Locate (install_dir, main_py, python_exe) from a ComfyUI root, script, or portable folder."""
+    if not os.path.exists(path_str):
+        return path_str, None, None
+
+    if os.path.isfile(path_str):
+        base = os.path.basename(path_str).lower()
+        parent = os.path.dirname(path_str)
+        if base == "main.py":
+            install_dir = parent
+        else:
+            install_dir = parent
+    else:
+        install_dir = path_str
+
+    main_candidates = [
+        os.path.join(install_dir, "main.py"),
+        os.path.join(install_dir, "ComfyUI", "main.py"),
+    ]
+    main_py = next((c for c in main_candidates if os.path.isfile(c)), None)
+    main_root = os.path.dirname(main_py) if main_py else install_dir
+
+    py_candidates = [
+        os.path.join(install_dir, "python_embeded", "python.exe"),
+        os.path.join(os.path.dirname(main_root), "python_embeded", "python.exe"),
+        os.path.join(main_root, ".venv", "Scripts", "python.exe"),
+        os.path.join(main_root, "venv", "Scripts", "python.exe"),
+        os.path.join(install_dir, ".venv", "Scripts", "python.exe"),
+        os.path.join(install_dir, "venv", "Scripts", "python.exe"),
+        os.path.join(main_root, ".venv", "bin", "python"),
+        os.path.join(main_root, "venv", "bin", "python"),
+    ]
+    python_exe = next((p for p in py_candidates if os.path.isfile(p)), None)
+    if not python_exe and main_py:
+        python_exe = sys.executable
+
+    return install_dir, main_py, python_exe
+
+
+def resolve_comfyui_target(comfyui_path: Optional[str] = None) -> ComfyUITarget:
+    """Resolve a Channel/Idea/env comfyui_path into a URL, workflow JSON, or local install target."""
+    raw = (
+        (comfyui_path or "").strip()
+        or (getattr(settings, "COMFYUI_PATH", "") or "").strip()
+        or (os.getenv("COMFYUI_PATH", "") or "").strip()
+    )
+    default_host = _default_comfy_host()
+
+    if not raw:
+        return ComfyUITarget(raw="", mode="default_host", base_url=default_host, exists=True)
+
+    lowered = raw.lower()
+    if lowered.startswith("http://") or lowered.startswith("https://"):
+        return ComfyUITarget(raw=raw, mode="url", base_url=raw.rstrip("/"), exists=True)
+
+    expanded = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+    if lowered.endswith(".json"):
+        return ComfyUITarget(
+            raw=raw,
+            mode="workflow",
+            base_url=default_host,
+            exists=os.path.isfile(expanded),
+            workflow_json_path=expanded,
+        )
+
+    install_dir, main_py, python_exe = _find_comfy_install_files(expanded)
+    return ComfyUITarget(
+        raw=raw,
+        mode="install_dir",
+        base_url=default_host,
+        exists=os.path.exists(expanded),
+        install_dir=install_dir,
+        main_py=main_py,
+        python_exe=python_exe,
+    )
+
+
+def _rank_model_choice(names: List[str]) -> Optional[str]:
+    if not names:
+        return None
+    for token in _PREFERRED_MODEL_TOKENS:
+        for name in names:
+            if token in name.lower():
+                return name
+    return names[0]
+
+
+def _extract_combo_choices(node_info: Dict[str, Any], field_name: str) -> List[str]:
+    try:
+        required = node_info.get("input", {}).get("required", {})
+        field = required.get(field_name)
+        if isinstance(field, list) and field and isinstance(field[0], list):
+            return [str(x) for x in field[0] if x]
+    except Exception:
+        pass
+    return []
+
+
+async def inspect_comfyui_path(comfyui_path: Optional[str] = None) -> Dict[str, Any]:
+    """Check whether a ComfyUI path/URL/workflow is valid, reachable, and what models exist."""
+    target = resolve_comfyui_target(comfyui_path)
+    info: Dict[str, Any] = {
+        "configured": bool(target.raw),
+        "raw": target.raw,
+        "mode": target.mode,
+        "base_url": target.base_url,
+        "path_exists": target.exists,
+        "main_py": target.main_py,
+        "python_exe": target.python_exe,
+        "workflow_json_path": target.workflow_json_path,
+        "server_reachable": False,
+        "checkpoints": [],
+        "unets": [],
+        "supports_video": False,
+        "workflow_has_video_output": False,
+        "error": None,
+    }
+
+    if target.raw and not target.exists:
+        info["error"] = f"Path does not exist: {target.raw}"
+        return info
+
+    if target.mode == "workflow" and target.workflow_json_path:
+        try:
+            with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
+                wf = json.load(fh)
+            if isinstance(wf, dict) and "nodes" in wf and isinstance(wf["nodes"], list):
+                info["error"] = "Workflow JSON is UI graph format; export as API format (File -> Export (API))."
+                return info
+            if not isinstance(wf, dict) or not any(isinstance(v, dict) and "class_type" in v for v in wf.values()):
+                info["error"] = "Invalid ComfyUI API workflow JSON."
+                return info
+            info["workflow_has_video_output"] = any(
+                str(node.get("class_type") or "") in {"SaveVideo", "VHS_VideoCombine", "SaveWEBM"}
+                for node in wf.values()
+                if isinstance(node, dict)
+            )
+        except Exception as exc:
+            info["error"] = f"Failed reading workflow JSON: {exc}"
+            return info
+
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            stats_resp = await client.get(f"{target.base_url}/system_stats")
+            stats_resp.raise_for_status()
+            info["server_reachable"] = True
+            discovery = await _discover_server_capabilities(target.base_url, client)
+            info["checkpoints"] = discovery["checkpoints"]
+            info["unets"] = discovery["unets"]
+            info["supports_video"] = discovery["supports_video"]
+    except Exception as exc:
+        info["error"] = (
+            f"ComfyUI server not running at {target.base_url} yet"
+            + (" (can auto-start from install folder)" if target.main_py else "")
+            + f": {exc}"
+        )
+
+    return info
+
+
+async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient) -> Dict[str, Any]:
+    caps: Dict[str, Any] = {
+        "checkpoints": [],
+        "unets": [],
+        "clips": [],
+        "vaes": [],
+        "supports_video": False,
+    }
+    try:
+        ckpt_r = await client.get(f"{base_url}/object_info/CheckpointLoaderSimple")
+        if ckpt_r.status_code == 200:
+            data = ckpt_r.json().get("CheckpointLoaderSimple", {})
+            caps["checkpoints"] = _extract_combo_choices(data, "ckpt_name")
+    except Exception:
+        pass
+    try:
+        unet_r = await client.get(f"{base_url}/object_info/UNETLoader")
+        if unet_r.status_code == 200:
+            data = unet_r.json().get("UNETLoader", {})
+            caps["unets"] = _extract_combo_choices(data, "unet_name")
+    except Exception:
+        pass
+    try:
+        clip_r = await client.get(f"{base_url}/object_info/DualCLIPLoader")
+        if clip_r.status_code == 200:
+            data = clip_r.json().get("DualCLIPLoader", {})
+            caps["clips"] = _extract_combo_choices(data, "clip_name1")
+    except Exception:
+        pass
+    try:
+        vae_r = await client.get(f"{base_url}/object_info/VAELoader")
+        if vae_r.status_code == 200:
+            data = vae_r.json().get("VAELoader", {})
+            caps["vaes"] = _extract_combo_choices(data, "vae_name")
+    except Exception:
+        pass
+    for node_name in ("SaveVideo", "VHS_VideoCombine"):
+        try:
+            vr = await client.get(f"{base_url}/object_info/{node_name}")
+            if vr.status_code == 200 and node_name in (vr.json() or {}):
+                caps["supports_video"] = True
+                break
+        except Exception:
+            pass
+    return caps
+
+
+def _snap_comfy_dimensions(width: int, height: int) -> tuple[int, int]:
+    """Scale target dimensions to Flux/SDXL-friendly multiples of 64 preserving aspect ratio."""
+    w = max(512, int(width or 1080))
+    h = max(512, int(height or 1920))
+    if h > w:
+        gen_w, gen_h = 768, 1344
+    elif w > h:
+        gen_w, gen_h = 1344, 768
+    else:
+        gen_w, gen_h = 1024, 1024
+    return gen_w - (gen_w % 64), gen_h - (gen_h % 64)
+
+
+def _build_default_image_workflow(
+    caps: Dict[str, Any],
+    prompt: str,
+    negative_prompt: str,
+    width: int,
+    height: int,
+    seed: int,
+) -> tuple[Dict[str, Any], str]:
+    """Build an API workflow for the best installed ComfyUI checkpoint or Flux UNET."""
+    gen_w, gen_h = _snap_comfy_dimensions(width, height)
+    checkpoints: List[str] = list(caps.get("checkpoints") or [])
+    unets: List[str] = list(caps.get("unets") or [])
+    clips: List[str] = list(caps.get("clips") or [])
+    vaes: List[str] = list(caps.get("vaes") or [])
+
+    best_unet = _rank_model_choice(unets)
+    best_ckpt = _rank_model_choice(checkpoints)
+
+    if best_unet and any("flux" in u.lower() for u in [best_unet]) and len(clips) >= 1 and vaes:
+        t5 = next((c for c in clips if "t5" in c.lower()), clips[0])
+        clip_l = next((c for c in clips if "clip_l" in c.lower()), clips[-1])
+        ae = next((v for v in vaes if "ae" in v.lower() or "flux" in v.lower()), vaes[0])
+        workflow = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": best_unet, "weight_dtype": "default"}},
+            "2": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": t5, "clip_name2": clip_l, "type": "flux"}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": ["2", 0]}},
+            "5": {"class_type": "EmptySD3LatentImage", "inputs": {"width": gen_w, "height": gen_h, "batch_size": 1}},
+            "6": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": int(seed),
+                    "steps": 20,
+                    "cfg": 1.0,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "denoise": 1.0,
+                    "model": ["1", 0],
+                    "positive": ["3", 0],
+                    "negative": ["4", 0],
+                    "latent_image": ["5", 0],
+                },
+            },
+            "7": {"class_type": "VAELoader", "inputs": {"vae_name": ae}},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["7", 0]}},
+            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "congenai_scene", "images": ["8", 0]}},
+        }
+        return workflow, best_unet
+
+    if not best_ckpt:
+        raise RuntimeError(
+            "ComfyUI has no checkpoints in models/checkpoints and no complete Flux UNET/CLIP/VAE setup."
+        )
+
+    is_flux_ckpt = "flux" in best_ckpt.lower()
+    is_fast = any(tok in best_ckpt.lower() for tok in ("schnell", "turbo", "lightning"))
+    steps = 8 if is_fast else (20 if is_flux_ckpt else 28)
+    cfg = 1.0 if (is_flux_ckpt or is_fast) else 6.5
+    workflow = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": best_ckpt}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": ["1", 1]}},
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": gen_w, "height": gen_h, "batch_size": 1}},
+        "5": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": int(seed),
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler" if is_flux_ckpt else "dpmpp_2m_sde",
+                "scheduler": "simple" if is_flux_ckpt else "karras",
+                "denoise": 1.0,
+                "model": ["1", 0],
+                "positive": ["2", 0],
+                "negative": ["3", 0],
+                "latent_image": ["4", 0],
+            },
+        },
+        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+        "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "congenai_scene", "images": ["6", 0]}},
+    }
+    return workflow, best_ckpt
+
+
+def _patch_custom_workflow(
+    raw_workflow: Dict[str, Any],
+    prompt: str,
+    negative_prompt: str,
+    width: int,
+    height: int,
+    seed: int,
+    image_filename: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Substitute prompt/negative/seed/dimensions placeholders or standard nodes in an API workflow."""
+    if "nodes" in raw_workflow and isinstance(raw_workflow["nodes"], list):
+        raise ValueError("Workflow JSON is UI graph format; export via ComfyUI File -> Export (API).")
+
+    gen_w, gen_h = _snap_comfy_dimensions(width, height)
+    wf = copy.deepcopy(raw_workflow)
+
+    serialized = json.dumps(wf)
+    used_tokens = any(
+        tok in serialized
+        for tok in ("{{positive_prompt}}", "{{negative_prompt}}", "{{seed}}", "{{width}}", "{{height}}")
+    )
+
+    def _replace_tokens(obj: Any) -> Any:
+        if isinstance(obj, str):
+            return (
+                obj.replace("{{positive_prompt}}", prompt)
+                .replace("{{negative_prompt}}", negative_prompt)
+                .replace("{{seed}}", str(seed))
+                .replace("{{width}}", str(gen_w))
+                .replace("{{height}}", str(gen_h))
+                .replace("{{image_path}}", image_filename or "")
+            )
+        if isinstance(obj, list):
+            return [_replace_tokens(item) for item in obj]
+        if isinstance(obj, dict):
+            return {k: _replace_tokens(v) for k, v in obj.items()}
+        return obj
+
+    if used_tokens:
+        wf = _replace_tokens(wf)
+
+    # Identify positive vs negative CLIPTextEncode links on sampler nodes
+    pos_node_ids: set[str] = set()
+    neg_node_ids: set[str] = set()
+    for node in wf.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        if isinstance(inputs.get("positive"), list) and inputs["positive"]:
+            pos_node_ids.add(str(inputs["positive"][0]))
+        if isinstance(inputs.get("negative"), list) and inputs["negative"]:
+            neg_node_ids.add(str(inputs["negative"][0]))
+
+    for node_id, node in wf.items():
+        if not isinstance(node, dict):
+            continue
+        ctype = str(node.get("class_type") or "")
+        inputs = node.setdefault("inputs", {})
+        if not used_tokens and ctype == "CLIPTextEncode":
+            title = str(node.get("_meta", {}).get("title") or "").lower()
+            if str(node_id) in neg_node_ids or "neg" in title:
+                inputs["text"] = negative_prompt
+            elif str(node_id) in pos_node_ids or "pos" in title or not neg_node_ids:
+                inputs["text"] = prompt
+        elif ctype in {"KSampler", "KSamplerAdvanced", "RandomNoise"}:
+            if "seed" in inputs:
+                inputs["seed"] = int(seed)
+            if "noise_seed" in inputs:
+                inputs["noise_seed"] = int(seed)
+        elif ctype in {"EmptyLatentImage", "EmptySD3LatentImage", "EmptyHunyuanLatentVideo", "EmptyWanLatentVideo"}:
+            if "width" in inputs:
+                inputs["width"] = gen_w
+            if "height" in inputs:
+                inputs["height"] = gen_h
+        elif image_filename and ctype == "LoadImage" and "image" in inputs:
+            inputs["image"] = image_filename
+
+    return wf
+
+
+def workflow_has_video_output(comfyui_path: Optional[str]) -> bool:
+    """Return True when comfyui_path is a workflow JSON containing a video save node."""
+    target = resolve_comfyui_target(comfyui_path)
+    if target.mode != "workflow" or not target.exists or not target.workflow_json_path:
+        return False
+    try:
+        with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
+            wf = json.load(fh)
+        return isinstance(wf, dict) and any(
+            isinstance(node, dict)
+            and str(node.get("class_type") or "") in {"SaveVideo", "VHS_VideoCombine", "SaveWEBM"}
+            for node in wf.values()
+        )
+    except Exception:
+        return False
+
+
+async def _free_local_vram_before_comfy() -> None:
+    try:
+        from app.services.wan_service import unload_wan_pipeline, _evict_ollama_vram_sync
+        await asyncio.to_thread(unload_wan_pipeline)
+        await asyncio.to_thread(_evict_ollama_vram_sync)
+    except Exception:
+        pass
+
+
+class ComfyUIService:
+    """Async client for executing ComfyUI workflows and saving generated images/videos."""
+
+    def __init__(self, timeout_seconds: float = 300.0):
+        self.timeout_seconds = timeout_seconds
+
+    async def ensure_server_ready(
+        self,
+        target: ComfyUITarget,
+        startup_timeout: float = 45.0,
+    ) -> str:
+        if target.raw and not target.exists:
+            raise FileNotFoundError(f"Configured ComfyUI path does not exist: {target.raw}")
+
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            try:
+                r = await client.get(f"{target.base_url}/system_stats")
+                if r.status_code == 200:
+                    return target.base_url
+            except Exception:
+                pass
+
+        is_testing = os.getenv("TESTING", "").lower() in ("true", "1", "yes")
+        if target.mode == "install_dir" and target.main_py and target.python_exe and not is_testing:
+            await _free_local_vram_before_comfy()
+            parsed = urlparse(target.base_url)
+            listen_host = parsed.hostname or "127.0.0.1"
+            listen_port = parsed.port or 8188
+            proc = _COMFY_PROCS.get(target.base_url)
+            if proc is None or proc.poll() is not None:
+                logger.info(
+                    "Auto-starting ComfyUI from %s (%s) on %s:%s",
+                    target.main_py,
+                    target.python_exe,
+                    listen_host,
+                    listen_port,
+                )
+                proc = subprocess.Popen(
+                    [target.python_exe, target.main_py, "--listen", listen_host, "--port", str(listen_port)],
+                    cwd=os.path.dirname(target.main_py),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                _COMFY_PROCS[target.base_url] = proc
+
+            deadline = time.monotonic() + startup_timeout
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        raise RuntimeError(f"ComfyUI exited unexpectedly (code={proc.returncode}) at {target.main_py}")
+                    try:
+                        r = await client.get(f"{target.base_url}/system_stats")
+                        if r.status_code == 200:
+                            return target.base_url
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.5)
+
+        raise RuntimeError(
+            f"ComfyUI server is not reachable at {target.base_url}. "
+            + (
+                f"Start ComfyUI at '{target.raw}' or configure a running ComfyUI URL."
+                if target.raw
+                else "Start ComfyUI on port 8188 or configure a valid ComfyUI path/URL."
+            )
+        )
+
+    async def free_vram(self, comfyui_path: Optional[str] = None) -> None:
+        target = resolve_comfyui_target(comfyui_path)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                await client.post(
+                    f"{target.base_url}/free",
+                    json={"unload_models": True, "free_memory": True},
+                )
+        except Exception as exc:
+            logger.debug("ComfyUI /free skipped (%s): %s", target.base_url, exc)
+
+    async def _run_workflow_and_download(
+        self,
+        base_url: str,
+        workflow: Dict[str, Any],
+        output_dir: str,
+        allowed_exts: tuple[str, ...],
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> str:
+        os.makedirs(output_dir, exist_ok=True)
+        client_id = uuid.uuid4().hex
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/prompt",
+                json={"prompt": workflow, "client_id": client_id},
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"ComfyUI rejected workflow ({resp.status_code}): {resp.text[:400]}")
+            prompt_id = (resp.json() or {}).get("prompt_id")
+            if not prompt_id:
+                raise RuntimeError("ComfyUI did not return a prompt_id")
+
+            deadline = time.monotonic() + self.timeout_seconds
+            entry: Optional[Dict[str, Any]] = None
+            while time.monotonic() < deadline:
+                if cancel_check and cancel_check():
+                    try:
+                        await client.post(f"{base_url}/interrupt")
+                    except Exception:
+                        pass
+                    raise RuntimeError("Cancelled while waiting for ComfyUI execution")
+
+                hist_r = await client.get(f"{base_url}/history/{prompt_id}")
+                if hist_r.status_code == 200:
+                    hist_data = hist_r.json() or {}
+                    if prompt_id in hist_data:
+                        entry = hist_data[prompt_id]
+                        status_info = entry.get("status") or {}
+                        if status_info.get("status_str") == "error":
+                            raise RuntimeError(f"ComfyUI execution failed: {status_info.get('messages')}")
+                        if entry.get("outputs"):
+                            break
+                await asyncio.sleep(0.75)
+
+            if not entry or not entry.get("outputs"):
+                raise TimeoutError(f"ComfyUI workflow timed out after {self.timeout_seconds}s")
+
+            chosen: Optional[Dict[str, str]] = None
+            for node_out in entry["outputs"].values():
+                if not isinstance(node_out, dict):
+                    continue
+                for key in ("videos", "gifs", "images"):
+                    items = node_out.get(key)
+                    if not isinstance(items, list):
+                        continue
+                    for item in items:
+                        if not isinstance(item, dict) or not item.get("filename"):
+                            continue
+                        fname = str(item["filename"])
+                        if fname.lower().endswith(allowed_exts):
+                            chosen = item
+                            break
+                    if chosen:
+                        break
+                if chosen:
+                    break
+
+            if not chosen:
+                raise RuntimeError("ComfyUI completed workflow without producing expected output media.")
+
+            query = urlencode(
+                {
+                    "filename": chosen["filename"],
+                    "subfolder": chosen.get("subfolder", ""),
+                    "type": chosen.get("type", "output"),
+                }
+            )
+            dl_r = await client.get(f"{base_url}/view?{query}", timeout=60.0)
+            dl_r.raise_for_status()
+            if len(dl_r.content) < 100:
+                raise RuntimeError("ComfyUI returned empty output artifact")
+
+            ext = os.path.splitext(chosen["filename"])[1] or allowed_exts[0]
+            out_path = os.path.join(output_dir, f"comfy_{uuid.uuid4().hex}{ext}")
+            with open(out_path, "wb") as fh:
+                fh.write(dl_r.content)
+            return out_path
+
+    async def generate_image(
+        self,
+        prompt: str,
+        negative_prompt: str = "",
+        width: int = 1080,
+        height: int = 1920,
+        seed: int = 42,
+        comfyui_path: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        free_after: bool = False,
+    ) -> Dict[str, Any]:
+        target = resolve_comfyui_target(comfyui_path)
+        await _free_local_vram_before_comfy()
+        base_url = await self.ensure_server_ready(target)
+
+        if target.mode == "workflow" and target.workflow_json_path:
+            with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
+                raw_wf = json.load(fh)
+            workflow = _patch_custom_workflow(
+                raw_wf,
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                width=width,
+                height=height,
+                seed=seed,
+            )
+            model_label = os.path.basename(target.workflow_json_path)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                caps = await _discover_server_capabilities(base_url, client)
+            workflow, model_label = _build_default_image_workflow(
+                caps=caps,
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                width=width,
+                height=height,
+                seed=seed,
+            )
+
+        out_dir = os.path.join(settings.ASSETS_DIR, "images")
+        raw_path = await self._run_workflow_and_download(
+            base_url=base_url,
+            workflow=workflow,
+            output_dir=out_dir,
+            allowed_exts=_IMAGE_EXTS,
+            cancel_check=cancel_check,
+        )
+
+        # Normalize saved image cleanly to JPEG at target aspect dimensions
+        jpg_path = os.path.join(out_dir, f"{uuid.uuid4().hex}.jpg")
+        try:
+            with Image.open(raw_path) as im:
+                rgb = im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                rgb.save(jpg_path, format="JPEG", quality=95)
+            if os.path.exists(raw_path) and raw_path != jpg_path:
+                os.remove(raw_path)
+        except Exception:
+            jpg_path = raw_path
+
+        if free_after:
+            await self.free_vram(comfyui_path)
+
+        return {
+            "path": jpg_path,
+            "provider": "comfyui",
+            "model": model_label,
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "base_url": base_url,
+        }
+
+    async def generate_video(
+        self,
+        prompt: str,
+        negative_prompt: str = "",
+        width: int = 704,
+        height: int = 1280,
+        seed: int = 42,
+        comfyui_path: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        free_after: bool = True,
+    ) -> Dict[str, Any]:
+        target = resolve_comfyui_target(comfyui_path)
+        if target.mode != "workflow" or not target.workflow_json_path:
+            raise ValueError("ComfyUI video rendering requires a video-enabled API workflow .json path.")
+        await _free_local_vram_before_comfy()
+        base_url = await self.ensure_server_ready(target)
+
+        with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
+            raw_wf = json.load(fh)
+        workflow = _patch_custom_workflow(
+            raw_wf,
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            width=width,
+            height=height,
+            seed=seed,
+        )
+        out_dir = os.path.join(settings.ASSETS_DIR, "videos", "comfyui")
+        vid_path = await self._run_workflow_and_download(
+            base_url=base_url,
+            workflow=workflow,
+            output_dir=out_dir,
+            allowed_exts=_VIDEO_EXTS,
+            cancel_check=cancel_check,
+        )
+        if free_after:
+            await self.free_vram(comfyui_path)
+        return {
+            "path": vid_path,
+            "provider": "comfyui",
+            "model": os.path.basename(target.workflow_json_path),
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "base_url": base_url,
+        }

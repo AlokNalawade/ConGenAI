@@ -556,6 +556,15 @@
                         </div>
                     </div>
 
+                    <div class="form-group" style="margin-top: 12px; margin-bottom: 0;">
+                        <label><i class="ri-node-tree"></i> ComfyUI Path / URL / Workflow JSON (Idea Override)</label>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <input type="text" id="ideaComfyuiPath" placeholder="Optional e.g. C:\AI\ComfyUI or http://127.0.0.1:8188 or C:\workflows\reel.json" style="flex: 1;">
+                            <button type="button" class="btn-sm" onclick="testComfyuiPath('ideaComfyuiPath', 'ideaComfyuiStatus')" style="padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(0, 206, 201, 0.35); background: rgba(0, 206, 201, 0.12); color: #00cec9; cursor: pointer; font-weight: 600; white-space: nowrap;">Test Path</button>
+                        </div>
+                        <div id="ideaComfyuiStatus" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: none;"></div>
+                    </div>
+
                     <!-- Model Selection per Task -->
                     <div style="margin-top: 16px; padding: 16px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;">
                         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: #a29bfe; font-size: 13px; font-weight: 600;">
@@ -858,6 +867,14 @@
                             <label>Overnight GPU Cooldown Between Videos (min)</label>
                             <input type="number" id="channelCooldownMin" min="0" max="60" step="0.5" value="3">
                         </div>
+                    </div>
+                    <div class="form-group" style="margin-top: 6px;">
+                        <label><i class="ri-node-tree"></i> ComfyUI Path / URL / Workflow JSON (Channel Default)</label>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <input type="text" id="channelComfyuiPath" placeholder="Optional e.g. C:\AI\ComfyUI or http://127.0.0.1:8188 or C:\workflows\channel.json" style="flex: 1;">
+                            <button type="button" class="btn-sm" onclick="testComfyuiPath('channelComfyuiPath', 'channelComfyuiStatus')" style="padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(0, 206, 201, 0.35); background: rgba(0, 206, 201, 0.12); color: #00cec9; cursor: pointer; font-weight: 600; white-space: nowrap;">Test Path</button>
+                        </div>
+                        <div id="channelComfyuiStatus" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: none;"></div>
                     </div>
                     <div class="form-actions" style="display: flex; gap: 10px; margin-top: 18px;">
                         <button type="button" class="btn" onclick="toggleModal('channelModal')" style="flex: 1; background: rgba(255,255,255,0.06);">Cancel</button>

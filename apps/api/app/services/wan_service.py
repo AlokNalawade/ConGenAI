@@ -29,6 +29,7 @@ _PIPELINE_LOCK = threading.Lock()
 _CACHED_PIPE: Any = None
 _CACHED_SOURCE: Optional[str] = None
 _CACHED_CPU_OFFLOAD: Optional[bool] = None
+_CACHED_MODE: Optional[str] = None
 
 
 def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16", is_animated: Optional[bool] = None) -> str:
@@ -141,7 +142,7 @@ def _is_cuda_oom_error(exc: BaseException) -> bool:
 
 def unload_wan_pipeline() -> None:
     """Release the cached Wan Diffusers pipeline and free CUDA VRAM."""
-    global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD
+    global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD, _CACHED_MODE
     with _PIPELINE_LOCK:
         if _CACHED_PIPE is not None:
             try:
@@ -156,6 +157,7 @@ def unload_wan_pipeline() -> None:
             _CACHED_PIPE = None
             _CACHED_SOURCE = None
             _CACHED_CPU_OFFLOAD = None
+            _CACHED_MODE = None
     gc.collect()
     gc.collect()
     try:
@@ -204,21 +206,38 @@ class WanVideoService:
             return self.model_path, True
         return self.model_id, False
 
-    def _get_or_load_pipeline(self):
-        global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD
+    def _get_or_load_pipeline(self, image_to_video: bool = False):
+        global _CACHED_PIPE, _CACHED_SOURCE, _CACHED_CPU_OFFLOAD, _CACHED_MODE
         import torch
-        from diffusers import WanPipeline
+        from diffusers import WanPipeline, WanImageToVideoPipeline
 
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA GPU is required for local Wan2.2 video generation.")
 
+        target_mode = "i2v" if image_to_video else "t2v"
+        target_cls = WanImageToVideoPipeline if image_to_video else WanPipeline
         source, local_only = self._resolve_model_source()
         with _PIPELINE_LOCK:
             if (
                 _CACHED_PIPE is not None
                 and _CACHED_SOURCE == source
                 and _CACHED_CPU_OFFLOAD == self.cpu_offload
+                and _CACHED_MODE == target_mode
             ):
+                return _CACHED_PIPE
+
+            if (
+                _CACHED_PIPE is not None
+                and _CACHED_SOURCE == source
+                and _CACHED_CPU_OFFLOAD == self.cpu_offload
+                and hasattr(target_cls, "from_pipe")
+            ):
+                logger.info("Switching cached Wan2.2 pipeline mode -> %s via from_pipe()", target_mode)
+                pipe = target_cls.from_pipe(_CACHED_PIPE)
+                if self.cpu_offload:
+                    pipe.enable_model_cpu_offload()
+                _CACHED_PIPE = pipe
+                _CACHED_MODE = target_mode
                 return _CACHED_PIPE
 
             if _CACHED_PIPE is not None:
@@ -234,6 +253,7 @@ class WanVideoService:
                 _CACHED_PIPE = None
                 _CACHED_SOURCE = None
                 _CACHED_CPU_OFFLOAD = None
+                _CACHED_MODE = None
                 gc.collect()
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -244,15 +264,15 @@ class WanVideoService:
             try:
                 free_b, total_b = torch.cuda.mem_get_info()
                 logger.info(
-                    "Loading local Wan2.2 pipeline from %s (local_only=%s, cpu_offload=%s, free_vram=%.2f/%.2f GB)",
-                    source, local_only, self.cpu_offload, free_b / (1024 ** 3), total_b / (1024 ** 3),
+                    "Loading local Wan2.2 %s pipeline from %s (local_only=%s, cpu_offload=%s, free_vram=%.2f/%.2f GB)",
+                    target_mode, source, local_only, self.cpu_offload, free_b / (1024 ** 3), total_b / (1024 ** 3),
                 )
             except Exception:
                 logger.info(
-                    "Loading local Wan2.2 pipeline from %s (local_only=%s, cpu_offload=%s)",
-                    source, local_only, self.cpu_offload,
+                    "Loading local Wan2.2 %s pipeline from %s (local_only=%s, cpu_offload=%s)",
+                    target_mode, source, local_only, self.cpu_offload,
                 )
-            pipe = WanPipeline.from_pretrained(
+            pipe = target_cls.from_pretrained(
                 source,
                 torch_dtype=torch.bfloat16,
                 local_files_only=local_only,
@@ -268,6 +288,7 @@ class WanVideoService:
             _CACHED_PIPE = pipe
             _CACHED_SOURCE = source
             _CACHED_CPU_OFFLOAD = self.cpu_offload
+            _CACHED_MODE = target_mode
             return _CACHED_PIPE
 
     def _should_stop(self) -> bool:
@@ -291,12 +312,14 @@ class WanVideoService:
         seed: int,
         negative_prompt: str,
         output_path: Path,
+        image_path: Optional[str] = None,
     ) -> Path:
         import inspect
         import torch
         from diffusers.utils import export_to_video
         from app.workflows.cancellation import PipelineCancelledError
 
+        use_i2v = bool(image_path and os.path.isfile(image_path))
         attempts = 2 if not self.cpu_offload else 1
         last_exc: Optional[Exception] = None
         for attempt in range(attempts):
@@ -307,7 +330,7 @@ class WanVideoService:
             generator = None
             result = None
             try:
-                pipe = self._get_or_load_pipeline()
+                pipe = self._get_or_load_pipeline(image_to_video=True) if use_i2v else self._get_or_load_pipeline()
                 if self._should_stop():
                     raise PipelineCancelledError("Pipeline stopped by user before Wan2.2 inference.")
                 if torch.cuda.is_available():
@@ -324,6 +347,11 @@ class WanVideoService:
                     "guidance_scale": self.guidance_scale,
                     "generator": generator,
                 }
+                if use_i2v and image_path:
+                    from PIL import Image, ImageOps
+                    with Image.open(image_path) as im:
+                        cond_img = ImageOps.fit(im.convert("RGB"), (width, height), method=Image.Resampling.LANCZOS)
+                    call_kwargs["image"] = cond_img
                 try:
                     sig = inspect.signature(pipe.__call__)
                     if "callback_on_step_end" in sig.parameters:
@@ -397,6 +425,7 @@ class WanVideoService:
         negative_prompt: Optional[str] = None,
         cancel_check: Optional[Any] = None,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        image_path: Optional[str] = None,
     ) -> dict:
         if not prompt or not prompt.strip():
             raise ValueError("Wan video prompt must not be empty")
@@ -411,9 +440,7 @@ class WanVideoService:
         self._cancel_check = cancel_check
         self._progress_callback = progress_callback
         loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(
-            None,
-            self._generate_sync,
+        sync_args: tuple[Any, ...] = (
             cleaned_prompt,
             width,
             height,
@@ -421,6 +448,13 @@ class WanVideoService:
             seed,
             neg,
             output_path,
+        )
+        if image_path and os.path.isfile(image_path):
+            sync_args = sync_args + (image_path,)
+        future = loop.run_in_executor(
+            None,
+            self._generate_sync,
+            *sync_args,
         )
         try:
             await asyncio.shield(future)

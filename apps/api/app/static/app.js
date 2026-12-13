@@ -434,7 +434,10 @@ async function loadIdeasView() {
             card.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <span class="tag tag-platform">${idea.platform || 'Shorts'}</span>
-                    <span style="font-size: 11px; color: var(--text-muted);">${idea.content_type || 'General'}</span>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                        ${idea.comfyui_path ? `<span class="tag" style="background:rgba(0,206,201,0.15);color:#00cec9;font-size:10px;" title="${escapeHtml(idea.comfyui_path)}">🎛️ ComfyUI</span>` : ''}
+                        <span style="font-size: 11px; color: var(--text-muted);">${idea.content_type || 'General'}</span>
+                    </div>
                 </div>
                 <h3 style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">${escapeHtml(idea.title)}</h3>
                 <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 20px; line-height: 1.5;">${escapeHtml(idea.description || 'No description provided.')}</p>
@@ -784,6 +787,8 @@ function buildIdeaMetadata(type) {
     const voiceName = voiceNameEl ? voiceNameEl.value : '';
     const brandHandleEl = document.getElementById('ideaBrandHandle');
     const brandHandle = brandHandleEl ? brandHandleEl.value.trim() : '';
+    const comfyPathEl = document.getElementById('ideaComfyuiPath');
+    const comfyPath = comfyPathEl ? comfyPathEl.value.trim() : '';
     const targetDuration = getSelectedTargetDuration();
     const metadataJson = {
         enable_voice: enableVoice,
@@ -797,6 +802,7 @@ function buildIdeaMetadata(type) {
     if (voiceName) metadataJson.voice_name = voiceName;
     if (visualStyle) metadataJson.visual_style_pack = visualStyle;
     if (brandHandle) metadataJson.brand_handle = brandHandle;
+    if (comfyPath) metadataJson.comfyui_path = comfyPath;
     if (targetDuration) metadataJson.target_duration = targetDuration;
     return metadataJson;
 }
@@ -819,10 +825,11 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
     }
     
     try {
+        const comfyuiPath = document.getElementById('ideaComfyuiPath')?.value.trim() || null;
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({title, description: desc, platform, content_type: type})
+            body: JSON.stringify({title, description: desc, platform, content_type: type, comfyui_path: comfyuiPath})
         });
         const idea = await ideaRes.json();
         
@@ -896,6 +903,7 @@ async function submitEndToEnd() {
                         count: videoCount,
                         cooldown_seconds: cooldownSecs,
                         topic_hint: topicHint,
+                        comfyui_path: metadataJson.comfyui_path || null,
                         model_overrides: Object.keys(modelOverrides).length ? modelOverrides : null,
                     }),
                 });
@@ -932,10 +940,11 @@ async function submitEndToEnd() {
             return;
         }
 
+        const comfyuiPath = document.getElementById('ideaComfyuiPath')?.value.trim() || null;
         const ideaRes = await fetch(`${API_BASE}/ideas/`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({title, description: desc, platform, content_type: type})
+            body: JSON.stringify({title, description: desc, platform, content_type: type, comfyui_path: comfyuiPath})
         });
         if (!ideaRes.ok) throw new Error("Failed to create idea");
         const idea = await ideaRes.json();
@@ -1268,6 +1277,7 @@ async function loadChannelsView() {
                 <span class="tag" style="background:rgba(253,203,110,0.15);color:#fdcb6e;">${escapeHtml(ch.content_type || 'Educational')}</span>
                 ${ch.target_duration ? `<span class="tag" style="background:rgba(0,206,201,0.15);color:#00cec9;">${ch.target_duration}s</span>` : ''}
                 <span class="tag" style="background:rgba(0,184,148,0.15);color:#00b894;">❄️ ${cooldownMin}m gap</span>
+                ${ch.comfyui_path ? `<span class="tag" style="background:rgba(0,206,201,0.15);color:#00cec9;" title="${escapeHtml(ch.comfyui_path)}">🎛️ ComfyUI</span>` : ''}
             </div>
             <div>
                 <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:6px;">Reference Channels:</div>
@@ -1306,6 +1316,10 @@ function openChannelModal(channelId, presetKey) {
     document.getElementById('channelVisualStyle').value = ch?.visual_style_pack || '';
     document.getElementById('channelDuration').value = ch?.target_duration || 15;
     document.getElementById('channelBrandHandle').value = ch?.brand_handle || '';
+    const chComfyEl = document.getElementById('channelComfyuiPath');
+    if (chComfyEl) chComfyEl.value = ch?.comfyui_path || '';
+    const chStatusEl = document.getElementById('channelComfyuiStatus');
+    if (chStatusEl) { chStatusEl.style.display = 'none'; chStatusEl.innerText = ''; }
     const batchDefaultCount = (ch?.metadata_json && ch.metadata_json.default_batch_count) || 10;
     const countEl = document.getElementById('channelBatchCount');
     if (countEl) countEl.value = batchDefaultCount;
@@ -1348,6 +1362,7 @@ async function saveChannel(e) {
         visual_style_pack: document.getElementById('channelVisualStyle').value || null,
         target_duration: Number.isFinite(durVal) && durVal > 0 ? durVal : null,
         brand_handle: document.getElementById('channelBrandHandle').value.trim() || null,
+        comfyui_path: document.getElementById('channelComfyuiPath')?.value.trim() || null,
         default_cooldown_seconds: Math.max(0, Math.round((Number.isFinite(cooldownMin) ? cooldownMin : 3) * 60)),
         reference_channels,
         metadata_json: extraMeta,
@@ -1384,6 +1399,40 @@ async function deleteChannel(channelId, name) {
     }
 }
 
+async function testComfyuiPath(inputId, statusId) {
+    const inputEl = document.getElementById(inputId);
+    const statusEl = document.getElementById(statusId);
+    if (!statusEl) return;
+    const raw = (inputEl?.value || '').trim();
+    statusEl.style.display = 'block';
+    statusEl.style.color = '#a29bfe';
+    statusEl.innerText = 'Checking ComfyUI path & server...';
+    try {
+        const res = await fetch(`${API_BASE}/channels/comfyui/check`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ comfyui_path: raw || null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (data.configured && !data.path_exists) {
+            statusEl.style.color = '#ff7675';
+            statusEl.innerText = `❌ ${data.error || 'Configured path not found.'}`;
+        } else if (data.server_reachable) {
+            const models = [...(data.unets || []), ...(data.checkpoints || [])];
+            const modelInfo = models.length ? `Models: ${models.slice(0, 3).join(', ')}` : 'No checkpoints detected yet';
+            statusEl.style.color = '#00b894';
+            statusEl.innerText = `✅ ComfyUI ready at ${data.base_url} (${modelInfo})`;
+        } else {
+            statusEl.style.color = '#fdcb6e';
+            statusEl.innerText = `⚠️ ${data.error || 'Path exists; ComfyUI server not running yet.'}`;
+        }
+    } catch (e) {
+        statusEl.style.color = '#ff7675';
+        statusEl.innerText = `❌ Check failed: ${e.message}`;
+    }
+}
+
 function onIdeaChannelSelected(channelId) {
     if (!channelId) return;
     const ch = _channelsCache.find(c => c.id === channelId);
@@ -1395,6 +1444,8 @@ function onIdeaChannelSelected(channelId) {
     }
     if (ch.visual_style_pack) document.getElementById('ideaVisualStyle').value = ch.visual_style_pack;
     if (ch.brand_handle) document.getElementById('ideaBrandHandle').value = ch.brand_handle;
+    const ideaComfyEl = document.getElementById('ideaComfyuiPath');
+    if (ideaComfyEl && ch.comfyui_path) ideaComfyEl.value = ch.comfyui_path;
     const ideaCooldownEl = document.getElementById('ideaCooldownMin');
     if (ideaCooldownEl) {
         ideaCooldownEl.value = Math.round((((ch.default_cooldown_seconds ?? 180)) / 60) * 10) / 10;

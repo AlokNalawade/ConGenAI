@@ -52,6 +52,17 @@ _IN_PROD_STATUSES = (
 )
 
 
+class ComfyUICheckRequest(BaseModel):
+    comfyui_path: Optional[str] = None
+
+
+@router.post("/comfyui/check")
+async def check_comfyui_path_endpoint(req: ComfyUICheckRequest):
+    """Validate a ComfyUI path, URL, or workflow JSON and inspect available checkpoints/nodes."""
+    from app.services.comfyui_service import inspect_comfyui_path
+    return await inspect_comfyui_path(req.comfyui_path)
+
+
 class ChannelBatchRequest(BaseModel):
     count: int = Field(default=10, ge=1, le=50, description="Number of distinct videos to generate")
     cooldown_seconds: Optional[int] = Field(
@@ -61,6 +72,7 @@ class ChannelBatchRequest(BaseModel):
         description="Cooldown delay between consecutive video jobs (defaults to channel default, 180s = 3m)",
     )
     topic_hint: Optional[str] = Field(default=None, description="Optional custom trend/theme focus for this batch")
+    comfyui_path: Optional[str] = Field(default=None, description="Optional ComfyUI path/URL/workflow override for this batch")
     model_overrides: Optional[Dict[str, str]] = None
 
 
@@ -99,6 +111,7 @@ def _channel_to_schema(ch: DBChannel, stats: Optional[Dict[str, int]] = None) ->
         brand_handle=ch.brand_handle,
         reference_channels=[ReferenceChannelItem(**r) for r in _serialize_refs(ch.reference_channels)],
         default_cooldown_seconds=180 if ch.default_cooldown_seconds is None else int(ch.default_cooldown_seconds),
+        comfyui_path=ch.comfyui_path,
         metadata_json=ch.metadata_json,
         created_at=ch.created_at,
         updated_at=ch.updated_at,
@@ -153,6 +166,7 @@ async def create_channel(payload: ChannelCreate, db: AsyncSession = Depends(get_
         brand_handle=payload.brand_handle,
         reference_channels=_serialize_refs(payload.reference_channels),
         default_cooldown_seconds=payload.default_cooldown_seconds,
+        comfyui_path=(payload.comfyui_path or "").strip() or None,
         metadata_json=payload.metadata_json,
     )
     db.add(db_channel)
@@ -186,6 +200,8 @@ async def update_channel(channel_id: uuid.UUID, payload: ChannelUpdate, db: Asyn
         updates["name"] = new_name
     if "reference_channels" in updates:
         updates["reference_channels"] = _serialize_refs(updates["reference_channels"])
+    if "comfyui_path" in updates:
+        updates["comfyui_path"] = (updates["comfyui_path"] or "").strip() or None
 
     for key, val in updates.items():
         setattr(ch, key, val)
@@ -391,6 +407,10 @@ async def generate_channel_batch(
         base_meta["brand_handle"] = ch.brand_handle
     if ch.target_duration and not base_meta.get("target_duration"):
         base_meta["target_duration"] = ch.target_duration
+    if req.comfyui_path and req.comfyui_path.strip():
+        base_meta["comfyui_path"] = req.comfyui_path.strip()
+    elif ch.comfyui_path and not base_meta.get("comfyui_path"):
+        base_meta["comfyui_path"] = ch.comfyui_path
     if (ch.content_type or "").lower() == "quote reel":
         base_meta.setdefault("reel_format", "quote_reel")
 
@@ -406,6 +426,7 @@ async def generate_channel_batch(
             content_type=ch.content_type or "Educational",
             status="approved",
             source=f"channel:{ch.name}",
+            comfyui_path=ch.comfyui_path,
         )
         db.add(idea)
         await db.flush()

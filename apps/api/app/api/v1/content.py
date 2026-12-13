@@ -17,6 +17,7 @@ from app.db.models import (
     Asset as DBAsset,
     Channel as DBChannel,
     Content as DBContent,
+    ContentIdea as DBContentIdea,
     ContentDNA as DBContentDNA,
     Evidence as DBEvidence,
     Experiment as DBExperiment,
@@ -191,6 +192,13 @@ async def delete_contents_cascade(
 async def create_content(content: ContentCreate, db: AsyncSession = Depends(get_db)):
     data = content.model_dump()
     ch_name: Optional[str] = None
+    explicit_comfy = str((data.get("metadata_json") or {}).get("comfyui_path") or "").strip()
+    idea_comfy = ""
+    if data.get("idea_id"):
+        idea_row = await db.get(DBContentIdea, data["idea_id"])
+        if idea_row and getattr(idea_row, "comfyui_path", None):
+            idea_comfy = str(idea_row.comfyui_path).strip()
+
     if data.get("channel_id"):
         ch = await db.get(DBChannel, data["channel_id"])
         if not ch:
@@ -214,7 +222,14 @@ async def create_content(content: ContentCreate, db: AsyncSession = Depends(get_
             merged_meta["visual_style_pack"] = ch.visual_style_pack
         if ch.brand_handle and not merged_meta.get("brand_handle"):
             merged_meta["brand_handle"] = ch.brand_handle
+        resolved_comfy = explicit_comfy or idea_comfy or str(ch.comfyui_path or "").strip()
+        if resolved_comfy:
+            merged_meta["comfyui_path"] = resolved_comfy
         data["metadata_json"] = merged_meta
+    elif idea_comfy and not explicit_comfy:
+        meta = dict(data.get("metadata_json") or {})
+        meta["comfyui_path"] = idea_comfy
+        data["metadata_json"] = meta
 
     db_content = DBContent(**data)
     db.add(db_content)

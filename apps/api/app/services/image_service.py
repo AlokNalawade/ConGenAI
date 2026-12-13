@@ -23,15 +23,79 @@ class ImageService:
     def __init__(self):
         self.output_dir = os.path.join(settings.ASSETS_DIR, "images")
         os.makedirs(self.output_dir, exist_ok=True)
+        self.last_provider: str = "placeholder"
+        self.last_model: str = "pillow"
 
-    async def generate_image(self, prompt: str, caption_text: str = None, width: int = 1080, height: int = 1920) -> str:
+    async def generate_image(
+        self,
+        prompt: str,
+        caption_text: str = None,
+        width: int = 1080,
+        height: int = 1920,
+        comfyui_path: str = None,
+        negative_prompt: str = "",
+        seed: int = 42,
+    ) -> str:
         """
-        Generates HD visual scene imagery (1080x1920) with clean subtitle overlays.
-        When ALLOW_EXTERNAL_GENERATION is enabled, fetches from Pollinations/LoremFlickr/Picsum.
-        By default (ALLOW_EXTERNAL_GENERATION=False), executes local-first high-contrast rendering.
+        Generates HD visual scene imagery (1080x1920 / 1920x1080).
+        Uses local ComfyUI when configured (Channel/Idea comfyui_path or COMFYUI_PATH/COMFYUI_HOST),
+        optional external providers when ALLOW_EXTERNAL_GENERATION=True, or local Pillow fallback.
         """
         cleaned_prompt = clean_text(prompt)
         cleaned_caption = clean_text(caption_text) if caption_text else cleaned_prompt
+        self.last_provider = "placeholder"
+        self.last_model = "pillow"
+
+        explicit_comfy = (comfyui_path or "").strip()
+        global_comfy = (getattr(settings, "COMFYUI_PATH", "") or os.getenv("COMFYUI_PATH", "") or "").strip()
+        is_testing = os.getenv("TESTING", "").lower() in ("true", "1", "yes")
+
+        if explicit_comfy or (global_comfy and not is_testing):
+            from app.services.comfyui_service import ComfyUIService, workflow_has_video_output
+
+            chosen_comfy = explicit_comfy or global_comfy
+            # If the user supplied a video-only workflow JSON, still allow ComfyUI default image workflow
+            image_target = None if workflow_has_video_output(chosen_comfy) else chosen_comfy
+            comfy = ComfyUIService()
+            try:
+                res = await comfy.generate_image(
+                    prompt=cleaned_prompt,
+                    negative_prompt=negative_prompt or "",
+                    width=width,
+                    height=height,
+                    seed=seed,
+                    comfyui_path=image_target,
+                )
+                self.last_provider = "comfyui"
+                self.last_model = str(res.get("model") or "comfyui")
+                return res["path"]
+            except Exception as exc:
+                if explicit_comfy:
+                    raise RuntimeError(f"ComfyUI image generation failed for path '{explicit_comfy}': {exc}") from exc
+                print(f"ComfyUI unavailable ({exc}); falling back to default image renderer.")
+
+        # Also try default running ComfyUI server on 5090 profile if configured without explicit path
+        if not is_testing and os.getenv("PROFILE", "").lower() == "5090":
+            from app.services.comfyui_service import ComfyUIService, resolve_comfyui_target
+            import httpx
+            try:
+                default_target = resolve_comfyui_target(None)
+                async with httpx.AsyncClient(timeout=1.5) as client:
+                    probe = await client.get(f"{default_target.base_url}/system_stats")
+                if probe.status_code == 200:
+                    res = await ComfyUIService().generate_image(
+                        prompt=cleaned_prompt,
+                        negative_prompt=negative_prompt or "",
+                        width=width,
+                        height=height,
+                        seed=seed,
+                        comfyui_path=None,
+                    )
+                    self.last_provider = "comfyui"
+                    self.last_model = str(res.get("model") or "comfyui")
+                    return res["path"]
+            except Exception:
+                pass
         
         print(f"Generating scene image | Cleaned Prompt: '{cleaned_prompt[:60]}...'")
         filename = f"{uuid.uuid4()}.jpg"

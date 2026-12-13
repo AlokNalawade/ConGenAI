@@ -21,6 +21,7 @@ class ChannelBase(BaseModel):
     brand_handle: Optional[str] = None
     reference_channels: List[ReferenceChannelItem] = Field(default_factory=list)
     default_cooldown_seconds: int = Field(default=180, ge=0, le=3600)
+    comfyui_path: Optional[str] = None
     metadata_json: Optional[Dict[str, Any]] = None
 
 
@@ -39,6 +40,7 @@ class ChannelUpdate(BaseModel):
     brand_handle: Optional[str] = None
     reference_channels: Optional[List[ReferenceChannelItem]] = None
     default_cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=3600)
+    comfyui_path: Optional[str] = None
     metadata_json: Optional[Dict[str, Any]] = None
 
 
@@ -66,6 +68,7 @@ class ContentIdeaBase(BaseModel):
     priority: Optional[int] = 0
     status: Optional[str] = "new"
     source: Optional[str] = None
+    comfyui_path: Optional[str] = None
 
 class ContentIdeaCreate(ContentIdeaBase):
     pass

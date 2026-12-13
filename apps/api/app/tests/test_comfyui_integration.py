@@ -1,0 +1,306 @@
+"""Tests for ComfyUI integration, Channel/Idea comfyui_path hierarchy, and Wan TI2V keyframe conditioning."""
+
+import json
+import sys
+import types
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from PIL import Image
+
+from app.db.database import AsyncSessionLocal
+from app.db.init_db import init_db
+from app.db.models import Channel as DBChannel, Content as DBContent, ContentIdea as DBContentIdea
+from app.main import app
+from app.services.comfyui_service import (
+    ComfyUIService,
+    _build_default_image_workflow,
+    _patch_custom_workflow,
+    inspect_comfyui_path,
+    resolve_comfyui_target,
+    workflow_has_video_output,
+)
+from app.services.image_service import ImageService
+from app.services.wan_service import WanVideoService
+
+
+def test_resolve_comfyui_target_variants(tmp_path):
+    url_target = resolve_comfyui_target("http://127.0.0.1:8188/")
+    assert url_target.mode == "url"
+    assert url_target.base_url == "http://127.0.0.1:8188"
+    assert url_target.exists is True
+
+    # Portable-style ComfyUI install folder
+    portable = tmp_path / "ComfyUI_portable"
+    (portable / "ComfyUI").mkdir(parents=True)
+    (portable / "ComfyUI" / "main.py").write_text("# comfy", encoding="utf-8")
+    (portable / "python_embeded").mkdir()
+    (portable / "python_embeded" / "python.exe").write_text("", encoding="utf-8")
+
+    dir_target = resolve_comfyui_target(str(portable))
+    assert dir_target.mode == "install_dir"
+    assert dir_target.exists is True
+    assert dir_target.main_py.endswith("main.py")
+    assert dir_target.python_exe.endswith("python.exe")
+
+    # API workflow JSON
+    wf_file = tmp_path / "flux_video.json"
+    wf_file.write_text(json.dumps({"1": {"class_type": "SaveVideo", "inputs": {}}}), encoding="utf-8")
+    wf_target = resolve_comfyui_target(str(wf_file))
+    assert wf_target.mode == "workflow"
+    assert wf_target.exists is True
+    assert workflow_has_video_output(str(wf_file)) is True
+
+    missing_target = resolve_comfyui_target(str(tmp_path / "does_not_exist"))
+    assert missing_target.exists is False
+
+
+def test_build_and_patch_comfy_workflows():
+    # Prefers Flux UNET when DualCLIPLoader + VAELoader exist
+    flux_caps = {
+        "checkpoints": ["sd_xl_base_1.0.safetensors"],
+        "unets": ["flux1-dev.safetensors"],
+        "clips": ["t5xxl_fp8_e4m3fn.safetensors", "clip_l.safetensors"],
+        "vaes": ["ae.safetensors"],
+    }
+    wf, model_name = _build_default_image_workflow(flux_caps, "A stoic blacksmith", "blurry", 1080, 1920, 123)
+    assert model_name == "flux1-dev.safetensors"
+    assert wf["1"]["class_type"] == "UNETLoader"
+    assert wf["5"]["inputs"] == {"width": 768, "height": 1344, "batch_size": 1}
+
+    # Custom workflow patching updates prompt, negative prompt, seed, and dimensions
+    custom_wf = {
+        "1": {"class_type": "CLIPTextEncode", "_meta": {"title": "Positive"}, "inputs": {"text": "old"}},
+        "2": {"class_type": "CLIPTextEncode", "_meta": {"title": "Negative"}, "inputs": {"text": "old neg"}},
+        "3": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512, "batch_size": 1}},
+        "4": {"class_type": "KSampler", "inputs": {"seed": 1, "positive": ["1", 0], "negative": ["2", 0]}},
+    }
+    patched = _patch_custom_workflow(custom_wf, "Neon samurai", "ugly", 1080, 1920, 777)
+    assert patched["1"]["inputs"]["text"] == "Neon samurai"
+    assert patched["2"]["inputs"]["text"] == "ugly"
+    assert patched["3"]["inputs"]["width"] == 768
+    assert patched["4"]["inputs"]["seed"] == 777
+
+    with pytest.raises(ValueError, match=r"Export \(API\)"):
+        _patch_custom_workflow({"nodes": [{"id": 1}]}, "p", "", 1080, 1920, 1)
+
+
+@pytest.mark.asyncio
+async def test_comfyui_service_generate_image_end_to_end(tmp_path, monkeypatch):
+    from app.core.config import Settings
+    monkeypatch.setattr(Settings, "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    buf_img = tmp_path / "src.png"
+    Image.new("RGB", (64, 64), color=(180, 120, 60)).save(buf_img, format="PNG")
+    png_bytes = buf_img.read_bytes()
+
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code=200, json_data=None, content=b""):
+            self.status_code = status_code
+            self._json = json_data
+            self.content = content
+            self.text = json.dumps(json_data) if json_data is not None else ""
+
+        def json(self):
+            return self._json
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            calls.append(("GET", url))
+            if url.endswith("/system_stats"):
+                return FakeResponse(200, {"system": {"os": "nt"}})
+            if "/object_info/CheckpointLoaderSimple" in url:
+                return FakeResponse(200, {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["juggernautXL.safetensors"]]}}}})
+            if "/object_info/" in url:
+                return FakeResponse(200, {})
+            if "/history/prompt-123" in url:
+                return FakeResponse(200, {
+                    "prompt-123": {
+                        "status": {"status_str": "success"},
+                        "outputs": {"7": {"images": [{"filename": "out_001.png", "subfolder": "", "type": "output"}]}},
+                    }
+                })
+            if "/view?" in url:
+                return FakeResponse(200, content=png_bytes)
+            return FakeResponse(404, {})
+
+        async def post(self, url, json=None, **kwargs):
+            calls.append(("POST", url, json))
+            if url.endswith("/prompt"):
+                return FakeResponse(200, {"prompt_id": "prompt-123"})
+            if url.endswith("/free"):
+                return FakeResponse(200, {})
+            return FakeResponse(404, {})
+
+    with patch("app.services.comfyui_service.httpx.AsyncClient", FakeAsyncClient):
+        svc = ImageService()
+        out_path = await svc.generate_image(
+            prompt="Ancient library bathed in golden dust beams",
+            width=1080,
+            height=1920,
+            comfyui_path="http://127.0.0.1:8188",
+            negative_prompt="blurry",
+            seed=99,
+        )
+
+    assert svc.last_provider == "comfyui"
+    assert svc.last_model == "juggernautXL.safetensors"
+    with Image.open(out_path) as im:
+        assert im.size == (1080, 1920)
+
+
+@pytest.mark.asyncio
+async def test_image_service_fails_closed_for_missing_explicit_comfyui_path(tmp_path):
+    svc = ImageService()
+    with pytest.raises(RuntimeError, match="ComfyUI image generation failed"):
+        await svc.generate_image(
+            prompt="Test",
+            comfyui_path=str(tmp_path / "missing_comfy_dir"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_wan_service_uses_i2v_pipeline_when_keyframe_provided(tmp_path, monkeypatch):
+    keyframe = tmp_path / "comfy_keyframe.jpg"
+    Image.new("RGB", (1080, 1920), color=(200, 150, 100)).save(keyframe, format="JPEG")
+
+    captured_call = {}
+
+    class FakePipe:
+        def __call__(self, **kwargs):
+            captured_call.update(kwargs)
+            return types.SimpleNamespace(frames=[["frame0"]])
+
+    import contextlib
+    fake_torch = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(
+            is_available=lambda: True,
+            empty_cache=lambda: None,
+            ipc_collect=lambda: None,
+            mem_get_info=lambda: (24 * 1024**3, 32 * 1024**3),
+        ),
+        Generator=lambda device="cuda": types.SimpleNamespace(manual_seed=lambda s: f"gen_{s}"),
+        inference_mode=contextlib.nullcontext,
+        bfloat16="bf16",
+    )
+    fake_diffusers = types.SimpleNamespace(
+        WanPipeline=MagicMock(),
+        WanImageToVideoPipeline=MagicMock(),
+    )
+    fake_diffusers.utils = types.SimpleNamespace(
+        export_to_video=lambda frames, path, fps=16: open(path, "wb").write(b"FAKE_I2V_MP4")
+    )
+
+    service = WanVideoService()
+    service.output_dir = tmp_path
+
+    with patch.dict(sys.modules, {"torch": fake_torch, "diffusers": fake_diffusers, "diffusers.utils": fake_diffusers.utils}), \
+         patch.object(service, "_get_or_load_pipeline", return_value=FakePipe()) as mock_load:
+        res = await service.generate(
+            prompt="Camera slowly orbiting blacksmith",
+            duration=3.0,
+            aspect_ratio="9:16",
+            seed=77,
+            image_path=str(keyframe),
+        )
+
+    mock_load.assert_called_once_with(image_to_video=True)
+    assert "image" in captured_call
+    assert captured_call["image"].size == (res["width"], res["height"])
+    assert (tmp_path / res["path"]).exists() or res["path"].endswith(".mp4")
+
+
+@pytest.mark.asyncio
+async def test_channel_and_idea_comfyui_path_hierarchy_and_check(tmp_path):
+    await init_db()
+
+    wf_json = tmp_path / "idea_workflow.json"
+    wf_json.write_text(json.dumps({"1": {"class_type": "SaveImage", "inputs": {}}}), encoding="utf-8")
+
+    created_channel_ids = []
+    created_idea_ids = []
+    created_content_ids = []
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Create channel with comfyui_path
+        r_ch = await client.post("/api/v1/channels/", json={
+            "name": f"Comfy Channel {uuid.uuid4().hex[:6]}",
+            "niche": "Motivation",
+            "comfyui_path": "http://127.0.0.1:8188",
+        })
+        assert r_ch.status_code == 201
+        ch = r_ch.json()
+        created_channel_ids.append(ch["id"])
+        assert ch["comfyui_path"] == "http://127.0.0.1:8188"
+
+        # 2. Content from Channel inherits channel comfyui_path
+        r_c1 = await client.post("/api/v1/content/", json={
+            "channel_id": ch["id"],
+            "title": "Channel Comfy Inheritance",
+        })
+        assert r_c1.status_code == 200
+        c1 = r_c1.json()
+        created_content_ids.append(c1["id"])
+        assert c1["metadata_json"]["comfyui_path"] == "http://127.0.0.1:8188"
+
+        # 3. Idea with its own comfyui_path overrides Channel comfyui_path
+        r_idea = await client.post("/api/v1/ideas/", json={
+            "title": "Idea Comfy Override",
+            "platform": "Shorts",
+            "content_type": "Educational",
+            "comfyui_path": str(wf_json),
+        })
+        assert r_idea.status_code == 200
+        idea = r_idea.json()
+        created_idea_ids.append(idea["id"])
+        assert idea["comfyui_path"] == str(wf_json)
+
+        r_c2 = await client.post("/api/v1/content/", json={
+            "channel_id": ch["id"],
+            "idea_id": idea["id"],
+            "title": "Idea Overrides Channel Comfy",
+        })
+        assert r_c2.status_code == 200
+        c2 = r_c2.json()
+        created_content_ids.append(c2["id"])
+        assert c2["metadata_json"]["comfyui_path"] == str(wf_json)
+
+        # 4. Path inspection endpoint
+        r_chk = await client.post("/api/v1/channels/comfyui/check", json={"comfyui_path": str(wf_json)})
+        assert r_chk.status_code == 200
+        chk = r_chk.json()
+        assert chk["mode"] == "workflow"
+        assert chk["path_exists"] is True
+
+    # Cleanup test rows
+    async with AsyncSessionLocal() as db:
+        for cid in created_content_ids:
+            row = await db.get(DBContent, uuid.UUID(cid))
+            if row:
+                await db.delete(row)
+        for iid in created_idea_ids:
+            row = await db.get(DBContentIdea, uuid.UUID(iid))
+            if row:
+                await db.delete(row)
+        for chid in created_channel_ids:
+            row = await db.get(DBChannel, uuid.UUID(chid))
+            if row:
+                await db.delete(row)
+        await db.commit()

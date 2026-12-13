@@ -26,6 +26,7 @@ class WorkflowContext:
     voice_name: Optional[str] = None
     reel_format: str = "standard"
     brand_handle: Optional[str] = None
+    comfyui_path: Optional[str] = None
     pipeline_run_id: Optional[uuid.UUID] = None
     model_overrides: Dict[str, str] = field(default_factory=dict)
     strategy_dna: Dict[str, Any] = field(default_factory=dict)

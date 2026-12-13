@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     HIGGSFIELD_API_KEY_ID: str = ""
     HIGGSFIELD_API_KEY_SECRET: str = ""
     HIGGSFIELD_VIDEO_MODEL: str = "minimax/h3/text-to-video"
+    COMFYUI_HOST: str = "http://127.0.0.1:8188"
+    COMFYUI_PATH: str = ""
 
     @property
     def REDIS_URL(self) -> str:
