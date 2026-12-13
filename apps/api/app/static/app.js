@@ -131,8 +131,6 @@ function _musicOptionValue(meta) {
     if (meta.music_track) return `custom:${meta.music_track}`;
     return meta.music_style || 'auto';
 }
-    return { music_style: val || 'auto', music_track: null };
-}
 
 function updateBannerStatus(contents) {
     const banner = document.getElementById('pipeline-status-banner');
