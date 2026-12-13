@@ -92,7 +92,10 @@ Return ONLY valid JSON with the following structure:
         avoid_quotes: Optional[List[str]] = None,
         candidate_quotes: Optional[List[Dict[str, str]]] = None,
     ) -> ScriptResult:
+        from app.services.story_pacing import build_reel_story_blueprint
         from app.services.visual_dna_service import VisualDNAService
+
+        blueprint = build_reel_story_blueprint(target_duration, reel_format=reel_format)
 
         await log_manager.broadcast(f"Writing script based on strategy & grounded research for {platform}...", agent="ScriptAgent")
         sections = [f"Platform: {platform}"]
@@ -104,7 +107,7 @@ Return ONLY valid JSON with the following structure:
             )
         if reel_format == "quote_reel":
             import random
-            q_dur = int(target_duration) if (target_duration and target_duration > 0) else 6
+            q_dur = blueprint.target_duration
             lens = random.choice([
                 "Use a concrete physical or elemental metaphor (time, iron, tide, shadow, weight, echo) — NOT a 'you don't need X' contrast.",
                 "Use a blunt, unexpected one-breath truth followed by a calm consequence.",
@@ -114,8 +117,9 @@ Return ONLY valid JSON with the following structure:
             ])
             explicit_brief_quote = _brief_has_explicit_quote_or_overlay(description)
             quote_rules = (
-                f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
-                "- Write ONE original, vivid 2-line quote specifically rooted in the Topic and User Brief (6-16 words total across hook + body).\n"
+                f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s · {blueprint.target_clips} clip(s) · ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
+                f"- Write ONE vivid 2-line quote ({blueprint.quote_word_min}-{blueprint.quote_word_max} words total across hook + body) rooted in the Topic and User Brief.\n"
+                f"{blueprint.script_directive}\n"
                 f"- CREATIVE ANGLE FOR THIS REEL: {lens}\n"
                 "- ANTI-CLICHE RULE: NEVER use recycled AI stoic formulas or templates like "
                 "'You don't need...', 'You just need...', 'No one is coming to save you', "
@@ -151,16 +155,15 @@ Return ONLY valid JSON with the following structure:
                 )
             sections.append(quote_rules)
         elif target_duration and target_duration > 0:
-            word_min = max(3, int(round(target_duration * 1.25)))
-            word_max = max(word_min + 2, int(round(target_duration * 1.75)))
             short_note = (
                 " For <= 6s reels, write ONE smooth 5-8 word sentence in 'hook', keep 'body' minimal or '', and 'cta' 0-3 words."
                 if target_duration <= 6
                 else " Use smooth flowing clauses instead of choppy fragment periods (periods add long TTS pauses)."
             )
             sections.append(
-                f"STRICT TARGET DURATION OVERRIDE: {target_duration} SECONDS (OVERRIDES DEFAULT 40-50s WORD COUNT).\n"
-                f"- Write a complete narration totaling AT MOST {word_min}-{word_max} words combined across hook + body + cta so Edge TTS spoken audio finishes INSIDE {target_duration} seconds without looping video clips.{short_note}\n"
+                f"STRICT TARGET DURATION OVERRIDE: {target_duration} SECONDS ({blueprint.target_clips} scenes · OVERRIDES DEFAULT 40-50s WORD COUNT).\n"
+                f"- Write a complete narration totaling AT MOST {blueprint.word_min}-{blueprint.word_max} words combined ({blueprint.words_per_clip}) so Edge TTS spoken audio fits {target_duration} seconds cleanly without dead air or clip looping.{short_note}\n"
+                f"{blueprint.script_directive}\n"
                 f"- Set \"estimated_duration\": {int(target_duration)}."
             )
         if topic:

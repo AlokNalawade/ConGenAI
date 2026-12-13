@@ -23,9 +23,13 @@ _THEME_EXPANSIONS: Dict[str, Tuple[str, ...]] = {
     "fear": ("courage", "fear", "brave", "action"),
     "success": ("persistence", "excellence", "effort", "action", "failure"),
     "motivational": ("courage", "strength", "action", "purpose", "endurance", "adversity"),
+    "time": ("urgency", "patience", "action", "focus", "purpose"),
+    "loneliness": ("solitude", "stillness", "focus", "courage", "purpose"),
+    "money": ("craft", "focus", "patience", "mastery", "effort"),
+    "focus": ("focus", "stillness", "discipline", "mastery", "purpose"),
 }
 
-# Authentic, high-caliber quotes (kept <= 20 words so they land cleanly on short-form reels).
+# Authentic, high-caliber quotes tagged for theme and reel-length fit.
 _CURATED_QUOTES: List[Dict[str, object]] = [
     {"quote": "Arise, awake, and stop not until the goal is reached.", "author": "Swami Vivekananda", "tags": ("devotion", "purpose", "strength", "hanuman", "action")},
     {"quote": "Take up one idea. Make that one idea your life, and leave every other thought alone.", "author": "Swami Vivekananda", "tags": ("focus", "purpose", "devotion", "discipline")},
@@ -87,6 +91,20 @@ _CURATED_QUOTES: List[Dict[str, object]] = [
     {"quote": "Fall seven times, stand up eight.", "author": "Japanese Proverb", "tags": ("resilience", "endurance", "failure", "warrior")},
     {"quote": "Strength does not come from winning; your struggles develop your strengths.", "author": "Arnold Schwarzenegger", "tags": ("strength", "adversity", "discipline", "effort")},
     {"quote": "Discipline is choosing between what you want now and what you want most.", "author": "Abraham Lincoln", "tags": ("discipline", "patience", "focus", "mastery")},
+    {"quote": "We do not rise to the level of our expectations. We fall to the level of our training.", "author": "Archilochus", "tags": ("discipline", "preparation", "warrior", "mastery")},
+    {"quote": "How we spend our days is, of course, how we spend our lives.", "author": "Annie Dillard", "tags": ("time", "focus", "discipline", "purpose", "urgency")},
+    {"quote": "He who has a why to live can bear almost any how, yet only action reveals what you truly love.", "author": "Friedrich Nietzsche", "tags": ("purpose", "endurance", "action", "resilience")},
+    {"quote": "The man who moves a mountain begins by carrying away small stones.", "author": "Confucius", "tags": ("patience", "effort", "discipline", "persistence")},
+    {"quote": "If you wish to control others, first learn to master your own stillness in the eye of the storm.", "author": "Marcus Aurelius", "tags": ("stillness", "storm", "mastery", "stoic", "warrior")},
+    {"quote": "Small deeds done are better than great deeds planned.", "author": "Peter Marshall", "tags": ("action", "discipline", "craft", "effort")},
+    {"quote": "Loss teaches what comfort hides: nothing breaks a focused mind except quitting early.", "author": "Seneca", "tags": ("adversity", "focus", "stoic", "resilience", "mind")},
+    {"quote": "Solitude is where character is forged; crowds only reveal what solitude built.", "author": "Epictetus", "tags": ("solitude", "stillness", "character", "discipline", "stoic")},
+    {"quote": "A calm mind is stronger than a loud blade, because patience outlasts rage.", "author": "Miyamoto Musashi", "tags": ("warrior", "patience", "stillness", "mind", "mastery")},
+    {"quote": "Be faithful in small things because it is in them that your strength lies.", "author": "Mother Teresa", "tags": ("devotion", "strength", "discipline", "faith")},
+    {"quote": "When everything seems to be going against you, remember that the airplane takes off against the wind, not with it.", "author": "Henry Ford", "tags": ("adversity", "storm", "courage", "leap", "limits")},
+    {"quote": "Success is the sum of small efforts, repeated day in and day out.", "author": "Robert Collier", "tags": ("discipline", "effort", "persistence", "patience", "focus")},
+    {"quote": "Silence your excuses before they quiet your destiny; one decisive hour changes a decade.", "author": "Traditional Proverb", "tags": ("action", "urgency", "discipline", "purpose", "time")},
+    {"quote": "Do not fear the slow pace; fear only standing still while the tide rises.", "author": "Chinese Proverb", "tags": ("patience", "ocean", "sea", "action", "endurance")},
 ]
 
 
@@ -99,8 +117,14 @@ def pick_curated_local_quotes(
     description: str = "",
     avoid_quotes: Optional[List[str]] = None,
     max_quotes: int = 12,
+    target_duration: Optional[int] = None,
 ) -> List[Dict[str, str]]:
-    """Select diverse, theme-matched real quotes locally without external calls."""
+    """Select diverse, theme- and duration-matched real quotes locally without external calls."""
+    from app.services.story_pacing import build_reel_story_blueprint
+
+    blueprint = build_reel_story_blueprint(target_duration, reel_format="quote_reel", enable_voice=False)
+    q_min, q_max = blueprint.quote_word_min, blueprint.quote_word_max
+
     avoid_norms = [_norm(q) for q in (avoid_quotes or []) if _norm(q)]
     raw_terms = set(re.findall(r"[a-z]{3,}", f"{topic} {description}".lower()))
     expanded = set(raw_terms)
@@ -117,8 +141,17 @@ def pick_curated_local_quotes(
         q_words = set(re.findall(r"[a-z]{3,}", q_text.lower()))
         tag_hits = len(tags & expanded)
         word_hits = len(q_words & expanded)
-        # Keep topic match dominant while jittering slightly so consecutive runs pick fresh quotes.
-        score = (tag_hits * 3.0) + (word_hits * 2.0) + random.uniform(0.0, 2.2)
+        wc = len(q_text.split())
+        if q_min <= wc <= q_max:
+            length_bonus = 2.5
+        elif blueprint.tier == "micro" and wc > q_max + 4:
+            length_bonus = -3.0
+        elif blueprint.tier in ("standard_arc", "extended_arc") and wc < q_min:
+            length_bonus = -1.0
+        else:
+            length_bonus = 0.0
+        # Keep topic match + duration fit dominant while jittering slightly for fresh variety.
+        score = (tag_hits * 3.0) + (word_hits * 2.0) + length_bonus + random.uniform(0.0, 2.2)
         scored.append((score, {
             "quote": q_text,
             "author": str(entry["author"]),

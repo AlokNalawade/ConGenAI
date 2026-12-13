@@ -115,6 +115,14 @@ Return ONLY valid JSON matching this schema:
                 actionable_improvements=["Sharpen first 5 words", "Ensure end CTA poses an explicit engagement question"] if overall < 7.0 else [],
             )
 
-        user_prompt = f"Title: {title}\nHook: {hook}\nTarget Duration: {target_duration}s\nFull Script:\n{script_text}"
+        from app.services.story_pacing import build_reel_story_blueprint
+
+        blueprint = build_reel_story_blueprint(target_duration, reel_format="standard")
+        user_prompt = (
+            f"Title: {title}\nHook: {hook}\n"
+            f"Target Duration: {target_duration}s ({blueprint.target_clips} scenes, target {blueprint.word_min}-{blueprint.word_max} words)\n"
+            f"Size-Specific Rubric: {blueprint.viral_eval_directive}\n"
+            f"Full Script:\n{script_text}"
+        )
         raw_res = await self.run(self.SYSTEM_PROMPT, user_prompt, json_mode=True)
         return validate_ai_response(raw_res, ViralScoreBreakdown)

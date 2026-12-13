@@ -815,6 +815,7 @@ class ContentPipeline:
                         ctx.description,
                         avoid_quotes=ctx.recent_quotes,
                         max_quotes=12,
+                        target_duration=ctx.target_duration,
                     )
                 ctx.quotes_fetched = True
             for qh in ctx.candidate_quotes[:8]:
@@ -1010,6 +1011,7 @@ class ContentPipeline:
                         ctx.description,
                         avoid_quotes=recent_quotes,
                         max_quotes=12,
+                        target_duration=ctx.target_duration,
                     )
                 ctx.candidate_quotes = list(candidate_quotes)
                 ctx.quotes_fetched = True
@@ -1157,6 +1159,7 @@ class ContentPipeline:
                     editorial_guidelines=editorial_guidelines,
                 )
 
+                target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
                 from app.core.config import settings
                 if (
                     len(scene_plan.scenes) > 1
@@ -1176,10 +1179,10 @@ class ContentPipeline:
                         topic=ctx.title,
                         description=ctx.description,
                         visual_style=resolved_style,
+                        target_duration=target_dur,
                     )
 
         # Fail before media generation when the storyboard lacks consistency or coherent story arc.
-        target_dur = ctx.target_duration or (ctx.script.estimated_duration if ctx.script else None)
         scene_plan.validate_consistency(target_duration=target_dur)
         scene_plan.validate_story_structure()
         ctx.scene_plan = scene_plan

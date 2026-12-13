@@ -113,9 +113,14 @@ Return ONLY JSON:
         return plan
 
     async def direct(self, scene_plan, script_data: dict, topic: str,
-                     description: str = "", visual_style: str = ""):
+                     description: str = "", visual_style: str = "",
+                     target_duration: int | None = None):
         if len(scene_plan.scenes) < 2:
             return scene_plan
+        from app.services.story_pacing import build_reel_story_blueprint
+
+        inferred_dur = target_duration or max(5, int(round(sum(float(s.duration or 5.0) for s in scene_plan.scenes))))
+        blueprint = build_reel_story_blueprint(inferred_dur, reel_format="standard")
         original = [
             {"scene_number":s.scene_number,"duration":s.duration,"narration":s.narration,
              "visual_description":s.visual_description,"visual_prompt":s.visual_prompt,
@@ -124,11 +129,13 @@ Return ONLY JSON:
             for s in sorted(scene_plan.scenes,key=lambda s:s.scene_number)
         ]
         request={"topic":topic,"creative_brief":description,"visual_style":visual_style,
+                 "story_scope":blueprint.tier,"target_duration_seconds":blueprint.target_duration,
                  "script":script_data,"scene_plan":{"story_arc":scene_plan.story_arc,"scenes":original}}
         last_error=None
         for _ in range(2):
             prompt=("Direct this complete storyboard. Preserve all narration/timing. Return exactly one entry per scene. "
-                    "Copy scene N state_after verbatim into scene N+1 state_before. Resolve the story in the final scene.\n\n"
+                    "Copy scene N state_after verbatim into scene N+1 state_before. Resolve the story in the final scene.\n"
+                    f"Reel Pacing Target: {blueprint.director_directive}\n\n"
                     +json.dumps(request,ensure_ascii=False))
             if last_error:
                 prompt += "\n\nPrevious response rejected: "+last_error+". Return a corrected full JSON."

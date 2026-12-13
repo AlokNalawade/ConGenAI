@@ -113,31 +113,49 @@ Return ONLY valid JSON with this structure:
         target_duration: Optional[int] = None,
         editorial_guidelines: Optional[str] = None,
     ) -> ScenePlan:
+        from app.services.story_pacing import build_reel_story_blueprint
+
         await log_manager.broadcast("Breaking script down into video scenes...", agent="SceneAgent")
         is_vertical = str(platform or "Shorts").lower() in {"shorts", "reels", "tiktok"}
         orientation = "vertical 9:16 portrait framing (keep main subject centered)" if is_vertical else "horizontal 16:9 widescreen framing"
         style_hint = f" Visual style direction: {visual_style}." if visual_style else ""
         if target_duration and target_duration > 0:
-            est_scenes = max(1, math.ceil(float(target_duration) / 5.0))
+            blueprint = build_reel_story_blueprint(target_duration, reel_format=reel_format)
+            est_scenes = blueprint.target_clips
             if reel_format == "quote_reel":
+                if est_scenes >= 3:
+                    quote_overlay_rule = (
+                        f"PROGRESSIVE QUOTE STORYTELLING ({est_scenes} clips · DO NOT LEAVE MIDDLE CLIPS BLANK): "
+                        "Distribute the tension across EVERY scene's 'onscreen_text' as crisp uppercase micro-beats (Scene 1 poses the opening clause/tension, "
+                        "middle escalation scenes deliver 2-5 word escalating truths/struggle lines building momentum, and the final scene delivers the culminating quote punchline + '\\n— Author' if provided). "
+                        "NEVER put 'Save this.' or 'Follow' in onscreen_text."
+                    )
+                else:
+                    quote_overlay_rule = (
+                        "Keep 'onscreen_text' strictly limited to clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if 2 scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene). "
+                        "If Script Data includes an author line (e.g. '— Author'), preserve '\\n— Author' as the final line of the last scene's 'onscreen_text' — NEVER put 'Save this.' or 'Follow' in onscreen_text."
+                    )
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
                     f"REEL FORMAT: QUOTE REEL — STRICT TOTAL DURATION: {int(target_duration)}s (EXACTLY {est_scenes} dynamic dramatic visual scene(s), up to 5.0s per scene).",
-                    "Keep 'onscreen_text' strictly limited to clean uppercase quote lines (if 1 scene: 'Line 1\\nLine 2'; if multiple scenes: put whole Line 1 in Scene 1 and whole Line 2 punchline in the final scene). If Script Data includes an author line (e.g. '— Author'), preserve '\\n— Author' as the final line of the last scene's 'onscreen_text' — NEVER put 'Save this.' or 'Follow' in onscreen_text.",
+                    quote_overlay_rule,
+                    blueprint.scene_directive,
                     "Set each scene's 'narration' cleanly across the quote words so script coverage holds.",
-                    "VISUAL-TO-QUOTE COHESION & MODEL CLARITY (CRITICAL): Design visual_prompt with ONE simple realistic person in clear natural or warm key lighting directly dramatizing the quote (Scene 1: effort/tension; Scene 2: resolve/steady motion). Keep EXACTLY the same clothing/headwear in Scene 1 and Scene 2 (do NOT add armor/helmets/hoods that vanish in Scene 2), avoid 'crushed black' or 'silhouette' darkness, avoid weapons/swords/steep snow slopes that video models distort or hallucinate, and keep visual_prompt 25-40 simple words with NO text in image.",
+                    "VISUAL-TO-QUOTE COHESION & MODEL CLARITY (CRITICAL): Design visual_prompt with ONE simple realistic person in clear natural or warm key lighting directly dramatizing the quote (progressing from tension/effort to resolve/steady motion). Keep EXACTLY the same clothing/headwear across all scenes, avoid 'crushed black' or 'silhouette' darkness, avoid weapons/swords/steep snow slopes that video models distort or hallucinate, and keep visual_prompt 25-40 simple words with NO text in image.",
                 ]
             elif target_duration <= 5:
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
                     f"STRICT TARGET DURATION OVERRIDE: {int(target_duration)}.0 SECONDS TOTAL.",
                     f"Return EXACTLY 1 scene with \"duration\": {float(target_duration):.1f}, containing all narration from the script cleanly.",
+                    blueprint.scene_directive,
                 ]
             else:
                 context_lines = [
                     f"Target Platform: {platform} ({orientation}).{style_hint}",
                     f"STRICT TARGET DURATION OVERRIDE: {int(target_duration)}.0 SECONDS TOTAL (overrides default 6-10 scene count).",
                     f"Return EXACTLY {est_scenes} scene(s), no more and no fewer, each no longer than 5.0 seconds, whose durations sum cleanly to {float(target_duration):.1f} seconds. Do not add cutaway or filler scenes.",
+                    blueprint.scene_directive,
                 ]
         elif reel_format == "quote_reel":
             context_lines = [

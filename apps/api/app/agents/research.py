@@ -78,10 +78,16 @@ Return ONLY valid JSON with the following structure:
         visual_style_pack: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Research trending topics inspired by saved reference channels and return `count` distinct video briefs."""
+        from app.services.story_pacing import build_reel_story_blueprint
+
         target_count = max(1, min(50, int(count)))
         dur_secs = int(target_duration) if (target_duration and int(target_duration) > 0) else None
-        max_clips = max(1, math.ceil(dur_secs / 5.0)) if dur_secs else 6
         is_quote_reel = str(content_type or "").strip().lower() in {"quote reel", "quote_reel"} or (dur_secs is not None and dur_secs <= 12)
+        blueprint = build_reel_story_blueprint(
+            dur_secs or (10 if is_quote_reel else 30),
+            reel_format=("quote_reel" if is_quote_reel else "standard"),
+        )
+        max_clips = blueprint.target_clips
         await log_manager.broadcast(
             f"🔎 ResearchAgent analyzing reference channels & current trends for '{channel_name}' ({target_count} videos)...",
             agent="ResearchAgent",
@@ -89,17 +95,16 @@ Return ONLY valid JSON with the following structure:
 
         if is_quote_reel:
             format_rule = (
-                f"4. FORMAT & DURATION LOCK ({dur_secs or 10}s Quote/Atmospheric Reel, {max_clips} continuous clip(s), ZERO voiceover): "
-                "Each 'description' MUST describe 1-2 simple, well-lit, realistic human athletic or everyday discipline scenes "
-                "(e.g. runner on morning bridge, boxer training in warm gym lighting, swimmer in clear pool, hiker walking a misty ridge trail, "
-                "craftsman working at a bench). NEVER pitch medieval knights/swords/plate armor (which morph in video models), "
-                "near-vertical snow slopes (which render snowboarders), 'crushed black' or pitch-dark silhouettes, static empty chairs/candles, "
-                "spoken dialogue, multi-cut skits, or red X stamps.\n"
+                f"4. FORMAT & DURATION LOCK ({blueprint.target_duration}s Quote/Atmospheric Reel · tier={blueprint.tier}, {max_clips} continuous clip(s), ZERO voiceover): "
+                "Each 'description' MUST match that runtime scope (for 1-2 clips: 1-2 concrete visual discipline moments; for 3+ clips: a clear beginning->escalation->climax human discipline progression) "
+                "using simple, well-lit realistic human scenes (e.g. runner on morning bridge, boxer training in warm gym lighting, swimmer in clear pool, hiker on a misty trail, craftsman at a bench). "
+                "NEVER pitch medieval knights/armor, steep snow slopes, pitch-dark silhouettes, static empty candles, multi-cut skits, or red X stamps.\n"
             )
         else:
             format_rule = (
-                f"4. FORMAT & DURATION LOCK ({dur_secs or 30}s max, ~{max_clips} clips up to 5s each, visual_style='{visual_style_pack or 'auto'}'): "
-                "Keep each 'description' cleanly filmable within that runtime without rapid-fire multi-cut skits or overlaid UI stamps.\n"
+                f"4. FORMAT & DURATION LOCK ({blueprint.target_duration}s · tier={blueprint.tier}, ~{max_clips} clips up to 5s each, visual_style='{visual_style_pack or 'auto'}'): "
+                f"{blueprint.strategy_directive} "
+                "Tailor each concept's 'description' to match this exact story depth—tight 1-turn punch for <=15s, full cause-and-effect + midpoint turn for 30s-60s+.\n"
             )
 
         system_prompt = (

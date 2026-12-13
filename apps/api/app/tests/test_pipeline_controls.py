@@ -1083,3 +1083,71 @@ async def test_channel_audio_text_metadata_inheritance_and_hydration(monkeypatch
         ContentPipeline._resolve_scene_display_text(ctx, {"onscreen_text": None, "narration": None}, is_first_scene=True)
         == "Discipline is choosing the harder right."
     )
+
+
+def test_story_pacing_blueprint_scales_by_reel_size():
+    from app.services.story_pacing import build_reel_story_blueprint
+
+    b5 = build_reel_story_blueprint(5)
+    b10 = build_reel_story_blueprint(10)
+    b15 = build_reel_story_blueprint(15)
+    b30 = build_reel_story_blueprint(30)
+    b60 = build_reel_story_blueprint(60)
+
+    assert b5.tier == "micro" and b5.target_clips == 1 and b5.beat_sequence == ["hook"]
+    assert b10.tier == "compact" and b10.target_clips == 2 and b10.beat_sequence == ["hook", "payoff"]
+    assert b15.tier == "punch_arc" and b15.target_clips == 3 and b15.beat_sequence == ["hook", "escalation", "payoff"]
+    assert b30.tier == "standard_arc" and b30.target_clips == 6
+    assert b60.tier == "extended_arc" and b60.target_clips == 12
+    assert b60.midpoint_scene == 7
+    assert "MIDPOINT" in b60.strategy_directive
+    assert "MIDPOINT TURN" in b60.scene_directive
+    assert b5.word_max < b15.word_min < b30.word_min < b60.word_min
+    assert b5.quote_word_max <= b60.quote_word_max
+
+
+@pytest.mark.asyncio
+async def test_quote_bank_and_agents_scale_with_reel_duration():
+    from app.agents.strategy import StrategyAgent
+    from app.services.quote_bank import pick_curated_local_quotes
+
+    short_quotes = pick_curated_local_quotes("Discipline & Focus", target_duration=5, max_quotes=5)
+    long_quotes = pick_curated_local_quotes("Discipline & Focus", target_duration=45, max_quotes=5)
+    assert len(short_quotes) == 5 and len(long_quotes) == 5
+    assert any(len(q["quote"].split()) <= 12 for q in short_quotes)
+
+    strat = StrategyAgent(model="qwen3.8:27b")
+    with patch.object(
+        strat,
+        "run",
+        new_callable=AsyncMock,
+        return_value={
+            "content_angle": "Escalating mastery",
+            "target_audience_analysis": "Builders",
+            "hook_strategy": "Visual contrast",
+            "format_guidelines": ["Show clear progression"],
+        },
+    ) as mock_strat_run:
+        await strat.develop_strategy("Why Empires Collapse", {"summary": "Logistics"}, target_duration=45)
+    strat_prompt = mock_strat_run.call_args.args[1]
+    assert "EXTENDED MULTI-ACT VIRAL STORY" in strat_prompt
+    assert "MIDPOINT REVERSAL" in strat_prompt
+
+    scene_agent = SceneAgent(model="qwen3.8:27b")
+    three_scene_quote = {
+        "scenes": [
+            {"scene_number": 1, "duration": 5.0, "narration": "Silence builds", "visual_description": "A", "visual_prompt": "Runner on misty bridge", "onscreen_text": "SILENCE BUILDS"},
+            {"scene_number": 2, "duration": 5.0, "narration": "what noise", "visual_description": "B", "visual_prompt": "Same runner climbing stairs", "onscreen_text": "NO SHORTCUTS"},
+            {"scene_number": 3, "duration": 5.0, "narration": "cannot break.", "visual_description": "C", "visual_prompt": "Same runner reaching summit light", "onscreen_text": "WHAT NOISE CANNOT BREAK\n— Marcus Aurelius"},
+        ]
+    }
+    with patch.object(scene_agent, "run", new_callable=AsyncMock, return_value=three_scene_quote) as mock_scene_run:
+        await scene_agent.plan_scenes(
+            script_data={"hook": "Silence builds", "body": "what noise cannot break.", "cta": ""},
+            platform="Reels",
+            topic="Discipline Quote",
+            reel_format="quote_reel",
+            target_duration=15,
+        )
+    scene_prompt = mock_scene_run.call_args.args[1]
+    assert "PROGRESSIVE QUOTE STORYTELLING (3 clips" in scene_prompt

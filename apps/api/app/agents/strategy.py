@@ -37,6 +37,7 @@ Return ONLY valid JSON with the following structure:
     ) -> StrategyResult:
         import math
 
+        from app.services.story_pacing import build_reel_story_blueprint
         from app.services.visual_dna_service import VisualDNAService
 
         await log_manager.broadcast(f"Developing content strategy for topic '{topic}' on {platform}...", agent="StrategyAgent")
@@ -46,12 +47,14 @@ Return ONLY valid JSON with the following structure:
                 f"\nLITERAL VISUAL SUBJECT LOCK: The creator asked for a visual depiction of '{topic}'.\n"
                 "- Depict that exact subject, era, and scene faithfully from frame 1. NEVER contradict, debunk, swap vehicles/characters, or turn it into a trivia twist.\n"
             )
+        blueprint = build_reel_story_blueprint(target_duration, reel_format=reel_format)
         if target_duration and target_duration > 0:
-            est_scenes = max(1, math.ceil(target_duration / 5.0))
             directives += (
-                f"\nTARGET DURATION CONSTRAINT: {target_duration} SECONDS (~{est_scenes} visual scene(s) max, up to 5s each).\n"
-                f"- Plan an ultra-focused single-beat or {est_scenes}-beat arc that lands cleanly within {target_duration} seconds.\n"
+                f"\nTARGET DURATION CONSTRAINT: {target_duration} SECONDS (~{blueprint.target_clips} visual scene(s) max, up to 5s each).\n"
+                f"{blueprint.strategy_directive}\n"
             )
+        else:
+            directives += f"\n{blueprint.strategy_directive}\n"
         if reel_format == "quote_reel":
             directives += (
                 "\nREEL FORMAT: TIMELESS QUOTE REEL (TEXT-ONLY OVER CINEMATIC VISUALS)\n"
