@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Content Factory</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="index.css?v=2.0.0">
+    <link rel="stylesheet" href="index.css?v=2.1.0">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
 </head>
 <body>
@@ -130,7 +130,7 @@
 
             <!-- TAB: EDITORIAL STUDIO VIEW (Descript-style) -->
             <div class="dashboard-content" id="view-studio" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h2 class="section-title" style="margin-bottom: 4px;"><i class="ri-movie-2-line" style="color: #6c5ce7;"></i> Editorial Studio</h2>
                         <p style="color: var(--text-muted); font-size: 14px;">Creator-centric timeline, viral potential scoring, multi-platform adaptation, and composition templates.</p>
@@ -267,7 +267,7 @@
 
             <!-- TAB 2: IDEAS LIBRARY VIEW -->
             <div class="dashboard-content" id="view-ideas" style="display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h2 class="section-title" style="margin-bottom: 4px;">Content Ideas Library</h2>
                         <p style="color: var(--text-muted); font-size: 14px;">Manage and convert your content concepts into automated videos.</p>
@@ -430,7 +430,7 @@
     <!-- Modals -->
     <!-- New Idea Modal -->
     <div class="modal-overlay" id="ideaModal">
-        <div class="modal glass">
+        <div class="modal glass" style="max-width: 680px;">
             <div class="modal-header">
                 <h2>Create New Idea</h2>
                 <button class="close-btn" onclick="toggleModal('ideaModal')"><i class="ri-close-line"></i></button>
@@ -791,7 +791,7 @@
 
     <!-- Channel Create / Edit Modal -->
     <div class="modal-overlay" id="channelModal">
-        <div class="modal glass" style="max-width: 620px;">
+        <div class="modal glass" style="max-width: 680px;">
             <div class="modal-header">
                 <h2 id="channelModalTitle">Create Channel Stream</h2>
                 <button class="close-btn" onclick="toggleModal('channelModal')"><i class="ri-close-line"></i></button>
