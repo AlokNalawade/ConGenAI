@@ -328,5 +328,7 @@ async def collect_quotes(
             "url": entry["url"],
         }))
 
+    from app.services.quote_bank import diversify_quotes_by_author
+
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [item for _, item in scored[:max_quotes]]
+    return diversify_quotes_by_author([item for _, item in scored], max_quotes)

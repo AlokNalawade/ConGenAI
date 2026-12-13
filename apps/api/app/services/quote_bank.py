@@ -170,6 +170,27 @@ def _norm(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
 
 
+def diversify_quotes_by_author(items: List[Dict[str, str]], limit: int) -> List[Dict[str, str]]:
+    """Prefer one quote per unique author first before allowing multiple quotes from the same author."""
+    chosen: List[Dict[str, str]] = []
+    seen_authors: set[str] = set()
+    deferred: List[Dict[str, str]] = []
+    for item in items:
+        author_key = _norm(item.get("author") or "")
+        if author_key and author_key not in seen_authors:
+            seen_authors.add(author_key)
+            chosen.append(item)
+            if len(chosen) >= limit:
+                return chosen
+        else:
+            deferred.append(item)
+    for item in deferred:
+        chosen.append(item)
+        if len(chosen) >= limit:
+            break
+    return chosen[:limit]
+
+
 def pick_curated_local_quotes(
     topic: str,
     description: str = "",
@@ -218,4 +239,4 @@ def pick_curated_local_quotes(
         }))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [item for _, item in scored[:max_quotes]]
+    return diversify_quotes_by_author([item for _, item in scored], max_quotes)

@@ -1167,6 +1167,10 @@ def test_quote_bank_covers_historians_leaders_sages_entrepreneurs_movies():
         assert len(quotes) == 5
         assert all(q["quote"] and q["author"] for q in quotes)
 
+    diverse_25 = pick_curated_local_quotes("Motivation Stoic Leaders", target_duration=10, max_quotes=25)
+    distinct_authors = {q["author"].strip().lower() for q in diverse_25 if q.get("author")}
+    assert len(diverse_25) == 25 and len(distinct_authors) >= 20
+
 
 @pytest.mark.asyncio
 async def test_motivation_entertainment_text_only_channel_uses_real_quotes(monkeypatch):

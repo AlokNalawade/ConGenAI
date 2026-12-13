@@ -248,22 +248,41 @@ Return ONLY valid JSON with the following structure:
                 if q.get("quote")
             }
             used_norms: set[str] = set()
+            used_authors: set[str] = set()
             for pos, item in enumerate(collected):
                 item["avoid_overlap_with"] = [t for j, t in enumerate(batch_titles) if j != pos][:10]
                 chosen_q = valid_map.get(str(item.get("selected_quote") or "").strip().lower())
                 if chosen_q:
                     norm_q = chosen_q["quote"].strip().lower()
-                    if norm_q in used_norms:
+                    auth_k = str(chosen_q.get("author") or "").strip().lower()
+                    if norm_q in used_norms or (auth_k and auth_k in used_authors and any(
+                        str(q.get("author") or "").strip().lower() not in used_authors
+                        and str(q.get("quote") or "").strip().lower() not in used_norms
+                        for q in available_quotes
+                    )):
                         chosen_q = None
                     else:
                         used_norms.add(norm_q)
+                        if auth_k:
+                            used_authors.add(auth_k)
                 if not chosen_q:
                     chosen_q = next(
+                        (
+                            q for q in available_quotes
+                            if q.get("quote")
+                            and q["quote"].strip().lower() not in used_norms
+                            and str(q.get("author") or "").strip().lower() not in used_authors
+                        ),
+                        None,
+                    ) or next(
                         (q for q in available_quotes if q.get("quote") and q["quote"].strip().lower() not in used_norms),
                         available_quotes[pos % len(available_quotes)],
                     )
                     if chosen_q and chosen_q.get("quote"):
                         used_norms.add(chosen_q["quote"].strip().lower())
+                        auth_k = str(chosen_q.get("author") or "").strip().lower()
+                        if auth_k:
+                            used_authors.add(auth_k)
                 if chosen_q:
                     item["selected_quote"] = str(chosen_q.get("quote") or "").strip()
                     item["selected_author"] = str(chosen_q.get("author") or "").strip()

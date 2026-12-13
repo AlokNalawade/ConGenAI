@@ -33,7 +33,7 @@ from app.models.schemas import (
     ChannelUpdate,
     ReferenceChannelItem,
 )
-from app.services.quote_bank import pick_curated_local_quotes
+from app.services.quote_bank import diversify_quotes_by_author, pick_curated_local_quotes
 from app.services.research_collector import collect_grounded_facts, collect_quotes
 from app.workflows.task_queue import enqueue_pipeline_job
 from app.workflows.workflow_state import WorkflowState
@@ -405,12 +405,14 @@ async def generate_channel_batch(
                 interleaved.append(local_q[idx])
             if idx < len(online_q):
                 interleaved.append(online_q[idx])
+        deduped_pool: List[Dict[str, str]] = []
         for q_item in interleaved:
             qt = str(q_item.get("quote") or "").strip()
             qn = " ".join(re.findall(r"[a-z0-9]+", qt.lower()))
             if qt and qn and qn not in seen_q_norms:
                 seen_q_norms.add(qn)
-                batch_quotes.append(q_item)
+                deduped_pool.append(q_item)
+        batch_quotes = diversify_quotes_by_author(deduped_pool, quote_target)
 
     research_model = (req.model_overrides or {}).get("research") or compute_config.llm.model
     agent = ResearchAgent(model=research_model)
