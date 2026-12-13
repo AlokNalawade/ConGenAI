@@ -1301,3 +1301,30 @@ async def test_social_caption_generation_and_api_exposure(tmp_path, monkeypatch)
         assert c_resp.status_code == 200
         assert "Fortune favors the bold." in c_resp.json()["social_caption"]
         await client.delete(f"/api/v1/content/{cid}")
+
+
+def test_quote_author_with_parentheses_and_kinetic_style_are_smaller_and_italic(tmp_path):
+    from app.services.kinetic_subtitle_service import KineticSubtitleService
+
+    ass_min = tmp_path / "min_paren_author.ass"
+    KineticSubtitleService.generate_minimal_quote_ass(
+        "PERHAPS HE IS BUSY FIGHTING WITH HIS SELF\n— Ali ibn Abi Talib (R.A)",
+        5.0,
+        str(ass_min),
+        brand_handle="@monkandmuscle",
+    )
+    min_txt = ass_min.read_text(encoding="utf-8")
+    assert "Style: Quote,Georgia,36," in min_txt
+    assert "Style: QuoteAuthor,Georgia,22," in min_txt
+    assert r"{\rQuoteAuthor}— Ali Ibn Abi Talib (R.A)" in min_txt
+
+    ass_kin = tmp_path / "kin_author.ass"
+    KineticSubtitleService.generate_kinetic_ass(
+        "Why do we fall? So we can learn to pick ourselves up.\n— Alfred Pennyworth (Batman Begins)",
+        5.0,
+        str(ass_kin),
+    )
+    kin_txt = ass_kin.read_text(encoding="utf-8")
+    assert "Style: Default,Inter-Bold,52," in kin_txt
+    assert "Style: QuoteAuthor,Georgia,28," in kin_txt
+    assert ",QuoteAuthor,,0,0,0,,— Alfred Pennyworth" in kin_txt

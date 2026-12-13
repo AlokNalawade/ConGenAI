@@ -55,6 +55,10 @@ class KineticSubtitleService:
         "Style: Handle,Inter,20,&H45FFFFFF,&H00000000,&H99000000,&H00000000,"
         "0,0,0,0,100,100,6,0,1,1,1,2,40,40,125,1"
     )
+    _KINETIC_AUTHOR_STYLE_LINE = (
+        "Style: QuoteAuthor,Georgia,28,&H00D4D4D8,&H00000000,&H99000000,&H99000000,"
+        "0,1,0,0,100,100,1.5,0,1,1.5,1.2,2,40,40,285,1"
+    )
 
     @classmethod
     def _build_brand_handle_line(cls, brand_handle: Optional[str], duration: float) -> Optional[str]:
@@ -94,50 +98,59 @@ class KineticSubtitleService:
         highlight_color: str = "&H0000FFFF",
         main_color: str = "&H00FFFFFF",
     ) -> tuple[list[str], list[SoundCue], int]:
-        words = (text or "").split()
-        if not words:
+        quote_lines, author = cls._split_quote_and_author(text)
+        body_text = " ".join(quote_lines) if quote_lines else ("" if author else (text or ""))
+        words = body_text.split()
+        if not words and not author:
             return [], [], 0
 
-        time_per_word = max(0.1, float(duration)) / len(words)
         sfx_cues: List[SoundCue] = []
         injected_emoji_count = 0
-
-        burst_size = 3
-        chunks = [words[i : i + burst_size] for i in range(0, len(words), burst_size)]
-        if len(chunks) > 1 and len(chunks[-1]) == 1:
-            chunks[-2].extend(chunks.pop())
-
         lines: list[str] = []
-        word_global_index = 0
-        for chunk in chunks:
-            for j, word in enumerate(chunk):
-                start = start_offset + word_global_index * time_per_word
-                end = start_offset + min(duration, (word_global_index + 1) * time_per_word)
 
-                emoji = cls.detect_keyword_emoji(word)
-                if emoji:
-                    injected_emoji_count += 1
-                    sfx_name = KEYWORD_SFX_MAP.get(emoji, "pop")
-                    sfx_cues.append(
-                        SoundCue(
-                            sfx_name=sfx_name,
-                            timestamp=round(start, 2),
-                            triggered_by_word=word,
+        if words:
+            time_per_word = max(0.1, float(duration)) / len(words)
+            burst_size = 3
+            chunks = [words[i : i + burst_size] for i in range(0, len(words), burst_size)]
+            if len(chunks) > 1 and len(chunks[-1]) == 1:
+                chunks[-2].extend(chunks.pop())
+
+            word_global_index = 0
+            for chunk in chunks:
+                for j, word in enumerate(chunk):
+                    start = start_offset + word_global_index * time_per_word
+                    end = start_offset + min(duration, (word_global_index + 1) * time_per_word)
+
+                    emoji = cls.detect_keyword_emoji(word)
+                    if emoji:
+                        injected_emoji_count += 1
+                        sfx_name = KEYWORD_SFX_MAP.get(emoji, "pop")
+                        sfx_cues.append(
+                            SoundCue(
+                                sfx_name=sfx_name,
+                                timestamp=round(start, 2),
+                                triggered_by_word=word,
+                            )
                         )
-                    )
 
-                burst_display = []
-                for k, w in enumerate(chunk):
-                    w_emoji = cls.detect_keyword_emoji(w)
-                    display_w = f"{w_emoji} {w}" if w_emoji else w
-                    if k == j:
-                        burst_display.append(f"{{\\c{highlight_color}}}{display_w}{{\\c{main_color}}}")
-                    else:
-                        burst_display.append(display_w)
+                    burst_display = []
+                    for k, w in enumerate(chunk):
+                        w_emoji = cls.detect_keyword_emoji(w)
+                        display_w = f"{w_emoji} {w}" if w_emoji else w
+                        if k == j:
+                            burst_display.append(f"{{\\c{highlight_color}}}{display_w}{{\\c{main_color}}}")
+                        else:
+                            burst_display.append(display_w)
 
-                line_text = " ".join(burst_display)
-                lines.append(f"Dialogue: 0,{cls._fmt_time(start)},{cls._fmt_time(end)},Default,,0,0,0,,{line_text}")
-                word_global_index += 1
+                    line_text = " ".join(burst_display)
+                    lines.append(f"Dialogue: 0,{cls._fmt_time(start)},{cls._fmt_time(end)},Default,,0,0,0,,{line_text}")
+                    word_global_index += 1
+
+        if author:
+            clean_author = cls._format_author_name(author).replace("{", "(").replace("}", ")")
+            lines.append(
+                f"Dialogue: 0,{cls._fmt_time(start_offset)},{cls._fmt_time(start_offset + duration)},QuoteAuthor,,0,0,0,,— {clean_author}"
+            )
 
         return lines, sfx_cues, injected_emoji_count
 
@@ -178,6 +191,7 @@ PlayResY: 1920
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,4,3,2,40,40,360,1
+{cls._KINETIC_AUTHOR_STYLE_LINE}
 {cls._HANDLE_STYLE_LINE}
 
 [Events]
@@ -236,6 +250,7 @@ PlayResY: 1920
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,Inter-Bold,52,{main_color},&H00000000,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,4,3,2,40,40,360,1
+{cls._KINETIC_AUTHOR_STYLE_LINE}
 {cls._HANDLE_STYLE_LINE}
 
 [Events]
@@ -256,8 +271,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         author: Optional[str] = None
         quote_lines: list[str] = []
 
-        attr_line_re = re.compile(r"^(?:—|–|--|-|~)\s*([A-Za-z][A-Za-z0-9 .,'’-]{1,60})$")
-        inline_attr_re = re.compile(r"^(.*?)\s+(?:—|–|--)\s*([A-Za-z][A-Za-z0-9 .,'’-]{1,50})$")
+        attr_line_re = re.compile(r"^(?:—|–|--|-|~)\s*([A-Za-z][A-Za-z0-9 .,'’()\-]{1,75})$")
+        inline_attr_re = re.compile(r"^(.*?)\s+(?:—|–|--)\s*([A-Za-z][A-Za-z0-9 .,'’()\-]{1,65})$")
 
         for idx, ln in enumerate(raw_lines):
             if idx == len(raw_lines) - 1 and idx >= 1:
@@ -277,14 +292,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     @staticmethod
     def _format_author_name(author: str) -> str:
-        """Render author attribution cleanly in readable Title Case."""
+        """Render author attribution cleanly in readable Title Case while keeping initials/parentheticals."""
         words = [w for w in str(author or "").strip().split() if w]
         formatted = []
         for w in words:
-            if "." in w and len(w) <= 5:
-                formatted.append(w.upper())
+            m = re.match(r"^(\(?)(.*?)(\)?)$", w)
+            prefix, inner, suffix = m.groups() if m else ("", w, "")
+            if "." in inner and len(inner) <= 5:
+                formatted.append(f"{prefix}{inner.upper()}{suffix}")
             else:
-                formatted.append(w.capitalize())
+                formatted.append(f"{prefix}{inner.capitalize()}{suffix}")
         return " ".join(formatted)
 
     @classmethod
