@@ -179,6 +179,7 @@ async def inspect_comfyui_path(comfyui_path: Optional[str] = None) -> Dict[str, 
         "checkpoints": [],
         "unets": [],
         "supports_video": False,
+        "supports_minimax_h3": False,
         "workflow_has_video_output": False,
         "error": None,
     }
@@ -215,6 +216,7 @@ async def inspect_comfyui_path(comfyui_path: Optional[str] = None) -> Dict[str, 
             info["checkpoints"] = discovery["checkpoints"]
             info["unets"] = discovery["unets"]
             info["supports_video"] = discovery["supports_video"]
+            info["supports_minimax_h3"] = discovery["supports_minimax_h3"]
     except Exception as exc:
         info["error"] = (
             f"ComfyUI server not running at {target.base_url} yet"
@@ -232,7 +234,10 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
         "clips": [],
         "single_clips": [],
         "vaes": [],
+        "loras": [],
         "supports_video": False,
+        "has_minimax_h3_node": False,
+        "supports_minimax_h3": False,
     }
     try:
         ckpt_r = await client.get(f"{base_url}/object_info/CheckpointLoaderSimple")
@@ -272,6 +277,19 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
             ]
     except Exception:
         pass
+    try:
+        lora_r = await client.get(f"{base_url}/object_info/LoraLoaderModelOnly")
+        if lora_r.status_code == 200:
+            data = lora_r.json().get("LoraLoaderModelOnly", {})
+            caps["loras"] = _extract_combo_choices(data, "lora_name")
+    except Exception:
+        pass
+    try:
+        h3_r = await client.get(f"{base_url}/object_info/MiniMaxH3ImageToVideo")
+        if h3_r.status_code == 200 and "MiniMaxH3ImageToVideo" in (h3_r.json() or {}):
+            caps["has_minimax_h3_node"] = True
+    except Exception:
+        pass
     for node_name in ("SaveVideo", "VHS_VideoCombine"):
         try:
             vr = await client.get(f"{base_url}/object_info/{node_name}")
@@ -280,6 +298,13 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
                 break
         except Exception:
             pass
+    caps["supports_minimax_h3"] = bool(
+        caps["has_minimax_h3_node"]
+        and caps["supports_video"]
+        and any("minimax_h3" in u.lower() for u in caps["unets"])
+        and any("minimax" in c.lower() or "qwen3vl" in c.lower() for c in caps["single_clips"])
+        and any("minimax_h3_video_vae" in v.lower() for v in caps["vaes"])
+    )
     return caps
 
 
@@ -531,11 +556,138 @@ async def _free_local_vram_before_comfy() -> None:
         pass
 
 
+def snap_minimax_h3_frames(duration_seconds: float, fps: int = 24) -> int:
+    """Snap duration to MiniMax H3's required 17*k + 5 frame grid at 24 fps."""
+    clamped = max(1.0, min(8.0, float(duration_seconds or 5.0)))
+    n = max(5, int(round(clamped * fps)))
+    while (n - 5) % 17 != 0:
+        n += 1
+    return min(175, n)
+
+
+def _build_minimax_h3_video_workflow(
+    caps: Dict[str, Any],
+    prompt: str,
+    width: int,
+    height: int,
+    duration: float,
+    seed: int,
+    uploaded_image_name: Optional[str] = None,
+) -> tuple[Dict[str, Any], str]:
+    """Build a local MiniMax H3 Image-to-Video (8-step Turbo when LoRA present) ComfyUI workflow."""
+    gen_w, gen_h = _snap_comfy_dimensions(width, height)
+    frame_count = snap_minimax_h3_frames(duration, fps=24)
+
+    unets = [u for u in (caps.get("unets") or []) if "minimax_h3" in u.lower()]
+    unet_name = next((u for u in unets if "fl2va" in u.lower()), unets[0] if unets else "")
+    clips = [c for c in (caps.get("single_clips") or []) if "minimax" in c.lower() or "qwen3vl" in c.lower()]
+    clip_name = clips[0] if clips else ""
+    vaes = list(caps.get("vaes") or [])
+    video_vae = next((v for v in vaes if "minimax_h3_video_vae" in v.lower()), "")
+    audio_vae = next((v for v in vaes if "minimax_h3_audio_vae" in v.lower()), "")
+    loras = [l for l in (caps.get("loras") or []) if "minimax_h3_fl2v_turbo" in l.lower()]
+    turbo_lora = loras[0] if loras else None
+
+    if not (unet_name and clip_name and video_vae):
+        raise RuntimeError("ComfyUI MiniMax H3 setup is missing UNET, CLIP, or Video VAE weights.")
+
+    model_ref: list[Any] = ["1", 0]
+    steps = 20
+    workflow: Dict[str, Any] = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "minimax", "device": "default"}},
+        "4": {"class_type": "VAELoader", "inputs": {"vae_name": video_vae}},
+    }
+    if turbo_lora:
+        workflow["2"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["1", 0], "lora_name": turbo_lora, "strength_model": 1.0},
+        }
+        model_ref = ["2", 0]
+        steps = 8
+
+    cond_inputs: Dict[str, Any] = {
+        "clip": ["3", 0],
+        "vae": ["4", 0],
+        "prompt": prompt,
+        "width": gen_w,
+        "height": gen_h,
+        "length": frame_count,
+    }
+    if uploaded_image_name:
+        workflow["6"] = {"class_type": "LoadImage", "inputs": {"image": uploaded_image_name}}
+        cond_inputs["first_frame"] = ["6", 0]
+
+    workflow["7"] = {"class_type": "MiniMaxH3ImageToVideo", "inputs": cond_inputs}
+    workflow["8"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}}
+    workflow["9"] = {
+        "class_type": "BasicScheduler",
+        "inputs": {"model": model_ref, "scheduler": "simple", "steps": steps, "denoise": 1.0},
+    }
+    workflow["10"] = {"class_type": "BasicGuider", "inputs": {"model": model_ref, "conditioning": ["7", 0]}}
+    workflow["11"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": int(seed)}}
+    workflow["12"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {
+            "noise": ["11", 0],
+            "guider": ["10", 0],
+            "sampler": ["8", 0],
+            "sigmas": ["9", 0],
+            "latent_image": ["7", 1],
+        },
+    }
+    workflow["13"] = {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["4", 0]}}
+
+    create_video_inputs: Dict[str, Any] = {"images": ["13", 0], "fps": 24.0}
+    if audio_vae:
+        workflow["5"] = {"class_type": "VAELoader", "inputs": {"vae_name": audio_vae}}
+        workflow["14"] = {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["12", 0], "vae": ["5", 0]}}
+        create_video_inputs["audio"] = ["14", 0]
+
+    workflow["15"] = {"class_type": "CreateVideo", "inputs": create_video_inputs}
+    workflow["16"] = {
+        "class_type": "SaveVideo",
+        "inputs": {"video": ["15", 0], "filename_prefix": "congenai_h3", "format": "mp4", "codec": "h264"},
+    }
+    return workflow, unet_name
+
+
 class ComfyUIService:
     """Async client for executing ComfyUI workflows and saving generated images/videos."""
 
-    def __init__(self, timeout_seconds: float = 300.0):
+    def __init__(self, timeout_seconds: float = 600.0):
         self.timeout_seconds = timeout_seconds
+
+    async def supports_video_generation(self, comfyui_path: Optional[str] = None) -> bool:
+        """Return True if comfyui_path points to a video workflow JSON or a server with MiniMax H3."""
+        if workflow_has_video_output(comfyui_path):
+            return True
+        target = resolve_comfyui_target(comfyui_path)
+        if not target.raw and os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                r = await client.get(f"{target.base_url}/system_stats")
+                if r.status_code != 200:
+                    return False
+                caps = await _discover_server_capabilities(target.base_url, client)
+                return bool(caps.get("supports_minimax_h3"))
+        except Exception:
+            return False
+
+    async def upload_image(self, base_url: str, image_path: str) -> str:
+        """Upload a local image into ComfyUI's input directory and return its server filename."""
+        filename = f"congen_{uuid.uuid4().hex[:10]}{os.path.splitext(image_path)[1] or '.png'}"
+        with open(image_path, "rb") as fh:
+            img_bytes = fh.read()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/upload/image",
+                files={"image": (filename, img_bytes, "image/png")},
+                data={"overwrite": "true"},
+            )
+            resp.raise_for_status()
+            return str((resp.json() or {}).get("name") or filename)
 
     async def ensure_server_ready(
         self,
@@ -772,29 +924,53 @@ class ComfyUIService:
         self,
         prompt: str,
         negative_prompt: str = "",
-        width: int = 704,
-        height: int = 1280,
+        width: int = 768,
+        height: int = 1344,
+        duration: float = 5.0,
         seed: int = 42,
+        image_path: Optional[str] = None,
         comfyui_path: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         free_after: bool = True,
     ) -> Dict[str, Any]:
         target = resolve_comfyui_target(comfyui_path)
-        if target.mode != "workflow" or not target.workflow_json_path:
-            raise ValueError("ComfyUI video rendering requires a video-enabled API workflow .json path.")
         await _free_local_vram_before_comfy()
         base_url = await self.ensure_server_ready(target)
 
-        with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
-            raw_wf = json.load(fh)
-        workflow = _patch_custom_workflow(
-            raw_wf,
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            width=width,
-            height=height,
-            seed=seed,
-        )
+        uploaded_name: Optional[str] = None
+        if image_path and os.path.isfile(image_path):
+            uploaded_name = await self.upload_image(base_url, image_path)
+
+        if target.mode == "workflow" and target.workflow_json_path:
+            with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
+                raw_wf = json.load(fh)
+            workflow = _patch_custom_workflow(
+                raw_wf,
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                width=width,
+                height=height,
+                seed=seed,
+                image_filename=uploaded_name,
+            )
+            model_label = os.path.basename(target.workflow_json_path)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                caps = await _discover_server_capabilities(base_url, client)
+            if not caps.get("supports_minimax_h3"):
+                raise RuntimeError(
+                    "ComfyUI server does not have local MiniMax H3 video models/nodes or a video workflow JSON."
+                )
+            workflow, model_label = _build_minimax_h3_video_workflow(
+                caps=caps,
+                prompt=prompt,
+                width=width,
+                height=height,
+                duration=duration,
+                seed=seed,
+                uploaded_image_name=uploaded_name,
+            )
+
         out_dir = os.path.join(settings.ASSETS_DIR, "videos", "comfyui")
         vid_path = await self._run_workflow_and_download(
             base_url=base_url,
@@ -808,7 +984,7 @@ class ComfyUIService:
         return {
             "path": vid_path,
             "provider": "comfyui",
-            "model": os.path.basename(target.workflow_json_path),
+            "model": model_label,
             "width": width,
             "height": height,
             "seed": seed,

@@ -1420,7 +1420,8 @@ async function testComfyuiPath(inputId, statusId) {
             statusEl.innerText = `❌ ${data.error || 'Configured path not found.'}`;
         } else if (data.server_reachable) {
             const models = [...(data.unets || []), ...(data.checkpoints || [])];
-            const modelInfo = models.length ? `Models: ${models.slice(0, 3).join(', ')}` : 'No checkpoints detected yet';
+            const h3Tag = data.supports_minimax_h3 ? ' · MiniMax H3 Video Ready' : '';
+            const modelInfo = models.length ? `Models: ${models.slice(0, 3).join(', ')}${h3Tag}` : 'No checkpoints detected yet';
             statusEl.style.color = '#00b894';
             statusEl.innerText = `✅ ComfyUI ready at ${data.base_url} (${modelInfo})`;
         } else {

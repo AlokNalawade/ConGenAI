@@ -1716,13 +1716,15 @@ class ContentPipeline:
             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
 
         from app.services.comfyui_service import ComfyUIService, workflow_has_video_output
-        use_comfy_video = bool(ctx.comfyui_path and workflow_has_video_output(ctx.comfyui_path))
-        comfy_service = ComfyUIService() if (use_comfy_video or ctx.comfyui_path) else None
+        comfy_service = ComfyUIService(timeout_seconds=600.0) if ctx.comfyui_path else None
+        use_comfy_video = False
+        if ctx.comfyui_path and comfy_service is not None:
+            use_comfy_video = workflow_has_video_output(ctx.comfyui_path) or await comfy_service.supports_video_generation(ctx.comfyui_path)
 
         try:
             async with self.semaphores.image_gpu:
                 async with self.semaphores.ffmpeg:
-                    async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider=("comfyui" if use_comfy_video else "wan-diffusers"), model=service.model_id, pipeline_run_id=ctx.pipeline_run_id):
+                    async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider=("comfyui" if use_comfy_video else "wan-diffusers"), model=("comfyui-minimax-h3" if use_comfy_video else service.model_id), pipeline_run_id=ctx.pipeline_run_id):
                         if not use_comfy_video and (ctx.comfyui_path or any(ctx.scene_assets[s].get("image_provider") == "comfyui" for s in sorted_scenes)):
                             try:
                                 await ComfyUIService().free_vram(ctx.comfyui_path)
@@ -1801,7 +1803,7 @@ class ContentPipeline:
                                     agent="WanVideoAgent",
                                 )
                             if _is_verbose_dev_logs():
-                                mode_label = "ComfyUI Video" if use_comfy_video else ("Wan 2.2 TI2V (ComfyUI keyframe)" if cond_img_path else "Wan 2.2")
+                                mode_label = "ComfyUI MiniMax H3" if use_comfy_video else ("Wan 2.2 TI2V (ComfyUI keyframe)" if cond_img_path else "Wan 2.2")
                                 await log_manager.broadcast(
                                     f"🎞️ Scene {sc_num}: {mode_label} render starting (style={style_pack.name}, seed={scene_seed}, {aspect_ratio}, dur={min(duration, 5.0):.1f}s)\n"
                                     f"  Raw Visual Prompt: {raw_prompt}\n"
@@ -1821,9 +1823,12 @@ class ContentPipeline:
                                     negative_prompt=neg_prompt,
                                     width=target_size[0],
                                     height=target_size[1],
+                                    duration=min(duration, 6.0),
                                     seed=scene_seed,
+                                    image_path=cond_img_path,
                                     comfyui_path=ctx.comfyui_path,
                                     cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                                    free_after=(idx == total_scenes - 1),
                                 )
                             else:
                                 wan_progress_cb = self._make_wan_step_callback(
@@ -2016,22 +2021,44 @@ class ContentPipeline:
                         db, ctx, rev_pct,
                         f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
                     )
-                    retry_cb = self._make_wan_step_callback(
-                        ctx,
-                        rev_pct,
-                        min(88, rev_pct + 4),
-                        f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
+                    retry_cond_img = (
+                        data.get("image_path")
+                        if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
+                        else None
                     )
-                    retry_result = await service.generate(
-                        prompt=repaired_prompt,
-                        duration=min(max(1.0, float(data.get("duration") or 5.0)), 5.0),
-                        aspect_ratio=aspect_ratio,
-                        seed=retry_seed,
-                        negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
-                        cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
-                        progress_callback=retry_cb,
-                    )
-                    service.unload()
+                    if use_comfy_video and comfy_service is not None:
+                        retry_result = await comfy_service.generate_video(
+                            prompt=repaired_prompt,
+                            negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
+                            width=target_size[0],
+                            height=target_size[1],
+                            duration=min(max(1.0, float(data.get("duration") or 5.0)), 6.0),
+                            seed=retry_seed,
+                            image_path=retry_cond_img,
+                            comfyui_path=ctx.comfyui_path,
+                            cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                            free_after=True,
+                        )
+                    else:
+                        retry_cb = self._make_wan_step_callback(
+                            ctx,
+                            rev_pct,
+                            min(88, rev_pct + 4),
+                            f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
+                        )
+                        retry_gen_kwargs: Dict[str, Any] = {
+                            "prompt": repaired_prompt,
+                            "duration": min(max(1.0, float(data.get("duration") or 5.0)), 5.0),
+                            "aspect_ratio": aspect_ratio,
+                            "seed": retry_seed,
+                            "negative_prompt": dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
+                            "cancel_check": (lambda: is_cancelled_sync(str(ctx.content_id))),
+                            "progress_callback": retry_cb,
+                        }
+                        if retry_cond_img:
+                            retry_gen_kwargs["image_path"] = retry_cond_img
+                        retry_result = await service.generate(**retry_gen_kwargs)
+                        service.unload()
                     raw_retry_vid = retry_result["path"]
                     retry_sfx_path = None
                     if ctx.enable_sfx and not os.getenv("TESTING"):

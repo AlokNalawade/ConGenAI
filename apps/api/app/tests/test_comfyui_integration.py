@@ -17,9 +17,11 @@ from app.main import app
 from app.services.comfyui_service import (
     ComfyUIService,
     _build_default_image_workflow,
+    _build_minimax_h3_video_workflow,
     _patch_custom_workflow,
     inspect_comfyui_path,
     resolve_comfyui_target,
+    snap_minimax_h3_frames,
     workflow_has_video_output,
 )
 from app.services.image_service import ImageService
@@ -321,3 +323,123 @@ async def test_channel_and_idea_comfyui_path_hierarchy_and_check(tmp_path):
             if row:
                 await db.delete(row)
         await db.commit()
+
+
+def test_build_minimax_h3_workflow_and_frame_snapping():
+    assert snap_minimax_h3_frames(3.0) == 73
+    assert snap_minimax_h3_frames(5.0) == 124
+    assert (snap_minimax_h3_frames(4.0) - 5) % 17 == 0
+
+    caps = {
+        "unets": ["minimax_h3_fl2va_pruned_int8_convrot.safetensors", "z_image_turbo_bf16.safetensors"],
+        "single_clips": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen_3_4b.safetensors"],
+        "vaes": ["ae.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"],
+        "loras": ["minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"],
+    }
+    wf, model_name = _build_minimax_h3_video_workflow(
+        caps=caps,
+        prompt="Two BJJ athletes executing controlled hip escape",
+        width=1080,
+        height=1920,
+        duration=5.0,
+        seed=55,
+        uploaded_image_name="bjj_keyframe.png",
+    )
+    assert model_name == "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+    assert wf["2"]["class_type"] == "LoraLoaderModelOnly"
+    assert wf["9"]["inputs"]["steps"] == 8
+    assert wf["6"]["inputs"]["image"] == "bjj_keyframe.png"
+    assert wf["7"]["inputs"]["width"] == 768
+    assert wf["7"]["inputs"]["height"] == 1344
+    assert wf["7"]["inputs"]["length"] == 124
+    assert wf["16"]["class_type"] == "SaveVideo"
+
+
+@pytest.mark.asyncio
+async def test_comfyui_generate_video_minimax_h3_end_to_end(tmp_path, monkeypatch):
+    from app.core.config import Settings
+    monkeypatch.setattr(Settings, "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    keyframe = tmp_path / "keyframe.jpg"
+    Image.new("RGB", (64, 64), color=(150, 100, 60)).save(keyframe, format="JPEG")
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200
+
+    class FakeResp:
+        def __init__(self, status_code=200, json_data=None, content=b""):
+            self.status_code = status_code
+            self._json = json_data
+            self.content = content
+            self.text = json.dumps(json_data) if json_data is not None else ""
+
+        def json(self):
+            return self._json
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/system_stats"):
+                return FakeResp(200, {"system": {"os": "win32"}})
+            if "/object_info/UNETLoader" in url:
+                return FakeResp(200, {"UNETLoader": {"input": {"required": {"unet_name": [["minimax_h3_fl2va_pruned_int8_convrot.safetensors"]]}}}})
+            if "/object_info/CLIPLoader" in url:
+                return FakeResp(200, {"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]]}}}})
+            if "/object_info/VAELoader" in url:
+                return FakeResp(200, {"VAELoader": {"input": {"required": {"vae_name": [["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"]]}}}})
+            if "/object_info/LoraLoaderModelOnly" in url:
+                return FakeResp(200, {"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"]]}}}})
+            if "/object_info/MiniMaxH3ImageToVideo" in url:
+                return FakeResp(200, {"MiniMaxH3ImageToVideo": {"input": {"required": {}}}})
+            if "/object_info/SaveVideo" in url:
+                return FakeResp(200, {"SaveVideo": {"input": {"required": {}}}})
+            if "/object_info/" in url:
+                return FakeResp(200, {})
+            if "/history/h3-prompt-1" in url:
+                return FakeResp(200, {
+                    "h3-prompt-1": {
+                        "status": {"status_str": "success"},
+                        "outputs": {"16": {"images": [{"filename": "congenai_h3_00001.mp4", "subfolder": "", "type": "output"}]}},
+                    }
+                })
+            if "/view?" in url:
+                return FakeResp(200, content=fake_mp4)
+            return FakeResp(404, {})
+
+        async def post(self, url, json=None, files=None, data=None, **kwargs):
+            if url.endswith("/upload/image"):
+                return FakeResp(200, {"name": "uploaded_kf.jpg"})
+            if url.endswith("/prompt"):
+                assert json["prompt"]["7"]["class_type"] == "MiniMaxH3ImageToVideo"
+                assert json["prompt"]["6"]["inputs"]["image"] == "uploaded_kf.jpg"
+                return FakeResp(200, {"prompt_id": "h3-prompt-1"})
+            if url.endswith("/free"):
+                return FakeResp(200, {})
+            return FakeResp(404, {})
+
+    with patch("app.services.comfyui_service.httpx.AsyncClient", FakeClient):
+        svc = ComfyUIService()
+        assert await svc.supports_video_generation("http://127.0.0.1:8188") is True
+        res = await svc.generate_video(
+            prompt="BJJ hip escape",
+            width=1080,
+            height=1920,
+            duration=5.0,
+            seed=99,
+            image_path=str(keyframe),
+            comfyui_path="http://127.0.0.1:8188",
+        )
+
+    assert res["provider"] == "comfyui"
+    assert res["model"] == "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+    assert res["path"].endswith(".mp4")
