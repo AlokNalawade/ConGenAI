@@ -10,7 +10,7 @@ from app.models.ai_contracts import ScenePlan, validate_ai_response
 class SceneAgent(BaseAgent):
     SYSTEM_PROMPT = """
 You are a Cinematographer & Scene Planner for AI-generated short-form videos (supporting both animated explainers and realistic live-action films).
-Break down the provided script (hook + body + cta) into the exact number of scenes specified by the target-duration instructions. When no target duration is supplied, choose only as many scenes as the story needs (normally 3 to 8); never pad the storyboard with decorative shots. Each generated clip should be one coherent action, normally 3.5 to 5.0 seconds. The Core Topic and User Creative Brief are binding constraints. Every scene must depict the exact subject, entity, process, place, or event named in its own narration. Do not substitute a generic technology, science, business, or cinematic visual.
+Break down the provided script (hook + body + cta) into the exact number of scenes specified by the target-duration instructions. When no target duration is supplied, choose only as many scenes as the story needs (normally 3 to 10); never pad the storyboard with decorative shots. Each generated clip should be one coherent action, normally 3.5 to 5.0 seconds. The Core Topic and User Creative Brief are binding constraints. Every scene must depict the exact subject, entity, process, place, or event named in its own narration. Do not substitute a generic technology, science, business, or cinematic visual.
 
 STORY ARC & CONTINUITY RULES:
 - Build one complete micro-story: hook, context, escalation, payoff, and (when useful) close. Every scene must advance the same central question or objective; do not create a sequence of unrelated topic illustrations.
@@ -29,8 +29,8 @@ NARRATION & CONSISTENCY RULES:
 
 Each "visual_prompt" will be sent directly to a text-to-video diffusion model (Wan 2.2), so write every visual_prompt following these rules. Before returning, verify scene-by-scene that the visual_description and visual_prompt match the narration and Core Topic. A prompt that is cinematic but unrelated is invalid:
 1. SUBJECT FIRST & CONCISE DIFFUSION FOCUS (28-55 WORDS): Start every visual_prompt IMMEDIATELY with the PRIMARY visible subject, its exact action, and its setting in the first 12 words (e.g. "Heavily armored medieval knights standing in pouring rain on a muddy battlefield...", "Space shuttle orbiter gliding silently over the glowing cratered lunar horizon..."). Put camera movement concisely AFTER the subject. Keep total length 28-55 words — NEVER pad with 100+ word lens/color essays, and NEVER open with camera jargon ("Slow dolly-in...", "Extreme close-up shallow depth of field...", "Hard cut to...").
-2. ONE CONTINUOUS SHOT & SINGLE CAMERA VIEWPOINT: Describe ONE primary subject, ONE clear physical motion, ONE camera angle, and ONE cohesive setting over 3.5 to 5.0 seconds. Never stack multi-stage transitions ("starts on hooves, tilts up, dollies back to reveal...") or mix mutually exclusive perspectives in one clip (e.g. never describe exterior rear engines inside a forward interior cockpit shot). Scene 1 MUST clearly establish the user's primary requested subject in medium or wide shot — NEVER substitute an extreme close-up of a single raindrop, soil, hooves, or chainmail link.
-3. LITERAL CORE SUBJECT & ERA FIDELITY: Match the exact requested subject and era (for historic/armored warriors, show plate/mail armored warriors unless modern tanks are explicitly requested; NEVER swap a requested vehicle or setting for an unrelated topic or orbital diagram). NEVER use split-screen, collages, side-by-side comparisons, VS badges, UI cards, tiny map dots, geometric icons, or on-screen text inside visual_prompt.
+2. ONE CONTINUOUS SHOT, FEW SUBJECTS & NO BODY PILES: Describe 1-3 clearly separated foreground subjects, ONE clear physical motion, ONE camera angle, and ONE cohesive setting over 3.5 to 5.0 seconds. NEVER ask for tangled heaps/piles of bodies, twitching limbs, swarming crowds of dozens/hundreds, complex human skeletons, or unsupported upright objects hovering in mid-air (every tool/weapon must be held or resting flat/leaned). Never stack multi-stage transitions or mix mutually exclusive perspectives in one clip. Scene 1 MUST clearly establish the user's primary requested subject in medium or wide shot — NEVER substitute an extreme close-up of a single raindrop, soil, hooves, or chainmail link.
+3. LITERAL CORE SUBJECT & ERA FIDELITY: Match the exact requested subject and era (for historic/armored scenes, keep period stone, wood, parchment, and wool/linen attire, strictly avoiding modern patio umbrellas, tourists, streetlights, cars, or modern clothing; NEVER swap a requested vehicle or setting for an unrelated topic or orbital diagram). NEVER use split-screen, collages, side-by-side comparisons, VS badges, UI cards, tiny map dots, geometric icons, or on-screen text inside visual_prompt.
 4. MOTION & ORIENTATION: Specify one concrete physical motion happening over 3.5-5.0 seconds plus one gentle camera move (e.g. smooth tracking shot, slow push-in, gentle arc pan), composed cleanly for vertical portrait framing (for Shorts/Reels/TikTok) or widescreen framing (for YouTube). Do NOT put aspect ratio numbers like "16:9" or "9:16" in visual_prompt.
 5. STRICT STYLE LOCK & MEDIUM FIDELITY: Obey the provided "Visual style direction" above any conflicting wording:
    - If Visual style direction is ANIMATED (e.g. animated_explainer_2d, animated_3d_pixar, corporate_vector_25d): describe rich stylized 2D/3D animated scenes, characters, or mechanical cutaways directly illustrating the core topic — NEVER add live-action camera/35mm film/photorealistic buzzwords.
@@ -191,9 +191,15 @@ Return ONLY valid JSON with this structure:
         user_prompt = "\n".join(context_lines)
         last_err: Optional[Exception] = None
         validated: Optional[ScenePlan] = None
-        for attempt in range(2):
+        expected_clips = max(1, math.ceil(float(target_duration) / 5.0)) if (target_duration and target_duration > 0) else None
+        for attempt in range(3):
+            count_hint = (
+                f" YOU MUST OUTPUT EXACTLY {expected_clips} SEPARATE SCENE OBJECTS IN 'scenes' (DO NOT COLLAPSE INTO 1 SCENE)."
+                if expected_clips
+                else ""
+            )
             prompt_for_run = user_prompt if not last_err else (
-                f"{user_prompt}\nCORRECTION REQUIRED: {last_err} Return valid ScenePlan JSON with exact scene count and only scene objects in 'scenes'."
+                f"{user_prompt}\nCORRECTION REQUIRED: {last_err}{count_hint} Return valid ScenePlan JSON with exact scene count and only scene objects in 'scenes'."
             )
             raw_res = await self.run(self.SYSTEM_PROMPT, prompt_for_run, json_mode=True)
             try:
@@ -214,7 +220,7 @@ Return ONLY valid JSON with this structure:
                 break
             except ValueError as exc:
                 last_err = exc
-                if attempt == 1:
+                if attempt == 2:
                     raise
         assert validated is not None
         validated.validate_story_structure()

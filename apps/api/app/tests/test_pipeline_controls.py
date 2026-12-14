@@ -1328,3 +1328,63 @@ def test_quote_author_with_parentheses_and_kinetic_style_are_smaller_and_italic(
     assert "Style: Default,Inter-Bold,52," in kin_txt
     assert "Style: QuoteAuthor,Georgia,28," in kin_txt
     assert ",QuoteAuthor,,0,0,0,,— Alfred Pennyworth" in kin_txt
+
+
+def test_anti_hallucination_guards_emoji_word_match_and_clean_prompt_trim():
+    from app.models.ai_contracts import Scene, ScenePlan
+    from app.services.kinetic_subtitle_service import KineticSubtitleService
+    from app.services.story_director import StoryDirectorService
+    from app.services.visual_dna_service import STYLE_PACKS
+
+    # 'ai' should match 'AI' but NOT substrings inside 'Again' or 'Train'
+    assert KineticSubtitleService.detect_keyword_emoji("AI") == "🤖"
+    assert KineticSubtitleService.detect_keyword_emoji("Again") is None
+    assert KineticSubtitleService.detect_keyword_emoji("Train") is None
+    assert KineticSubtitleService.detect_keyword_emoji("crashed") == "📉"
+
+    neg = STYLE_PACKS["cinematic_documentary"].negative_prompt
+    for token in ("extra limbs", "melted faces", "floating objects", "modern cafe umbrella"):
+        assert token in neg
+
+    # StoryDirector must trim long visual prompts cleanly without dangling prepositions
+    director = StoryDirectorService(model="qwen3.8:27b")
+    plan = ScenePlan(
+        story_arc="Physician seals a medieval decree.",
+        scenes=[
+            Scene(scene_number=1, duration=5.0, narration="Line one.", visual_description="A", visual_prompt="One", narrative_beat="hook"),
+            Scene(scene_number=2, duration=5.0, narration="Line two.", visual_description="B", visual_prompt="Two", narrative_beat="payoff"),
+        ],
+    )
+    out = {
+        "story_arc": "A physician seals a decree in warm oil-lamp light.",
+        "scenes": [
+            {
+                "scene_number": 1,
+                "narrative_beat": "hook",
+                "cause": "Council meets",
+                "action": "Physician leans forward over parchment",
+                "state_before": "Blank oak desk with unrolled parchment",
+                "state_after": "Physician holds red wax seal above parchment",
+                "continuity_anchor": "Elderly medieval physician in dark wool robe, warm amber oil lamp on dark oak desk, parchment",
+                "camera_plan": "Slow Steadicam pushing gently forward toward the table through the warm glow of",
+                "visual_description": "Physician leans over parchment",
+                "visual_prompt": "An elderly medieval physician in a dark wool robe leans carefully over a heavy oak desk holding a heavy iron seal stamp above unrolled parchment",
+            },
+            {
+                "scene_number": 2,
+                "narrative_beat": "payoff",
+                "cause": "He stamps the decree",
+                "action": "Physician presses iron seal flat into wax",
+                "state_before": "Physician holds red wax seal above parchment",
+                "state_after": "Crimson wax seal pressed onto parchment",
+                "continuity_anchor": "Elderly medieval physician in dark wool robe, warm amber oil lamp on dark oak desk, parchment",
+                "camera_plan": "Tight medium static frame above the oak table",
+                "visual_description": "Crimson seal stamped onto parchment",
+                "visual_prompt": "The elderly medieval physician presses the iron stamp firmly into red wax on the parchment, then lifts his hand cleanly",
+            },
+        ],
+    }
+    directed = director._apply(plan, out)
+    p1_words = directed.scenes[0].visual_prompt.split()
+    assert len(p1_words) <= 58
+    assert p1_words[-1].lower().strip(",.") not in {"of", "the", "a", "in", "on", "through"}

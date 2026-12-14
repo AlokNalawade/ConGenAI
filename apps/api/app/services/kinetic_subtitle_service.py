@@ -73,10 +73,12 @@ class KineticSubtitleService:
 
     @staticmethod
     def detect_keyword_emoji(word: str) -> Optional[str]:
-        """Check if a word contains a trigger keyword root and return the corresponding emoji."""
+        """Check if a word matches a trigger keyword (exact or prefix root) and return the corresponding emoji."""
         clean = re.sub(r"[^\w]", "", word.lower())
+        if not clean:
+            return None
         for keyword, emoji in KEYWORD_EMOJI_MAP.items():
-            if keyword in clean:
+            if clean == keyword or (len(keyword) >= 4 and clean.startswith(keyword)):
                 return emoji
         return None
 

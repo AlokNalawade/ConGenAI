@@ -16,6 +16,7 @@ Keep the exact user subject, era, location, and requested medium. Use exactly th
 Every scene needs one visible physical action, a cause, and a resulting state change. Scene 1 establishes the situation and question. Later scenes respond to or advance the previous scene. The last scene visibly resolves the central question.
 Maintain a visual-state ledger: scene N's state_after becomes scene N+1's state_before. Preserve identity, appearance, location, orientation, damage, and props unless the story changes them.
 Vary shot scale and camera grammar without leaving the story world. Avoid repeated actions and compositions. Each prompt must be a concise single continuous shot, no montage, split-screen, or text in the generated image. Follow the visual style direction.
+DIFFUSION SAFETY (PREVENT HALLUCINATIONS): Never describe tangled heaps/piles of bodies, overlapping limbs, crowds of dozens/hundreds, complex skeletons, or unsupported upright objects hovering in dirt (every shovel/weapon/tool must be held or resting flat/leaned). Keep at most 1-3 clearly separated foreground subjects, and keep historical scenes strictly free of modern cafes, patio umbrellas, streetlights, or modern clothes.
 
 Return ONLY JSON:
 {
@@ -96,15 +97,24 @@ Return ONLY JSON:
             scene.visual_description = f"{raw_desc} (State shift: {before} -> {after})".strip()
 
             # Write a clean natural-language Wan diffusion prompt (no pseudo-code tags like STORY/BEFORE)
-            # while anchoring the recurring subject and camera move within <= 60 words.
+            # trimmed cleanly at phrase boundaries (<= 58 words) without dangling prepositions.
             shot_clean = prompt.rstrip(". ")
             cam_clean = str(item["camera_plan"]).strip().rstrip(". ")
             anchor_clean = scene.continuity_anchor.rstrip(". ")
             combined = f"{shot_clean}, {cam_clean}, {anchor_clean}".strip(" ,.")
             words = combined.split()
-            if len(words) > 60:
-                words = words[:60]
-            scene.visual_prompt = " ".join(words)
+            if len(words) > 58:
+                trimmed = " ".join(words[:58])
+                cut_idx = max(trimmed.rfind(","), trimmed.rfind("."))
+                if cut_idx >= 120:
+                    trimmed = trimmed[:cut_idx]
+                dangling = {"of", "the", "a", "an", "in", "on", "at", "to", "from", "with", "through", "by", "as", "and", "or", "into"}
+                t_words = trimmed.split()
+                while len(t_words) > 12 and t_words[-1].lower().strip(",.") in dangling:
+                    t_words.pop()
+                scene.visual_prompt = " ".join(t_words).rstrip(" ,.")
+            else:
+                scene.visual_prompt = combined
             prior_state = after
             actions.append(action_norm)
             prompts.append(prompt_norm)

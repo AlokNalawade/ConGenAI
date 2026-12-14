@@ -79,7 +79,7 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         description="Rich natural film lighting, historical/real-world textures, atmospheric depth, smooth motion.",
         prompt_prefix="cinematic live-action film shot, natural volumetric lighting, rich authentic textures,",
         prompt_suffix="shallow depth of field, subtle film grain, natural motion, photorealistic",
-        negative_prompt="split-screen, collage, text overlay, watermark, vs badge, cartoon, plastic cgi, distorted faces, static frame, blurry",
+        negative_prompt="split-screen, collage, text overlay, watermark, vs badge, cartoon, plastic cgi, distorted faces, extra limbs, fused bodies, tangled limbs, melted faces, deformed hands, duplicate clones, floating objects, modern cafe umbrella, streetlights, modern clothes, static frame, blurry",
         color_palette=["#1c1917", "#d97706", "#fef3c7", "#44403c"],
         default_seed=3042,
     ),
