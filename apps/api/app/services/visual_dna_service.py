@@ -49,7 +49,7 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         description="Moody desaturated charcoal monochrome, atmospheric mist, subtle slow motion for visual quote reels.",
         prompt_prefix="cinematic monochrome film photography, natural diffused daylight and crisp rim lighting, clearly visible subject and facial detail,",
         prompt_suffix="smooth natural motion, balanced midtone exposure, shallow depth of field, cinematic film still",
-        negative_prompt="pitch black, crushed shadows, underexposed, solid black silhouette, snowboard, skis, extra limbs, distorted face, bright neon colors, cartoon, anime, text overlay, subtitles, watermark, split-screen, static frame, blurry, modern smartphone",
+        negative_prompt="pitch black, crushed shadows, underexposed, solid black silhouette, horror, scary, demonic, skull face, monster, zombie, gore, glowing red eyes, melted face, fused armor, extra weapons, floating sword, tangled limbs, duplicate clones, snowboard, skis, extra limbs, distorted face, bright neon colors, cartoon, anime, text overlay, subtitles, watermark, split-screen, static frame, blurry, modern smartphone",
         color_palette=["#09090b", "#18181b", "#d4d4d8", "#71717a"],
         default_seed=2029,
     ),
@@ -78,8 +78,8 @@ STYLE_PACKS: Dict[str, VisualStylePack] = {
         display_name="Cinematic Documentary (Realistic)",
         description="Rich natural film lighting, historical/real-world textures, atmospheric depth, smooth motion.",
         prompt_prefix="cinematic live-action film shot, natural volumetric lighting, rich authentic textures,",
-        prompt_suffix="shallow depth of field, subtle film grain, natural motion, photorealistic",
-        negative_prompt="split-screen, collage, text overlay, watermark, vs badge, cartoon, plastic cgi, distorted faces, extra limbs, fused bodies, tangled limbs, melted faces, deformed hands, duplicate clones, floating objects, modern cafe umbrella, streetlights, modern clothes, static frame, blurry",
+        prompt_suffix="shallow depth of field, subtle film grain, 24fps, 180-degree shutter, natural skin texture with sweat and dust, natural colour grading, photorealistic",
+        negative_prompt="split-screen, collage, text overlay, watermark, vs badge, cartoon, CGI game look, plastic skin, airbrushed, oversaturated, distorted faces, morphing face, extra limbs, extra fingers, fused bodies, tangled limbs, melted faces, deformed hands, duplicate clones, duplicate people, floating objects, cyberpunk, sci-fi, neon, glowing cyan circuits, holographic screen, computer monitor, command console, industrial metal corridor, horror, scary, demonic, skull face, glowing red eyes, modern cafe umbrella, streetlights, modern clothes, modern buildings, subtitles, text, static frame, blurry",
         color_palette=["#1c1917", "#d97706", "#fef3c7", "#44403c"],
         default_seed=3042,
     ),
@@ -160,10 +160,14 @@ class VisualDNAService:
         ):
             return "animated_explainer_2d"
         if reel_format == "quote_reel" or "quote reel" in combined:
+            if any(kw in tokens for kw in ("medieval", "castle", "knight", "knights", "sword", "swords", "armor", "armour", "armored", "warrior", "warriors")):
+                return "cinematic_documentary"
             if any(kw in tokens for kw in _TECH_KEYWORDS):
                 return "dark_tech_cyberpunk"
-            if any(kw in tokens for kw in ("warrior", "stoic", "monochrome", "dark", "sword", "knight", "shadow", "night")):
+            if any(kw in tokens for kw in ("stoic", "monochrome", "dark", "shadow", "night")):
                 return "dark_monochrome_epic"
+            return "cinematic_documentary"
+        if any(kw in tokens for kw in ("medieval", "castle", "knight", "knights", "sword", "swords", "armor", "armour", "armored")):
             return "cinematic_documentary"
         if any(phrase in combined for phrase in _REALISTIC_PHRASES):
             if any(kw in tokens for kw in _TECH_KEYWORDS):
@@ -203,3 +207,30 @@ class VisualDNAService:
             "seed": pack.default_seed,
             "style_pack": pack.name,
         }
+
+    @staticmethod
+    def append_minimax_audio_line(
+        prompt: str,
+        dialogue_line: str = "",
+        voice_desc: str = "",
+        allow_spoken: bool = False,
+    ) -> str:
+        """Append a MiniMax H3 `Audio:` directive (ambience + foley, plus optional spoken line when TTS is off)."""
+        cleaned = (prompt or "").strip()
+        if not cleaned or "audio:" in cleaned.lower():
+            return cleaned
+        low = cleaned.lower()
+        if any(k in low for k in ("battle", "war", "sword", "clash", "castle", "shield", "knight", "army")):
+            ambience = "wind over stone ramparts, war drums, swords clashing, armour clinking"
+        elif any(k in low for k in ("rain", "storm", "monsoon", "wet", "alley", "neon")):
+            ambience = "steady rain on wet stone, distant thunder, soft footsteps"
+        elif any(k in low for k in ("forest", "mountain", "ocean", "ridge", "mist", "fog")):
+            ambience = "wind through mist, distant water, subtle footsteps"
+        else:
+            ambience = "subtle room tone, cloth rustling, soft natural footsteps"
+
+        if allow_spoken and (dialogue_line or "").strip():
+            speaker = (voice_desc or "a calm expressive voice").strip()
+            line = dialogue_line.strip().replace('"', "'")
+            return f'{cleaned}. Audio: {ambience}, {speaker} says: "{line}"'
+        return f"{cleaned}. Audio: {ambience}"

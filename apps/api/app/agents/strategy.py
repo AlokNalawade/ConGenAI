@@ -2,6 +2,7 @@ from app.agents.base import BaseAgent
 from app.core.logging import log_manager
 from app.models.ai_contracts import StrategyResult, validate_ai_response
 import json
+import re
 
 class StrategyAgent(BaseAgent):
     SYSTEM_PROMPT = """
@@ -56,10 +57,19 @@ Return ONLY valid JSON with the following structure:
         else:
             directives += f"\n{blueprint.strategy_directive}\n"
         if reel_format == "quote_reel":
+            requested_armor = bool(re.search(
+                r"\b(?:armor|armour|armored|armoured|knight|knights|warrior|warriors|sword|swords|shield|weapon|weapons|samurai|spartan|gladiator|viking)\b",
+                f"{topic} {description}".lower(),
+            ))
+            subject_guidance = (
+                "- Pair an authentic, memorable 2-line quote with EPIC MEDIEVAL WAR / BATTLE visuals when battle/war is requested: 1-2 clearly separated hero warriors in forged heavy steel plate armor clashing swords or charging with shield & sword in the foreground, backed by an atmospheric castle siege, flaming arrows, siege smoke, and distant armies in warm torchlight or golden-hour/overcast light (heroic game-cinematic scale — NEVER quiet chapels, sci-fi corridors, horror/skulls, or tangled foreground body piles).\n"
+                if requested_armor
+                else "- Pair an authentic, memorable 2-line quote matched to the exact theme and mood of the topic with simple, well-lit, real-world human discipline visuals (clearly visible face/outfit, natural daylight or warm key lighting — NEVER crushed black silhouettes, medieval armor/swords, or extreme snow slopes).\n"
+            )
             directives += (
                 "\nREEL FORMAT: TIMELESS QUOTE REEL (TEXT-ONLY OVER CINEMATIC VISUALS)\n"
-                "- Pair an authentic, memorable 2-line quote matched to the exact theme and mood of the topic with simple, well-lit, real-world human discipline visuals (clearly visible face/outfit, natural daylight or warm key lighting — NEVER crushed black silhouettes, medieval armor/swords, or extreme snow slopes).\n"
-                "- Keep the exact same character clothing/headwear across all scenes (never add a helmet or hood in Scene 1 and drop it in Scene 2).\n"
+                + subject_guidance
+                + "- Keep the exact same character clothing/headwear across all scenes (never add a helmet or hood in Scene 1 and drop it in Scene 2).\n"
                 "- Prefer real timeless wisdom from retrieved sources/quotes over generic self-help clichés ('the world tensed', 'you were not made to', 'work in silence').\n"
                 "- NEVER write quote text that describes visual props in the scene, and NEVER propose social CTAs like 'Save this' or 'Follow'.\n"
                 "- Keep format_guidelines focused on centered crisp uppercase quote typography and clean, simple action visuals supporting the quote.\n"

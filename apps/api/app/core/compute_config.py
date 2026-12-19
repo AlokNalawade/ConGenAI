@@ -19,30 +19,30 @@ class ResourceSemaphores:
     These enforce concurrency limits *across all concurrent pipeline jobs*,
     preventing resource contention (e.g. 3 jobs all running ComfyUI at once).
     """
-    llm: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
+    llm: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     image_gpu: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     tts: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     ffmpeg: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
-    research: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
-    qa: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    research: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    qa: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
 
 
 class ComputeConfig(BaseModel):
     dev_mode: bool = True
     profile: str = "mac"
     allow_ephemeral_jobs: bool = False
-    image_concurrency: int = 2
+    image_concurrency: int = 1
     tts_concurrency: int = 2
     max_concurrent_jobs: int = 1
     worker_heartbeat_seconds: int = 30
     stale_job_timeout_seconds: int = 300
     # Per-resource concurrency caps (used by ResourceSemaphores factory)
-    llm_concurrency: int = 4
+    llm_concurrency: int = 1
     image_gpu_concurrency: int = 1
     tts_concurrency_cap: int = 2
     ffmpeg_concurrency: int = 2
-    research_concurrency: int = 4
-    qa_concurrency: int = 2
+    research_concurrency: int = 2
+    qa_concurrency: int = 1
     llm: ProviderConfig = ProviderConfig(provider="ollama", model="llama3:latest", device="cpu")
     image: ProviderConfig = ProviderConfig(provider="mock", model="placeholder", device="cpu")
     tts: ProviderConfig = ProviderConfig(provider="mock", model="silent", device="cpu")
@@ -70,7 +70,7 @@ def load_compute_config() -> ComputeConfig:
     profile = os.getenv("PROFILE", "").lower()
     is_dev = os.getenv("DEV_MODE", "true").lower() in ("true", "1", "yes")
     allow_ephemeral = os.getenv("ALLOW_EPHEMERAL_JOBS", "false").lower() in ("true", "1", "yes")
-    img_conc = int(os.getenv("IMAGE_CONCURRENCY", "2"))
+    img_conc = int(os.getenv("IMAGE_CONCURRENCY", "1"))
     tts_conc = int(os.getenv("TTS_CONCURRENCY", "2"))
 
     if profile == "5090":
@@ -78,17 +78,18 @@ def load_compute_config() -> ComputeConfig:
             dev_mode=False,
             profile="5090",
             allow_ephemeral_jobs=allow_ephemeral,
-            image_concurrency=img_conc,
+            image_concurrency=1,
             tts_concurrency=tts_conc,
             max_concurrent_jobs=1,
             worker_heartbeat_seconds=int(os.getenv("WORKER_HEARTBEAT_SECONDS", "30")),
             stale_job_timeout_seconds=int(os.getenv("STALE_JOB_TIMEOUT_SECONDS", "300")),
-            # RTX 5090 resource caps
-            llm_concurrency=4,
-            image_gpu_concurrency=1,  # ComfyUI/Flux is single-GPU
+            # RTX 5090 strict no-parallelism GPU caps
+            llm_concurrency=1,
+            image_gpu_concurrency=1,
             tts_concurrency_cap=2,
             ffmpeg_concurrency=2,
-            research_concurrency=4,
+            research_concurrency=2,
+            qa_concurrency=1,
             llm=ProviderConfig(provider=os.getenv("GPU_LLM_PROVIDER", "ollama"), model=os.getenv("GPU_LLM_MODEL", "qwen3.8:27b"), device="cuda"),
             image=ProviderConfig(provider=os.getenv("GPU_IMAGE_PROVIDER", "comfyui"), model=os.getenv("GPU_IMAGE_MODEL", "flux"), device="cuda"),
             tts=ProviderConfig(provider=os.getenv("GPU_TTS_PROVIDER", "kokoro"), model=os.getenv("GPU_TTS_MODEL", "kokoro-v1.0"), device="cuda"),
@@ -101,11 +102,12 @@ def load_compute_config() -> ComputeConfig:
             allow_ephemeral_jobs=allow_ephemeral,
             image_concurrency=img_conc,
             tts_concurrency=tts_conc,
-            llm_concurrency=2,
+            llm_concurrency=1,
             image_gpu_concurrency=1,
             tts_concurrency_cap=2,
             ffmpeg_concurrency=1,
             research_concurrency=2,
+            qa_concurrency=1,
             llm=ProviderConfig(provider="ollama", model=os.getenv("DEFAULT_MODEL", "llama3:latest"), device="cpu"),
             image=ProviderConfig(provider="mock", model="placeholder", device="cpu"),
             tts=ProviderConfig(provider="mock", model="silent", device="cpu"),

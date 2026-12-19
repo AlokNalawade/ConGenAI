@@ -1,39 +1,291 @@
-import os
-import uuid
 import asyncio
-import edge_tts
-from gtts import gTTS
+import importlib.util
+import logging
+import os
+import shutil
+import subprocess
+import uuid
+from typing import Optional
+
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
+
+
 class TTSService:
+    """Local-first text-to-speech service.
+
+    External TTS providers (Edge TTS / gTTS) are disabled unless
+    ``settings.ALLOW_EXTERNAL_TTS`` is explicitly enabled.
+    """
+
     def __init__(self):
         self.output_dir = os.path.join(settings.ASSETS_DIR, "audio")
         os.makedirs(self.output_dir, exist_ok=True)
         self.default_voice = "en-US-ChristopherNeural"
+        self._kokoro_instance = None
+        self._kokoro_paths: Optional[tuple[str, str]] = None
 
-    async def generate_voice(self, text: str, voice: str = None) -> str:
+    @staticmethod
+    def _has_module(name: str) -> bool:
+        return importlib.util.find_spec(name) is not None
+
+    @staticmethod
+    def _find_ffmpeg() -> Optional[str]:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            return ffmpeg
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return None
+
+    async def _convert_wav_to_mp3(self, wav_path: str, mp3_path: str) -> str:
+        ffmpeg = self._find_ffmpeg()
+        if not ffmpeg:
+            return wav_path
+
+        def _run() -> str:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-i", wav_path, "-codec:a", "libmp3lame", "-qscale:a", "3", mp3_path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 500:
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
+                return mp3_path
+            return wav_path
+
+        return await asyncio.to_thread(_run)
+
+    @staticmethod
+    def _resolve_kokoro_paths() -> tuple[str, str]:
+        model_path = os.getenv("KOKORO_MODEL_PATH", "").strip()
+        voices_path = os.getenv("KOKORO_VOICES_PATH", "").strip()
+        if model_path and voices_path:
+            return model_path, voices_path
+        repo_models = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "models", "kokoro")
+        )
+        default_model = os.path.join(repo_models, "kokoro-v1.0.onnx")
+        default_voices = os.path.join(repo_models, "voices-v1.0.bin")
+        return model_path or default_model, voices_path or default_voices
+
+    @staticmethod
+    def _select_kokoro_voice_and_speed(text: str, voice: Optional[str], emotion: str = "auto") -> tuple[str, float]:
+        vh = (voice or "").strip().lower()
+        if vh.startswith(("af_", "am_", "bf_", "bm_")):
+            selected_voice = vh
+        elif "female_crisp" in vh:
+            selected_voice = "af_bella"
+        elif any(k in vh for k in ("female", "woman", "girl", "zira", "ana", "aria", "jenny")):
+            selected_voice = "af_heart"
+        elif "male_deep" in vh:
+            selected_voice = "am_adam"
+        elif any(k in vh for k in ("male", "man", "boy", "david", "christopher")):
+            selected_voice = "am_michael"
+        else:
+            selected_voice = "af_heart"
+
+        emo = (emotion or "auto").strip().lower()
+        if emo == "auto":
+            if "!" in text:
+                emo = "intense"
+            elif "..." in text or "?" in text:
+                emo = "tense"
+            else:
+                emo = "dramatic"
+
+        speed_map = {
+            "intense": 1.06,
+            "tense": 0.94,
+            "whisper": 0.88,
+            "dramatic": 0.96,
+        }
+        return selected_voice, speed_map.get(emo, 0.98)
+
+    async def _synthesize_kokoro(
+        self, text: str, filepath: str, voice: Optional[str], emotion: str = "auto"
+    ) -> Optional[str]:
+        if not (self._has_module("kokoro") or self._has_module("kokoro_onnx")):
+            return None
+        wav_path = os.path.splitext(filepath)[0] + ".wav"
+        if self._has_module("kokoro_onnx"):
+            model_path, voices_path = self._resolve_kokoro_paths()
+            if not (model_path and voices_path and os.path.isfile(model_path) and os.path.isfile(voices_path)):
+                return None
+
+            selected_voice, speed = self._select_kokoro_voice_and_speed(text, voice, emotion)
+
+            def _run_kokoro_onnx() -> str:
+                import soundfile as sf
+                from kokoro_onnx import Kokoro
+
+                if self._kokoro_instance is None or self._kokoro_paths != (model_path, voices_path):
+                    self._kokoro_instance = Kokoro(model_path, voices_path)
+                    self._kokoro_paths = (model_path, voices_path)
+
+                samples, sample_rate = self._kokoro_instance.create(
+                    text, voice=selected_voice, speed=speed, lang="en-us"
+                )
+                sf.write(wav_path, samples, sample_rate)
+                return wav_path
+
+            try:
+                out = await asyncio.to_thread(_run_kokoro_onnx)
+                if os.path.isfile(out) and os.path.getsize(out) > 500:
+                    return await self._convert_wav_to_mp3(out, filepath)
+            except Exception as exc:
+                logger.warning("Kokoro-ONNX local TTS failed: %s", exc)
+        return None
+
+    async def _synthesize_piper(self, text: str, filepath: str) -> Optional[str]:
+        piper_bin = (settings.PIPER_BINARY_PATH or "").strip() or shutil.which("piper")
+        piper_model = (settings.PIPER_MODEL_PATH or "").strip()
+        if not (piper_bin and piper_model and os.path.isfile(piper_model)):
+            return None
+        wav_path = os.path.splitext(filepath)[0] + ".wav"
+
+        def _run_piper() -> str:
+            proc = subprocess.run(
+                [piper_bin, "--model", piper_model, "--output_file", wav_path],
+                input=text,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) <= 500:
+                raise RuntimeError(proc.stderr.strip() or f"piper exited with {proc.returncode}")
+            return wav_path
+
+        try:
+            out = await asyncio.to_thread(_run_piper)
+            return await self._convert_wav_to_mp3(out, filepath)
+        except Exception as exc:
+            logger.warning("Piper local TTS failed: %s", exc)
+            return None
+
+    @staticmethod
+    def _infer_sapi_prosody(text: str, voice_hint: Optional[str], emotion: str = "auto") -> tuple[str, int, int]:
+        """Return (voice_token_match, rate_delta, pitch_delta) for expressive local Windows SAPI."""
+        vh = (voice_hint or "").lower()
+        is_female = any(k in vh for k in ("female", "zira", "ana", "aria", "jenny", "woman", "girl"))
+        target_voice = "Zira" if is_female else "David"
+
+        emo = (emotion or "auto").lower()
+        if emo == "auto":
+            if "!" in text:
+                emo = "intense"
+            elif "..." in text or "?" in text:
+                emo = "tense"
+            else:
+                emo = "dramatic"
+
+        if emo == "intense":
+            return target_voice, 1, 2
+        if emo == "tense":
+            return target_voice, -2, -2
+        if emo == "whisper":
+            return target_voice, -3, -3
+        return target_voice, -1, 0
+
+    async def _synthesize_windows_sapi(
+        self, text: str, filepath: str, voice_hint: Optional[str] = None, emotion: str = "auto"
+    ) -> Optional[str]:
+        if os.name != "nt":
+            return None
+        wav_path = os.path.splitext(filepath)[0] + ".wav"
+        target_voice, rate_val, pitch_val = self._infer_sapi_prosody(text, voice_hint, emotion)
+
+        def _run_sapi() -> str:
+            import html
+            safe_xml = html.escape(text)
+            ssml_text = f'<rate absspeed="{rate_val}"><pitch absmiddle="{pitch_val}">{safe_xml}</pitch></rate>'
+            ps_script = (
+                "$text = [Console]::In.ReadToEnd(); "
+                "$voice = New-Object -ComObject SAPI.SpVoice; "
+                f"$match = $voice.GetVoices() | Where-Object {{ $_.GetDescription() -like '*{target_voice}*' }} | Select-Object -First 1; "
+                "if ($match) { $voice.Voice = $match }; "
+                "$stream = New-Object -ComObject SAPI.SpFileStream; "
+                f"$stream.Open('{wav_path.replace(chr(39), chr(39)*2)}', 3); "
+                "$voice.AudioOutputStream = $stream; "
+                "$voice.Speak($text, 8) | Out-Null; "
+                "$stream.Close()"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                input=ssml_text,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) <= 500:
+                raise RuntimeError(proc.stderr.strip() or f"Windows SAPI exited with {proc.returncode}")
+            return wav_path
+
+        try:
+            out = await asyncio.to_thread(_run_sapi)
+            return await self._convert_wav_to_mp3(out, filepath)
+        except Exception as exc:
+            logger.warning("Windows SAPI local TTS failed: %s", exc)
+            return None
+
+    async def _synthesize_external(self, text: str, filepath: str, voice: str) -> str:
+        # Lazy imports so local-only execution never touches external TTS SDKs unless explicitly enabled.
+        try:
+            import edge_tts
+
+            communicate = edge_tts.Communicate(text, voice)
+            await asyncio.wait_for(communicate.save(filepath), timeout=8.0)
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 500:
+                return filepath
+        except Exception as exc:
+            logger.warning("External Edge-TTS failed (%s), attempting gTTS fallback", exc)
+
+        try:
+            from gtts import gTTS
+
+            def _gtts_gen():
+                tts = gTTS(text=text, lang="en")
+                tts.save(filepath)
+
+            await asyncio.to_thread(_gtts_gen)
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 500:
+                return filepath
+        except Exception as exc:
+            raise RuntimeError(f"External TTS failed: {exc}") from exc
+
+        raise RuntimeError("External TTS produced an empty audio file.")
+
+    async def generate_voice(self, text: str, voice: Optional[str] = None, emotion: str = "auto") -> str:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("Cannot synthesize voice for empty text.")
+
         v = voice or self.default_voice
         filename = f"{uuid.uuid4()}.mp3"
         filepath = os.path.join(self.output_dir, filename)
-        
-        # Primary: edge-tts
-        try:
-            communicate = edge_tts.Communicate(text, v)
-            await asyncio.wait_for(communicate.save(filepath), timeout=5.0)
-            if os.path.exists(filepath) and os.path.getsize(filepath) > 500:
-                print(f"Edge-TTS synthesis success: {filepath} ({os.path.getsize(filepath)} bytes)")
-                return filepath
-        except Exception as e:
-            print(f"Edge-TTS synthesis notice ({e}), trying gTTS fallback...")
 
-        # Fallback: gTTS
-        try:
-            def _gtts_gen():
-                tts = gTTS(text=text, lang='en')
-                tts.save(filepath)
-            await asyncio.to_thread(_gtts_gen)
-            print(f"gTTS fallback synthesis success: {filepath} ({os.path.getsize(filepath)} bytes)")
-            return filepath
-        except Exception as e:
-            print(f"gTTS fallback error: {e}")
-            raise RuntimeError(f"Failed to generate voice audio: {str(e)}")
+        # 1. Genuine local TTS backends (zero network calls)
+        for backend_fn in (
+            lambda: self._synthesize_kokoro(clean_text, filepath, v, emotion=emotion),
+            lambda: self._synthesize_piper(clean_text, filepath),
+            lambda: self._synthesize_windows_sapi(clean_text, filepath, voice_hint=v, emotion=emotion),
+        ):
+            local_path = await backend_fn()
+            if local_path and os.path.isfile(local_path) and os.path.getsize(local_path) > 500:
+                return local_path
+
+        # 2. External TTS is strictly opt-in via ALLOW_EXTERNAL_TTS
+        if not getattr(settings, "ALLOW_EXTERNAL_TTS", False):
+            raise RuntimeError(
+                "Local TTS failed/unavailable and external TTS (Edge-TTS/gTTS) is disabled "
+                "(ALLOW_EXTERNAL_TTS=False). Configure Kokoro, Piper, or Windows SAPI for offline voice synthesis."
+            )
+
+        return await self._synthesize_external(clean_text, filepath, v)

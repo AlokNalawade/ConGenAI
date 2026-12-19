@@ -373,11 +373,20 @@ class VideoService:
                     dropout_transition=0,
                     normalize=0,
                 )
+                if scene_dur > 0.15:
+                    mixed_a = mixed_a.filter("afade", t="in", st=0, d=0.015).filter(
+                        "afade", t="out", st=round(max(0.05, scene_dur - 0.02), 3), d=0.02
+                    )
                 kwargs.update({"acodec": "aac", "ar": "44100", "ac": 2})
                 stream = ffmpeg.output(input_video.video, mixed_a, filepath, **kwargs)
             elif len(scene_audio_streams) == 1:
+                single_a = scene_audio_streams[0]
+                if scene_dur > 0.15:
+                    single_a = single_a.filter("afade", t="in", st=0, d=0.015).filter(
+                        "afade", t="out", st=round(max(0.05, scene_dur - 0.02), 3), d=0.02
+                    )
                 kwargs.update({"acodec": "aac", "ar": "44100", "ac": 2})
-                stream = ffmpeg.output(input_video.video, scene_audio_streams[0], filepath, **kwargs)
+                stream = ffmpeg.output(input_video.video, single_a, filepath, **kwargs)
             else:
                 stream = ffmpeg.output(input_video.video, filepath, **kwargs)
             ffmpeg.run(stream, cmd=self.ffmpeg_cmd, overwrite_output=True, capture_stdout=True, capture_stderr=True)
@@ -579,6 +588,8 @@ class VideoService:
                     dropout_transition=0,
                     normalize=0,
                 )
+                if total_dur >= 1.0:
+                    mixed_bus = mixed_bus.filter("loudnorm", I=-14, TP=-1.5, LRA=11)
                 stream = ffmpeg.output(
                     video_stream,
                     mixed_bus,

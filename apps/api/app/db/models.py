@@ -338,3 +338,43 @@ class Experiment(Base):
     winner = Column(String, nullable=True)
     status = Column(String, default="running")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class DramaSeries(Base):
+    __tablename__ = "drama_series"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title = Column(String, nullable=False)
+    premise = Column(String, nullable=False)
+    style_theme = Column(String, default="Cinematic K-Drama")
+    episode_count = Column(Integer, default=5)
+    episode_duration = Column(Integer, default=45)
+    cooldown_seconds = Column(Integer, default=60)
+    enable_tts = Column(Integer, default=1)
+    enable_subtitles = Column(Integer, default=1)
+    enable_music = Column(Integer, default=1)
+    comfyui_path = Column(String, nullable=True)
+    story_bible = Column(JSON, nullable=True)
+    status = Column(String, default="bible_review")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    episodes = relationship("DramaEpisode", back_populates="series", cascade="all, delete-orphan")
+
+
+class DramaEpisode(Base):
+    __tablename__ = "drama_episodes"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    series_id = Column(UUID(as_uuid=True), ForeignKey("drama_series.id", ondelete="CASCADE"), nullable=False, index=True)
+    season_number = Column(Integer, nullable=False, default=1)
+    episode_number = Column(Integer, nullable=False)
+    title = Column(String, nullable=False)
+    synopsis = Column(String, nullable=True)
+    cliffhanger = Column(String, nullable=True)
+    status = Column(String, default="pending")
+    script_json = Column(JSON, nullable=True)
+    locations_json = Column(JSON, nullable=True)
+    props_json = Column(JSON, nullable=True)
+    final_video_path = Column(String, nullable=True)
+    error = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    series = relationship("DramaSeries", back_populates="episodes")

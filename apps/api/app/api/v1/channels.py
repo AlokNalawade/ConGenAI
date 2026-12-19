@@ -496,6 +496,7 @@ async def generate_channel_batch(
             "channel_id": str(ch.id),
             "channel_name": ch.name,
             "channel_niche": ch.niche or ch.name,
+            "channel_description": ch.description or "",
             "reference_channels": refs,
             "angle": concept.get("angle"),
             "hook_strategy": concept.get("hook_strategy"),
@@ -579,4 +580,48 @@ async def generate_channel_batch(
         "count": len(queued_jobs),
         "status": "202_accepted",
         "queued_jobs": queued_jobs,
+    }
+
+
+class ReferenceSheetUploadRequest(BaseModel):
+    role: str = Field(default="hero")
+    filename: str = Field(default="sheet.png")
+    data_base64: str = Field(..., min_length=8)
+
+
+@router.post("/reference-sheet/upload")
+async def upload_reference_sheet(req: ReferenceSheetUploadRequest):
+    """Upload an optional character or environment reference sheet image (base64 JSON) for a channel."""
+    import base64
+
+    safe_role = (req.role or "hero").strip().lower()
+    if safe_role not in {"hero", "villain", "environment"}:
+        raise HTTPException(status_code=400, detail="role must be hero, villain, or environment")
+    orig_name = req.filename or "sheet.png"
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="Reference sheet must be a PNG, JPG, or WEBP image")
+
+    b64_data = (req.data_base64 or "").strip()
+    if "," in b64_data and b64_data.startswith("data:"):
+        b64_data = b64_data.split(",", 1)[1]
+    try:
+        content_bytes = base64.b64decode(b64_data, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 image data: {exc}") from exc
+
+    if not content_bytes or len(content_bytes) < 64:
+        raise HTTPException(status_code=400, detail="Uploaded reference sheet image is empty")
+
+    sheet_dir = os.path.join(settings.ASSETS_DIR, "reference_sheets")
+    os.makedirs(sheet_dir, exist_ok=True)
+    filename = f"{safe_role}_{uuid.uuid4().hex[:12]}{ext}"
+    out_path = os.path.join(sheet_dir, filename)
+    with open(out_path, "wb") as fh:
+        fh.write(content_bytes)
+
+    return {
+        "role": safe_role,
+        "image_path": out_path,
+        "filename": filename,
     }

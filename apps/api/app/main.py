@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from app.core.config import settings
-from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels, pipeline_batch
+from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels, pipeline_batch, series
 
 
 @asynccontextmanager
@@ -59,6 +59,38 @@ def health_check():
     return {"status": "ok", "project": settings.PROJECT_NAME}
 
 
+@app.get(f"{settings.API_V1_STR}/system/hardware")
+async def hardware_status():
+    """Live local GPU telemetry, ComfyUI queue, and Kokoro TTS readiness."""
+    import asyncio
+    import httpx
+    from app.services.comfyui_service import get_gpu_telemetry
+    from app.services.tts_service import TTSService
+
+    gpu = await asyncio.to_thread(get_gpu_telemetry)
+    comfy_info = {"online": False, "queue_running": 0, "queue_pending": 0}
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.get(f"{settings.COMFYUI_HOST.rstrip('/')}/queue")
+            if r.status_code == 200:
+                q = r.json() or {}
+                comfy_info = {
+                    "online": True,
+                    "queue_running": len(q.get("queue_running") or []),
+                    "queue_pending": len(q.get("queue_pending") or []),
+                }
+    except Exception:
+        pass
+
+    k_model, k_voices = TTSService._resolve_kokoro_paths()
+    kokoro_ready = os.path.isfile(k_model) and os.path.isfile(k_voices)
+    return {
+        "gpu": gpu,
+        "comfyui": comfy_info,
+        "kokoro_tts": {"ready": kokoro_ready},
+    }
+
+
 app.include_router(ideas.router, prefix=f"{settings.API_V1_STR}/ideas", tags=["ideas"])
 app.include_router(content.router, prefix=f"{settings.API_V1_STR}/content", tags=["content"])
 app.include_router(pipeline.router, prefix=f"{settings.API_V1_STR}/content/{{content_id}}", tags=["pipeline"])
@@ -70,6 +102,7 @@ app.include_router(video.router, prefix=f"{settings.API_V1_STR}/content/{{conten
 app.include_router(experiments.router, prefix=f"{settings.API_V1_STR}/experiments", tags=["experiments"])
 app.include_router(channels.router, prefix=f"{settings.API_V1_STR}/channels", tags=["channels"])
 app.include_router(pipeline_batch.router, prefix=f"{settings.API_V1_STR}", tags=["batch"])
+app.include_router(series.router, prefix=f"{settings.API_V1_STR}/series", tags=["series"])
 
 
 from app.core.logging import log_manager

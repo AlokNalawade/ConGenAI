@@ -103,19 +103,36 @@ Return ONLY valid JSON with the following structure:
         )
 
         if is_quote_reel:
+            requested_armor = bool(re.search(
+                r"\b(?:armor|armour|armored|armoured|knight|knights|warrior|warriors|sword|swords|shield|weapon|weapons|samurai|spartan|gladiator|viking)\b",
+                f"{channel_name} {niche} {description} {topic_hint}".lower(),
+            ))
             quote_pairing_note = (
                 "NEVER invent generic slogans or write 'Text overlay: ...' inside 'description'. "
                 "Pick ONLY well-known quotes from 'available_real_quotes' via 'selected_quote' and 'selected_author'. "
-                "Pair each quote with epic, atmospheric, viral-grade visuals (dawn athletes, stormy oceans, mountain ridges, ancient stone arenas, candlelit desks, lonely discipline) — avoid mundane chores like kitchen chopping or making beds. "
+                "Pair each quote with epic, atmospheric, viral-grade visuals — avoid mundane chores like kitchen chopping or making beds. "
                 if available_quotes
                 else ""
             )
+            if requested_armor:
+                visual_subject_rule = (
+                    "Each 'description' MUST honor the creator's exact setting, mood, and action from 'channel_brief'. "
+                    "When 'channel_brief' asks for a war, battle, castle battle, or game-style combat, pitch REAL EPIC MEDIEVAL WARFARE SCENES: "
+                    "e.g. 1-2 clearly separated hero knights in heavy forged steel plate armor clashing swords on stone castle battlements with flaming arrows and distant armies in smoke behind them, "
+                    "an armored warrior raising a battered shield against a volley of arrows at a breached castle gate, or a knight leading a charging shield-wall across a muddy siege battlefield with war banners and siege fire. "
+                    "Use hero-foreground + epic-battle-background framing so foreground warriors stay crisp and readable while delivering true war scale. "
+                    "NEVER replace requested war/battle scenes with quiet chapels, polishing armor, kneeling alone, modern rooms, or sci-fi/cyberpunk corridors, and NEVER pitch tangled gore piles, skulls, or horror monsters.\n"
+                )
+            else:
+                visual_subject_rule = (
+                    "using simple, well-lit realistic human scenes (e.g. runner on morning bridge, boxer training in warm gym lighting, swimmer in clear pool, hiker on a misty trail, craftsman at a bench). "
+                    "NEVER pitch medieval knights/armor, steep snow slopes, pitch-dark silhouettes, static empty candles, multi-cut skits, or red X stamps.\n"
+                )
             format_rule = (
                 f"4. FORMAT & DURATION LOCK ({blueprint.target_duration}s Quote/Atmospheric Reel · tier={blueprint.tier}, {max_clips} continuous clip(s), ZERO voiceover): "
                 + quote_pairing_note
                 + "Each 'description' MUST match that runtime scope (for 1-2 clips: 1-2 concrete visual discipline moments; for 3+ clips: a clear beginning->escalation->climax human discipline progression) "
-                "using simple, well-lit realistic human scenes (e.g. runner on morning bridge, boxer training in warm gym lighting, swimmer in clear pool, hiker on a misty trail, craftsman at a bench). "
-                "NEVER pitch medieval knights/armor, steep snow slopes, pitch-dark silhouettes, static empty candles, multi-cut skits, or red X stamps.\n"
+                + visual_subject_rule
             )
         else:
             format_rule = (

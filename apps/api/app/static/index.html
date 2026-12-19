@@ -23,6 +23,7 @@
                 <a href="#" id="nav-ideas" onclick="switchTab(this, 'ideas')"><i class="ri-lightbulb-line"></i> Ideas</a>
                 <a href="#" id="nav-pipeline" onclick="switchTab(this, 'pipeline')"><i class="ri-search-eye-line"></i> Inspector</a>
                 <a href="#" id="nav-videos" onclick="switchTab(this, 'videos')"><i class="ri-video-line"></i> Videos</a>
+                <a href="#" id="nav-series" onclick="switchTab(this, 'series')"><i class="ri-film-line"></i> Drama Series</a>
                 <a href="#" id="nav-settings" onclick="switchTab(this, 'settings')"><i class="ri-settings-4-line"></i> Settings</a>
             </nav>
         </aside>
@@ -35,6 +36,10 @@
                     <input type="text" id="globalSearch" placeholder="Search ideas, videos, scripts..." oninput="onSearchInput(this.value)">
                 </div>
                 <div class="header-actions">
+                    <div id="hardwareStatusPill" title="Live RTX GPU, ComfyUI & Kokoro TTS status" style="display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);font-size:11px;color:var(--text-muted);white-space:nowrap;">
+                        <i class="ri-cpu-line" style="color:#00cec9;"></i>
+                        <span id="hardwareStatusText">Checking GPU...</span>
+                    </div>
                     <button class="btn btn-primary" onclick="toggleModal('ideaModal')">
                         <i class="ri-add-line"></i> New Idea
                     </button>
@@ -424,6 +429,72 @@
                     </div>
                 </div>
             </div>
+
+            <!-- TAB 7: OPTIONAL DRAMA SERIES STUDIO -->
+            <div class="dashboard-content" id="view-series" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">🎬 Drama Series Studio (Optional · ComfyUI Only)</h2>
+                        <p style="font-size: 13px; color: var(--text-muted);">Create binge-watchable multi-episode series with full edit &amp; approval gates at every stage.</p>
+                    </div>
+                </div>
+
+                <div class="glass" style="padding: 18px; border-radius: 16px; margin-bottom: 20px;">
+                    <h3 style="margin-bottom: 12px; font-size: 15px;">Create New Drama Series</h3>
+                    <form id="seriesCreateForm" onsubmit="createDramaSeries(event)">
+                        <div class="form-group">
+                            <label>Story Premise</label>
+                            <textarea id="seriesPremise" rows="2" required placeholder="e.g. A lone werewolf in Seoul secretly falls in love with a ruthless monster hunter"></textarea>
+                        </div>
+                        <div class="form-row" style="gap: 10px;">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Character / Visual Style</label>
+                                <input type="text" id="seriesStyle" value="K-pop / Modern K-Drama" placeholder="e.g. K-pop, Indian Cinema, 90s Retro">
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Episodes</label>
+                                <input type="number" id="seriesEpCount" min="1" max="20" value="4">
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Episode Length</label>
+                                <select id="seriesEpDuration">
+                                    <option value="45" selected>45s (~8 scenes)</option>
+                                    <option value="60">60s (~11 scenes)</option>
+                                    <option value="120">120s (~22 scenes)</option>
+                                    <option value="180">180s (~32 scenes)</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>GPU Cooldown (sec)</label>
+                                <input type="number" id="seriesCooldown" min="0" max="300" value="60">
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 12px;">
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+                                <input type="checkbox" id="seriesEnableTts" checked style="accent-color: #00b894;"> TTS Character Voices
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+                                <input type="checkbox" id="seriesEnableSubtitles" checked style="accent-color: #fdcb6e;"> Subtitles
+                            </label>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+                                <input type="checkbox" id="seriesEnableMusic" checked style="accent-color: #00cec9;"> ComfyUI Musical Score
+                            </label>
+                            <input type="text" id="seriesComfyuiPath" placeholder="ComfyUI URL (default http://127.0.0.1:8188)" style="flex: 1; min-width: 220px;">
+                            <button type="submit" class="btn btn-primary"><i class="ri-magic-line"></i> Generate Story Bible</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 280px 1fr; gap: 18px; align-items: start;">
+                    <div class="glass" style="padding: 14px; border-radius: 16px;">
+                        <h4 style="margin-bottom: 10px; font-size: 14px;">Saved Series</h4>
+                        <div id="seriesList" style="display: flex; flex-direction: column; gap: 8px;"></div>
+                    </div>
+                    <div id="seriesWorkspace" class="glass" style="padding: 18px; border-radius: 16px; min-height: 260px;">
+                        <p style="color: var(--text-muted); font-size: 13px;">Select or create a Drama Series to edit Story Bible, approve Character Sheets, direct Episodes, and render scenes in ComfyUI.</p>
+                    </div>
+                </div>
+            </div>
         </main>
     </div>
 
@@ -557,6 +628,23 @@
                         </div>
                     </div>
 
+                    <div class="form-row" style="margin-top: 12px; align-items: center;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label><i class="ri-movie-2-line"></i> Video Render Engine</label>
+                            <div style="display: inline-flex; gap: 6px; padding: 4px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;">
+                                <button type="button" id="ideaEngineWanBtn" class="btn-sm" onclick="setVideoEngineToggle('idea', 'wan')" style="padding: 6px 12px; border-radius: 7px; border: none; background: rgba(162,155,254,0.28); color: #fff; font-weight: 600; cursor: pointer;">Wan 2.2 (Local)</button>
+                                <button type="button" id="ideaEngineComfyBtn" class="btn-sm" onclick="setVideoEngineToggle('idea', 'comfyui')" style="padding: 6px 12px; border-radius: 7px; border: none; background: transparent; color: var(--text-muted); font-weight: 600; cursor: pointer;">ComfyUI (MiniMax H3)</button>
+                            </div>
+                            <input type="hidden" id="ideaVideoEngine" value="wan">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 18px; font-size: 13px;">
+                                <input type="checkbox" id="ideaPreferComfyMusic" checked style="width: 15px; height: 15px; accent-color: #00cec9; cursor: pointer;">
+                                Prefer ComfyUI Musical Score (content-based)
+                            </label>
+                        </div>
+                    </div>
+
                     <div class="form-group" style="margin-top: 12px; margin-bottom: 0;">
                         <label><i class="ri-node-tree"></i> ComfyUI Path / URL / Workflow JSON (Idea Override)</label>
                         <div style="display: flex; gap: 8px; align-items: center;">
@@ -565,6 +653,50 @@
                         </div>
                         <div id="ideaComfyuiStatus" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: none;"></div>
                     </div>
+
+                    <details id="ideaRefSheetsDetails" style="margin-top: 12px; padding: 10px 12px; background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
+                        <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: #00cec9; display: flex; align-items: center; gap: 8px;">
+                            <i class="ri-user-star-line"></i> Optional Character & Environment Sheets (Idea Override)
+                        </summary>
+                        <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px;">
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">🦸 Main Hero / Character Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="ideaSheetFileHero" accept="image/png,image/jpeg,image/webp" onchange="uploadIdeaRefSheet('hero', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearIdeaRefSheet('hero')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="ideaSheetPathHero" value="">
+                                <div id="ideaSheetStatusHero" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="ideaSheetDescHero" placeholder="Hero identity lock (e.g. Hanuman, golden crown, saffron dhoti, holding golden gada mace)" style="width: 100%; font-size: 12px;">
+                            </div>
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">😈 Villain Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="ideaSheetFileVillain" accept="image/png,image/jpeg,image/webp" onchange="uploadIdeaRefSheet('villain', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearIdeaRefSheet('villain')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="ideaSheetPathVillain" value="">
+                                <div id="ideaSheetStatusVillain" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="ideaSheetDescVillain" placeholder="Villain identity lock (e.g. Ravana / demon commander in dark bronze armor)" style="width: 100%; font-size: 12px;">
+                            </div>
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">🏰 Environment Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="ideaSheetFileEnvironment" accept="image/png,image/jpeg,image/webp" onchange="uploadIdeaRefSheet('environment', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearIdeaRefSheet('environment')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="ideaSheetPathEnvironment" value="">
+                                <div id="ideaSheetStatusEnvironment" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="ideaSheetDescEnvironment" placeholder="Environment lock (e.g. Golden Lanka fortress, stormy ocean waves, ancient stone pillars)" style="width: 100%; font-size: 12px;">
+                            </div>
+                        </div>
+                    </details>
 
                     <!-- Model Selection per Task -->
                     <div style="margin-top: 16px; padding: 16px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;">
@@ -917,6 +1049,22 @@
                             </label>
                         </div>
                     </div>
+                    <div class="form-row" style="margin-top: 10px; align-items: center;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label><i class="ri-movie-2-line"></i> Video Render Engine</label>
+                            <div style="display: inline-flex; gap: 6px; padding: 4px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;">
+                                <button type="button" id="channelEngineWanBtn" class="btn-sm" onclick="setVideoEngineToggle('channel', 'wan')" style="padding: 6px 12px; border-radius: 7px; border: none; background: rgba(162,155,254,0.28); color: #fff; font-weight: 600; cursor: pointer;">Wan 2.2 (Local)</button>
+                                <button type="button" id="channelEngineComfyBtn" class="btn-sm" onclick="setVideoEngineToggle('channel', 'comfyui')" style="padding: 6px 12px; border-radius: 7px; border: none; background: transparent; color: var(--text-muted); font-weight: 600; cursor: pointer;">ComfyUI (MiniMax H3)</button>
+                            </div>
+                            <input type="hidden" id="channelVideoEngine" value="wan">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 18px; font-size: 13px;">
+                                <input type="checkbox" id="channelPreferComfyMusic" checked style="width: 15px; height: 15px; accent-color: #00cec9; cursor: pointer;">
+                                Prefer ComfyUI Musical Score (content-based)
+                            </label>
+                        </div>
+                    </div>
                     <div class="form-group" style="margin-top: 6px;">
                         <label><i class="ri-node-tree"></i> ComfyUI Path / URL / Workflow JSON (Channel Default)</label>
                         <div style="display: flex; gap: 8px; align-items: center;">
@@ -925,6 +1073,49 @@
                         </div>
                         <div id="channelComfyuiStatus" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: none;"></div>
                     </div>
+                    <details id="channelRefSheetsDetails" style="margin-top: 8px; padding: 10px 12px; background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
+                        <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: #00cec9; display: flex; align-items: center; gap: 8px;">
+                            <i class="ri-user-star-line"></i> Optional Reference Sheets (Main Hero · Villain · Environment)
+                        </summary>
+                        <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px;">
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">🦸 Main Hero Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="channelSheetFileHero" accept="image/png,image/jpeg,image/webp" onchange="uploadChannelRefSheet('hero', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearChannelRefSheet('hero')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="channelSheetPathHero" value="">
+                                <div id="channelSheetStatusHero" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="channelSheetDescHero" placeholder="Hero identity lock (e.g. Hanuman, golden crown, saffron dhoti, holding golden gada mace)" style="width: 100%; font-size: 12px;">
+                            </div>
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">😈 Villain Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="channelSheetFileVillain" accept="image/png,image/jpeg,image/webp" onchange="uploadChannelRefSheet('villain', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearChannelRefSheet('villain')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="channelSheetPathVillain" value="">
+                                <div id="channelSheetStatusVillain" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="channelSheetDescVillain" placeholder="Villain identity lock (e.g. Ravana / demon commander in dark bronze armor)" style="width: 100%; font-size: 12px;">
+                            </div>
+                            <div style="padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                                    <span style="font-size: 12px; font-weight: 600; color: #fff;">🏰 Environment Sheet</span>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <input type="file" id="channelSheetFileEnvironment" accept="image/png,image/jpeg,image/webp" onchange="uploadChannelRefSheet('environment', this)" style="font-size: 11px; max-width: 190px;">
+                                        <button type="button" class="btn-sm" onclick="clearChannelRefSheet('environment')" style="padding: 4px 8px; font-size: 11px; background: rgba(255,118,117,0.12); color: #ff7675; border: 1px solid rgba(255,118,117,0.3); border-radius: 6px; cursor: pointer;">Clear</button>
+                                    </div>
+                                </div>
+                                <input type="hidden" id="channelSheetPathEnvironment" value="">
+                                <div id="channelSheetStatusEnvironment" style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;"></div>
+                                <input type="text" id="channelSheetDescEnvironment" placeholder="Environment lock (e.g. Golden Lanka fortress, stormy ocean waves, ancient stone pillars)" style="width: 100%; font-size: 12px;">
+                            </div>
+                        </div>
+                    </details>
                     <div class="form-actions" style="display: flex; gap: 10px; margin-top: 18px;">
                         <button type="button" class="btn" onclick="toggleModal('channelModal')" style="flex: 1; background: rgba(255,255,255,0.06);">Cancel</button>
                         <button type="submit" class="btn btn-primary" style="flex: 2;">

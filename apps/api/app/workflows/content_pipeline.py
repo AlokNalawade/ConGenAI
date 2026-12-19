@@ -64,6 +64,44 @@ def _format_bullets(items: Optional[list], empty_label: str = "(none)") -> str:
         return f"  {empty_label}"
     return "\n".join(f"  - {item}" for item in items)
 
+
+def _select_scene_reference_images(reference_sheets: Optional[Dict[str, Any]], scene_text: str = "") -> list[str]:
+    """Select active Hero/Villain/Environment reference sheet images for a scene."""
+    if not isinstance(reference_sheets, dict) or not reference_sheets:
+        return []
+    text_low = (scene_text or "").lower()
+    selected: list[str] = []
+
+    def _valid_img(role: str) -> Optional[str]:
+        entry = reference_sheets.get(role)
+        if not isinstance(entry, dict):
+            return None
+        p = str(entry.get("image_path") or "").strip()
+        return p if p and os.path.isfile(p) else None
+
+    hero_img = _valid_img("hero")
+    villain_img = _valid_img("villain")
+    env_img = _valid_img("environment")
+
+    villain_desc = str((reference_sheets.get("villain") or {}).get("description") or "").lower()
+    villain_tokens = [w for w in re.findall(r"[a-z]{4,}", villain_desc)][:8]
+    has_villain_cue = bool(
+        villain_img
+        and (
+            any(k in text_low for k in ("villain", "enemy", "opponent", "rival", "demon", "monster", "boss", "clash", "duel", "attack"))
+            or any(tok in text_low for tok in villain_tokens)
+        )
+    )
+    villain_only = has_villain_cue and not any(k in text_low for k in ("hero", "protagonist", "knight", "warrior", "hanuman"))
+
+    if hero_img and not villain_only:
+        selected.append(hero_img)
+    if has_villain_cue and villain_img:
+        selected.append(villain_img)
+    if env_img:
+        selected.append(env_img)
+    return selected
+
 class ContentPipeline:
     async def _apply_background_music(self, ctx: WorkflowContext, video_path: str) -> str:
         """Apply an explicitly selected soundtrack stored inside local assets."""
@@ -439,6 +477,9 @@ class ContentPipeline:
                 ch_row = await db.get(DBChannel, ctx.channel_id)
                 if ch_row:
                     ctx.channel_name = ch_row.name
+                    ch_desc = (getattr(ch_row, "description", None) or "").strip()
+                    if ch_desc and ch_desc.lower() not in (ctx.description or "").lower():
+                        ctx.description = f"{ctx.description}\nChannel Creative Direction: {ch_desc}".strip()
                     if isinstance(ch_row.reference_channels, list):
                         ctx.reference_channels = list(ch_row.reference_channels)
                     if getattr(ch_row, "comfyui_path", None):
@@ -560,10 +601,34 @@ class ContentPipeline:
         from app.core.config import settings as _app_settings
         meta_comfy = str((ctx.strategy_dna or {}).get("comfyui_path") or "").strip() or None
         global_comfy = str(getattr(_app_settings, "COMFYUI_PATH", "") or "").strip() or None
+        raw_vengine = str(
+            (ctx.strategy_dna or {}).get("video_engine")
+            or channel_meta.get("video_engine")
+            or "auto"
+        ).strip().lower()
+        ctx.video_engine = raw_vengine if raw_vengine in {"wan", "comfyui", "auto"} else "auto"
+        raw_mengine = str(
+            (ctx.strategy_dna or {}).get("music_engine")
+            or channel_meta.get("music_engine")
+            or "comfyui"
+        ).strip().lower()
+        ctx.music_engine = raw_mengine if raw_mengine in {"comfyui", "procedural"} else "comfyui"
+        raw_sheets = (ctx.strategy_dna or {}).get("reference_sheets") or channel_meta.get("reference_sheets")
+        if isinstance(raw_sheets, dict) and raw_sheets:
+            ctx.reference_sheets = raw_sheets
+            sheet_notes = []
+            for role_key, role_label in (("hero", "Main Hero"), ("villain", "Villain"), ("environment", "Environment")):
+                entry = raw_sheets.get(role_key)
+                if isinstance(entry, dict) and str(entry.get("description") or "").strip():
+                    sheet_notes.append(f"{role_label}: {str(entry['description']).strip()}")
+            if sheet_notes and "Reference Sheets:" not in (ctx.description or ""):
+                ctx.description = f"{ctx.description}\nReference Sheets: {'; '.join(sheet_notes)}".strip()
         ctx.comfyui_path = meta_comfy or idea_comfy_path or channel_comfy_path or global_comfy
+        if ctx.video_engine == "comfyui" and not ctx.comfyui_path:
+            ctx.comfyui_path = str(getattr(_app_settings, "COMFYUI_HOST", "http://127.0.0.1:8188") or "http://127.0.0.1:8188").strip()
         if ctx.comfyui_path:
             await log_manager.broadcast(
-                f"🎛️ [ComfyUI] Active path configured: {ctx.comfyui_path}",
+                f"🎛️ [ComfyUI] Active path configured: {ctx.comfyui_path} (video_engine={ctx.video_engine}, music_engine={ctx.music_engine})",
                 agent="ContentPipeline",
             )
 
@@ -1735,13 +1800,44 @@ class ContentPipeline:
         if total_dur <= 0:
             total_dur = sum(float(v.get("duration") or 5.0) for v in ctx.scene_assets.values()) or 6.0
 
-        bgm_path = resolve_or_generate_music_track(
-            music_style=ctx.music_style,
-            preferred_track=ctx.music_track,
-            duration=total_dur,
-            generate_fallback=True,
-            topic_hint=f"{ctx.title} {ctx.description}",
-        )
+        bgm_path: Optional[str] = None
+        if getattr(ctx, "music_engine", "comfyui") != "procedural" and not ctx.music_track:
+            try:
+                from app.services.comfyui_service import ComfyUIService
+                score_prompt = ComfyUIService.build_music_prompt(
+                    topic_hint=f"{ctx.title} {ctx.description}",
+                    music_style=ctx.music_style,
+                    duration=total_dur,
+                )
+                comfy_music = ComfyUIService(timeout_seconds=180.0)
+                score_res = await comfy_music.generate_music(
+                    prompt=score_prompt,
+                    duration=total_dur,
+                    seed=int(ctx.seed_offset or 42) + 77,
+                    comfyui_path=ctx.comfyui_path,
+                    free_after=True,
+                )
+                bgm_path = score_res.get("path")
+                if bgm_path:
+                    await log_manager.broadcast(
+                        f"🎵 [ComfyUI Music] Generated content-aware score ({score_res.get('model')}): {score_prompt[:90]}...",
+                        agent="ContentPipeline",
+                    )
+            except Exception as music_exc:
+                logger.warning("ComfyUI music score unavailable (%s); falling back to local procedural score.", music_exc)
+                await log_manager.broadcast(
+                    f"⚠️ [ComfyUI Music] Unavailable ({str(music_exc)[:120]}); using local procedural score.",
+                    agent="ContentPipeline",
+                )
+
+        if not bgm_path:
+            bgm_path = resolve_or_generate_music_track(
+                music_style=ctx.music_style,
+                preferred_track=ctx.music_track,
+                duration=total_dur,
+                generate_fallback=True,
+                topic_hint=f"{ctx.title} {ctx.description}",
+            )
         if not bgm_path:
             return final_path
 
@@ -1759,9 +1855,9 @@ class ContentPipeline:
                     pass
             return mixed_path or final_path
         finally:
-            # Clean up synthesized per-run WAV after mixing it into the final video
+            # Clean up synthesized per-run WAV/MP3 after mixing it into the final video
             bname = os.path.basename(bgm_path)
-            if (bname.startswith("bgm_pulse_") or bname.startswith("bgm_synth_")) and os.path.exists(bgm_path):
+            if (bname.startswith("bgm_pulse_") or bname.startswith("bgm_synth_") or bname.startswith("comfy_")) and os.path.exists(bgm_path):
                 try:
                     os.remove(bgm_path)
                 except OSError:
@@ -1816,9 +1912,19 @@ class ContentPipeline:
             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
 
         from app.services.comfyui_service import ComfyUIService, workflow_has_video_output
-        comfy_service = ComfyUIService(timeout_seconds=600.0) if ctx.comfyui_path else None
+        engine_pref = str(getattr(ctx, "video_engine", "auto") or "auto").lower()
+        comfy_service = ComfyUIService(timeout_seconds=600.0) if (ctx.comfyui_path or engine_pref == "comfyui") else None
         use_comfy_video = False
-        if ctx.comfyui_path and comfy_service is not None:
+        if engine_pref == "wan":
+            use_comfy_video = False
+        elif engine_pref == "comfyui":
+            target_path = ctx.comfyui_path or "http://127.0.0.1:8188"
+            if comfy_service is not None and (workflow_has_video_output(target_path) or await comfy_service.supports_video_generation(target_path)):
+                use_comfy_video = True
+                ctx.comfyui_path = target_path
+            else:
+                raise RuntimeError(f"ComfyUI video engine selected, but '{target_path}' has no video workflow or MiniMax H3 video capability.")
+        elif ctx.comfyui_path and comfy_service is not None:
             use_comfy_video = workflow_has_video_output(ctx.comfyui_path) or await comfy_service.supports_video_generation(ctx.comfyui_path)
 
         try:
@@ -1914,14 +2020,24 @@ class ContentPipeline:
                                     agent="WanVideoAgent",
                                 )
                             if use_comfy_video and comfy_service is not None:
+                                scene_refs = _select_scene_reference_images(
+                                    ctx.reference_sheets,
+                                    f"{raw_prompt} {data.get('visual_description') or ''} {data.get('narration') or ''}",
+                                )
+                                h3_prompt = VisualDNAService.append_minimax_audio_line(
+                                    sanitized_prompt,
+                                    dialogue_line=(data.get("narration") or ""),
+                                    allow_spoken=(not ctx.enable_voice and ctx.reel_format != "quote_reel"),
+                                )
                                 result = await comfy_service.generate_video(
-                                    prompt=sanitized_prompt,
+                                    prompt=h3_prompt,
                                     negative_prompt=neg_prompt,
                                     width=target_size[0],
                                     height=target_size[1],
                                     duration=min(duration, 6.0),
                                     seed=scene_seed,
                                     image_path=cond_img_path,
+                                    reference_images=scene_refs or None,
                                     comfyui_path=ctx.comfyui_path,
                                     cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
                                     free_after=(idx == total_scenes - 1),
@@ -2066,6 +2182,23 @@ class ContentPipeline:
             reviewer = RenderedSceneReviewService()
             previous_path = None
             reviewed_paths = []
+            plan_scenes_by_num = {
+                int(s.scene_number): s for s in (ctx.scene_plan.scenes if ctx.scene_plan else [])
+            }
+            continuity_contract_dict = (
+                ctx.scene_plan.continuity_contract.model_dump()
+                if ctx.scene_plan and getattr(ctx.scene_plan, "continuity_contract", None)
+                else {
+                    "character_identity": ctx.title or "",
+                    "environment": (ctx.description or ctx.title or "")[:260],
+                    "props_and_clothing": style_pack.name,
+                    "screen_direction": "Consistent forward narrative progression",
+                    "story_beats_summary": [
+                        f"Scene {s.scene_number} ({s.narrative_beat or 'beat'}): {s.visual_description or s.narration}"[:160]
+                        for s in (ctx.scene_plan.scenes if ctx.scene_plan else [])
+                    ],
+                }
+            )
             for idx, sc_num in enumerate(sorted_scenes):
                 await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                 rev_pct = 80 + int((idx / max(1, len(sorted_scenes))) * 8)
@@ -2074,6 +2207,14 @@ class ContentPipeline:
                     f"RENDER · Reviewing Scene {idx + 1}/{len(sorted_scenes)}",
                 )
                 data = ctx.scene_assets[sc_num]
+                plan_scene = plan_scenes_by_num.get(int(sc_num))
+                scene_beat = (data.get("narrative_beat") or (plan_scene.narrative_beat if plan_scene else "") or "").strip()
+                scene_outcome = (
+                    (plan_scene.expected_outcome if plan_scene else None)
+                    or (plan_scene.visual_description if plan_scene else None)
+                    or data.get("narration")
+                    or ""
+                )
                 current_path = data.get("video_path") or scene_video_paths[idx]
                 review = await reviewer.review_clip(
                     video_path=current_path,
@@ -2084,6 +2225,9 @@ class ContentPipeline:
                     previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
                     topic=ctx.title or "",
                     onscreen_text=data.get("onscreen_text") or "",
+                    continuity_contract=continuity_contract_dict,
+                    narrative_beat=scene_beat,
+                    intended_outcome=str(scene_outcome),
                 )
                 await log_manager.broadcast(
                     f"{'✅' if review.get('passed') else '⚠️'} Scene {sc_num} rendered review: "
@@ -2099,15 +2243,26 @@ class ContentPipeline:
                             f"{review.get('summary', 'visual mismatch')}"
                         )
 
-                    # Replace overloaded failed prompt with the focused single-shot repair prompt.
-                    repair_prompt = f"{correction}. Single continuous shot, clear subject motion, avoid repeating the previous scene."
+                    # Replace overloaded failed prompt with the focused single-shot repair prompt + continuity anchor.
+                    anchor_hint = (
+                        (plan_scene.continuity_anchor if plan_scene else None)
+                        or continuity_contract_dict.get("character_identity")
+                        or ""
+                    ).strip()
+                    env_hint = (continuity_contract_dict.get("environment") or "").strip()
+                    continuity_suffix = ", ".join(p for p in (anchor_hint[:100], env_hint[:100]) if p)
+                    repair_prompt = (
+                        f"{correction}. "
+                        + (f"Preserve {continuity_suffix}. " if continuity_suffix else "")
+                        + "Single continuous shot, clear subject motion, avoid repeating the previous scene."
+                    )
                     dna = VisualDNAService.decorate_prompt(repair_prompt, style_pack_name=style_pack.name)
                     repaired_prompt = sanitize_video_prompt(
                         dna["positive_prompt"], aspect_ratio=aspect_ratio,
                         is_animated=VisualDNAService.is_animated_pack(style_pack.name),
                     )
                     base_seed = int(data.get("video_seed") or style_pack.default_seed)
-                    retry_seed = base_seed + 7919
+                    retry_seed = base_seed + 7919 * (int(sc_num) + 1)
                     await _pause_gpu_cooldown(f"Scene {sc_num} retry", rev_pct)
                     await log_manager.broadcast(
                         f"♻️ Scene {sc_num}: selective Wan retry 1/1 ({repair_prompt[:110]}...)",
@@ -2123,14 +2278,24 @@ class ContentPipeline:
                         else None
                     )
                     if use_comfy_video and comfy_service is not None:
+                        retry_refs = _select_scene_reference_images(
+                            ctx.reference_sheets,
+                            f"{repair_prompt} {data.get('visual_description') or ''} {data.get('narration') or ''}",
+                        )
+                        h3_retry_prompt = VisualDNAService.append_minimax_audio_line(
+                            repaired_prompt,
+                            dialogue_line=(data.get("narration") or ""),
+                            allow_spoken=(not ctx.enable_voice and ctx.reel_format != "quote_reel"),
+                        )
                         retry_result = await comfy_service.generate_video(
-                            prompt=repaired_prompt,
+                            prompt=h3_retry_prompt,
                             negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
                             width=target_size[0],
                             height=target_size[1],
                             duration=min(max(1.0, float(data.get("duration") or 5.0)), 6.0),
                             seed=retry_seed,
                             image_path=retry_cond_img,
+                            reference_images=retry_refs or None,
                             comfyui_path=ctx.comfyui_path,
                             cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
                             free_after=True,
@@ -2197,6 +2362,9 @@ class ContentPipeline:
                         previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
                         topic=ctx.title or "",
                         onscreen_text=data.get("onscreen_text") or "",
+                        continuity_contract=continuity_contract_dict,
+                        narrative_beat=scene_beat,
+                        intended_outcome=str(scene_outcome),
                     )
                     retry_score = float(retry_review.get("score") or 0.0)
                     if not retry_review.get("passed"):
@@ -2241,6 +2409,45 @@ class ContentPipeline:
         final_path = await self._apply_continuous_bgm(ctx, video_agent, final_path)
 
         final_path = await self._apply_background_music(ctx, final_path)
+
+        if review_enabled:
+            from app.services.rendered_scene_review import RenderedSceneReviewService
+            auditor = RenderedSceneReviewService()
+            total_dur = sum(float(ctx.scene_assets[s].get("duration") or 5.0) for s in sorted_scenes)
+            scenes_summary = [
+                {
+                    "scene_number": int(s),
+                    "narrative_beat": ctx.scene_assets[s].get("narrative_beat") or "",
+                    "narration": (ctx.scene_assets[s].get("narration") or "")[:140],
+                    "visual_prompt": (ctx.scene_assets[s].get("visual_prompt") or "")[:160],
+                }
+                for s in sorted_scenes
+            ]
+            audit = await auditor.audit_final_video(
+                final_video_path=final_path,
+                topic=ctx.title or "",
+                story_arc=(ctx.scene_plan.story_arc if ctx.scene_plan else "") or "",
+                continuity_contract=(
+                    ctx.scene_plan.continuity_contract.model_dump()
+                    if ctx.scene_plan and getattr(ctx.scene_plan, "continuity_contract", None)
+                    else None
+                ),
+                scenes_summary=scenes_summary,
+                total_duration=total_dur,
+            )
+            await log_manager.broadcast(
+                f"{'✅' if audit.get('passed') else '❌'} Final-video story audit: "
+                f"story={audit.get('score', 0):.0f}/100, continuity={audit.get('continuity_score', 0):.0f}/100 — {audit.get('summary', '')}",
+                agent="FinalStoryAudit",
+            )
+            if not audit.get("passed"):
+                gaps = "; ".join(audit.get("story_gaps") or [])
+                raise RuntimeError(
+                    f"Final-video story audit rejected assembled video "
+                    f"(story={audit.get('score', 0):.0f}/100, continuity={audit.get('continuity_score', 0):.0f}/100): "
+                    f"{audit.get('summary', '')}" + (f" [{gaps}]" if gaps else "")
+                )
+
         ctx.final_video_path = final_path
         final_asset = DBAsset(
             content_id=ctx.content_id,

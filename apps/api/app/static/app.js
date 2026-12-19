@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'settings'];
+    const views = ['dashboard', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'series', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -44,6 +44,8 @@ function switchTab(linkEl, tabName) {
         loadIdeasView();
     } else if (tabName === 'videos') {
         loadVideosView();
+    } else if (tabName === 'series') {
+        loadSeriesView();
     }
 }
 
@@ -581,6 +583,17 @@ async function copyTextWithFeedback(text, btnEl) {
     }
 }
 
+function playVideoFromGallery(videoId) {
+    const item = _allVideos.find(x => x.id === videoId);
+    if (!item || !item.video_path) return;
+    playVideoDirect(getAssetUrl(item.video_path), item.title || 'Video Preview');
+}
+
+function deleteVideoFromGallery(videoId) {
+    const item = _allVideos.find(x => x.id === videoId);
+    deleteContent(videoId, item?.title || 'this video');
+}
+
 function copyVideoCaption(videoId, btnEl) {
     const item = _allVideos.find(x => x.id === videoId);
     if (!item || !item.social_caption) return;
@@ -607,7 +620,7 @@ function _buildVideoCardHtml(v) {
          onmouseover="this.style.transform='translateY(-3px)';this.style.boxShadow='0 12px 32px rgba(0,0,0,0.4)'"
          onmouseout="this.style.transform='';this.style.boxShadow=''">
         <div style="position:relative;background:#000;height:220px;overflow:hidden;cursor:pointer;"
-             onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')">
+             onclick="playVideoFromGallery('${v.id}')">
             <video src="${videoUrl}#t=0.5" style="width:100%;height:100%;object-fit:cover;" preload="metadata"></video>
             <div style="position:absolute;inset:0;background:rgba(0,0,0,0.35);opacity:0;transition:opacity 0.2s;display:flex;align-items:center;justify-content:center;"
                  onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0'">
@@ -640,7 +653,7 @@ function _buildVideoCardHtml(v) {
                 <pre style="white-space:pre-wrap;font-family:inherit;font-size:11px;color:#e5e7eb;margin:6px 0 0;line-height:1.4;max-height:140px;overflow-y:auto;">${escapeHtml(v.social_caption)}</pre>
             </details>` : ''}
             <div style="display:flex;gap:8px;">
-                <button onclick="playVideoDirect('${videoUrl}', '${escapeHtml(v.title || '')}')"
+                <button onclick="playVideoFromGallery('${v.id}')"
                     style="flex:1;padding:7px;font-size:12px;border-radius:9px;border:none;background:linear-gradient(135deg,#00b894,#00cec9);color:#fff;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;">
                     <i class="ri-play-fill"></i> Play
                 </button>
@@ -666,7 +679,7 @@ function _buildVideoCardHtml(v) {
                     title="Review &amp; Approve">
                     <i class="ri-checkbox-circle-line"></i>
                 </button>` : ''}
-                <button onclick="deleteContent('${v.id}', '${escapeHtml(v.title || '')}')"
+                <button onclick="deleteVideoFromGallery('${v.id}')"
                     style="padding:7px 11px;font-size:12px;border-radius:9px;border:1px solid rgba(255,118,117,0.3);background:rgba(255,118,117,0.1);color:#ff7675;cursor:pointer;display:flex;align-items:center;"
                     title="Delete Video &amp; Assets">
                     <i class="ri-delete-bin-line"></i>
@@ -845,6 +858,8 @@ function buildIdeaMetadata(type) {
     const brandHandle = brandHandleEl ? brandHandleEl.value.trim() : '';
     const comfyPathEl = document.getElementById('ideaComfyuiPath');
     const comfyPath = comfyPathEl ? comfyPathEl.value.trim() : '';
+    const videoEngine = document.getElementById('ideaVideoEngine')?.value || 'wan';
+    const preferComfyMusic = Boolean(document.getElementById('ideaPreferComfyMusic')?.checked ?? true);
     const targetDuration = getSelectedTargetDuration();
     const metadataJson = {
         enable_voice: enableVoice,
@@ -852,6 +867,8 @@ function buildIdeaMetadata(type) {
         enable_sfx: enableSfx,
         enable_text: enableText,
         music_style: musicChoice.music_style,
+        video_engine: videoEngine,
+        music_engine: preferComfyMusic ? 'comfyui' : 'procedural',
         reel_format: type === 'Quote Reel' ? 'quote_reel' : 'standard',
     };
     if (musicChoice.music_track) metadataJson.music_track = musicChoice.music_track;
@@ -860,6 +877,8 @@ function buildIdeaMetadata(type) {
     if (brandHandle) metadataJson.brand_handle = brandHandle;
     if (comfyPath) metadataJson.comfyui_path = comfyPath;
     if (targetDuration) metadataJson.target_duration = targetDuration;
+    const ideaRefSheets = readRefSheetsFromForm('idea');
+    if (Object.keys(ideaRefSheets).length > 0) metadataJson.reference_sheets = ideaRefSheets;
     return metadataJson;
 }
 
@@ -906,6 +925,7 @@ document.getElementById('ideaForm').addEventListener('submit', async (e) => {
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        clearAllRefSheetsFor('idea');
         onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
         onIdeaDurationChange('');
         fetchPipeline();
@@ -988,6 +1008,7 @@ async function submitEndToEnd() {
             const batchData = await batchRes.json();
             toggleModal('ideaModal');
             document.getElementById('ideaForm').reset();
+            clearAllRefSheetsFor('idea');
             onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
             onIdeaDurationChange('');
             switchTab(document.getElementById('nav-dashboard'), 'dashboard');
@@ -1026,6 +1047,7 @@ async function submitEndToEnd() {
         
         toggleModal('ideaModal');
         document.getElementById('ideaForm').reset();
+        clearAllRefSheetsFor('idea');
         onIdeaTypeChange(document.getElementById('ideaType')?.value || 'Educational');
         onIdeaDurationChange('');
         
@@ -1138,6 +1160,34 @@ connectLogsWebSocket();
 
 // Polling interval every 3 seconds to keep dashboard & cards 100% in sync
 setInterval(fetchPipeline, 3000);
+
+async function refreshHardwareStatus() {
+    const pill = document.getElementById('hardwareStatusPill');
+    const txt = document.getElementById('hardwareStatusText');
+    if (!pill || !txt) return;
+    try {
+        const res = await fetch(`${API_BASE}/system/hardware`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const parts = [];
+        if (data.gpu) {
+            const capWarn = data.gpu.power_warning ? ' ⚠️' : '';
+            parts.push(`${data.gpu.temp_c}°C · ${Math.round(data.gpu.power_limit_w)}W${capWarn}`);
+            pill.style.borderColor = data.gpu.power_warning ? 'rgba(253, 203, 110, 0.5)' : 'rgba(0, 184, 148, 0.35)';
+            pill.title = data.gpu.power_warning
+                ? `${data.gpu.name}: Power limit is ${data.gpu.power_limit_w}W (>475W). Consider nvidia-smi -pl 425 to prevent PSU trips.`
+                : `${data.gpu.name}: ${data.gpu.power_draw_w}W / ${data.gpu.power_limit_w}W`;
+        }
+        const c = data.comfyui || {};
+        parts.push(c.online ? `ComfyUI ${(c.queue_running || 0) + (c.queue_pending || 0)}q` : 'ComfyUI off');
+        if (data.kokoro_tts?.ready) parts.push('Kokoro ✓');
+        txt.textContent = parts.join(' · ') || 'Ready';
+    } catch (_) {
+        // Ignore transient polling errors
+    }
+}
+refreshHardwareStatus();
+setInterval(refreshHardwareStatus, 15000);
 
 function playVideoDirect(url, title = "Video Preview") {
     const player = document.getElementById('videoPlayer');
@@ -1388,6 +1438,10 @@ function openChannelModal(channelId, presetKey) {
     document.getElementById('channelBrandHandle').value = ch?.brand_handle || '';
     const chComfyEl = document.getElementById('channelComfyuiPath');
     if (chComfyEl) chComfyEl.value = ch?.comfyui_path || '';
+    const defaultEngine = meta.video_engine || (ch?.comfyui_path ? 'comfyui' : 'wan');
+    setVideoEngineToggle('channel', defaultEngine);
+    const chComfyMusicEl = document.getElementById('channelPreferComfyMusic');
+    if (chComfyMusicEl) chComfyMusicEl.checked = (meta.music_engine || 'comfyui') !== 'procedural';
     const chStatusEl = document.getElementById('channelComfyuiStatus');
     if (chStatusEl) { chStatusEl.style.display = 'none'; chStatusEl.innerText = ''; }
     const chVoiceEl = document.getElementById('channelEnableVoice');
@@ -1417,6 +1471,18 @@ function openChannelModal(channelId, presetKey) {
     document.getElementById('channelReferenceList').value = (ch?.reference_channels || []).map(r =>
         [r.name || '', r.handle_or_url || '', r.notes || ''].filter(Boolean).join(' | ')
     ).join('\n');
+    const sheets = meta.reference_sheets || {};
+    for (const [role, suffix] of [['hero', 'Hero'], ['villain', 'Villain'], ['environment', 'Environment']]) {
+        const entry = sheets[role] || {};
+        const pEl = document.getElementById(`channelSheetPath${suffix}`);
+        const dEl = document.getElementById(`channelSheetDesc${suffix}`);
+        const sEl = document.getElementById(`channelSheetStatus${suffix}`);
+        const fEl = document.getElementById(`channelSheetFile${suffix}`);
+        if (pEl) pEl.value = entry.image_path || '';
+        if (dEl) dEl.value = entry.description || '';
+        if (fEl) fEl.value = '';
+        if (sEl) sEl.innerText = entry.image_path ? `✅ Loaded: ${entry.image_path.split(/[\\/]/).pop()}` : '';
+    }
     toggleModal('channelModal');
 }
 
@@ -1452,6 +1518,8 @@ async function saveChannel(e) {
         enable_sfx: Boolean(document.getElementById('channelEnableSfx')?.checked ?? true),
         enable_text: enableTextVal,
         music_style: musicChoice.music_style,
+        video_engine: document.getElementById('channelVideoEngine')?.value || 'wan',
+        music_engine: Boolean(document.getElementById('channelPreferComfyMusic')?.checked ?? true) ? 'comfyui' : 'procedural',
         reel_format: isQuoteMode ? 'quote_reel' : 'standard',
     };
     if (musicChoice.music_track) {
@@ -1460,6 +1528,19 @@ async function saveChannel(e) {
         delete extraMeta.music_track;
     }
     if (voiceName) extraMeta.voice_name = voiceName;
+    const refSheets = {};
+    for (const [role, suffix] of [['hero', 'Hero'], ['villain', 'Villain'], ['environment', 'Environment']]) {
+        const imgPath = (document.getElementById(`channelSheetPath${suffix}`)?.value || '').trim();
+        const desc = (document.getElementById(`channelSheetDesc${suffix}`)?.value || '').trim();
+        if (imgPath || desc) {
+            refSheets[role] = { image_path: imgPath, description: desc };
+        }
+    }
+    if (Object.keys(refSheets).length > 0) {
+        extraMeta.reference_sheets = refSheets;
+    } else {
+        delete extraMeta.reference_sheets;
+    }
     const payload = {
         name: document.getElementById('channelName').value.trim(),
         niche: document.getElementById('channelNiche').value.trim() || null,
@@ -1503,6 +1584,120 @@ async function deleteChannel(channelId, name) {
         fetchPipeline();
     } catch (err) {
         alert('Failed to delete channel: ' + err.message);
+    }
+}
+
+function readRefSheetsFromForm(prefix) {
+    const refSheets = {};
+    for (const [role, suffix] of [['hero', 'Hero'], ['villain', 'Villain'], ['environment', 'Environment']]) {
+        const imgPath = (document.getElementById(`${prefix}SheetPath${suffix}`)?.value || '').trim();
+        const desc = (document.getElementById(`${prefix}SheetDesc${suffix}`)?.value || '').trim();
+        if (imgPath || desc) {
+            refSheets[role] = { image_path: imgPath, description: desc };
+        }
+    }
+    return refSheets;
+}
+
+function populateRefSheetsInForm(prefix, sheets) {
+    const safeSheets = (sheets && typeof sheets === 'object') ? sheets : {};
+    for (const [role, suffix] of [['hero', 'Hero'], ['villain', 'Villain'], ['environment', 'Environment']]) {
+        const entry = safeSheets[role] || {};
+        const pEl = document.getElementById(`${prefix}SheetPath${suffix}`);
+        const dEl = document.getElementById(`${prefix}SheetDesc${suffix}`);
+        const sEl = document.getElementById(`${prefix}SheetStatus${suffix}`);
+        const fEl = document.getElementById(`${prefix}SheetFile${suffix}`);
+        if (pEl) pEl.value = entry.image_path || '';
+        if (dEl) dEl.value = entry.description || '';
+        if (fEl) fEl.value = '';
+        if (sEl) sEl.innerText = entry.image_path ? `✅ Loaded: ${entry.image_path.split(/[\\/]/).pop()}` : '';
+    }
+}
+
+async function uploadRefSheetFor(prefix, role, inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    const cap = role.charAt(0).toUpperCase() + role.slice(1);
+    const statusEl = document.getElementById(`${prefix}SheetStatus${cap}`);
+    const pathEl = document.getElementById(`${prefix}SheetPath${cap}`);
+    if (statusEl) statusEl.innerText = 'Uploading reference sheet...';
+    try {
+        const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('Failed to read file'));
+            reader.readAsDataURL(file);
+        });
+        const res = await fetch(`${API_BASE}/channels/reference-sheet/upload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role, filename: file.name, data_base64: dataUrl }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (pathEl) pathEl.value = data.image_path;
+        if (statusEl) statusEl.innerText = `✅ Uploaded: ${data.filename}`;
+    } catch (err) {
+        if (statusEl) statusEl.innerText = `❌ Upload failed: ${err.message}`;
+    }
+}
+
+function clearRefSheetFor(prefix, role) {
+    const cap = role.charAt(0).toUpperCase() + role.slice(1);
+    const pathEl = document.getElementById(`${prefix}SheetPath${cap}`);
+    const descEl = document.getElementById(`${prefix}SheetDesc${cap}`);
+    const statusEl = document.getElementById(`${prefix}SheetStatus${cap}`);
+    const fileEl = document.getElementById(`${prefix}SheetFile${cap}`);
+    if (pathEl) pathEl.value = '';
+    if (descEl) descEl.value = '';
+    if (statusEl) statusEl.innerText = '';
+    if (fileEl) fileEl.value = '';
+}
+
+function clearAllRefSheetsFor(prefix) {
+    for (const role of ['hero', 'villain', 'environment']) {
+        clearRefSheetFor(prefix, role);
+    }
+}
+
+async function uploadChannelRefSheet(role, inputEl) {
+    return uploadRefSheetFor('channel', role, inputEl);
+}
+
+function clearChannelRefSheet(role) {
+    clearRefSheetFor('channel', role);
+}
+
+async function uploadIdeaRefSheet(role, inputEl) {
+    return uploadRefSheetFor('idea', role, inputEl);
+}
+
+function clearIdeaRefSheet(role) {
+    clearRefSheetFor('idea', role);
+}
+
+function setVideoEngineToggle(prefix, engine) {
+    const normalized = engine === 'comfyui' ? 'comfyui' : 'wan';
+    const hiddenEl = document.getElementById(`${prefix}VideoEngine`);
+    const wanBtn = document.getElementById(`${prefix}EngineWanBtn`);
+    const comfyBtn = document.getElementById(`${prefix}EngineComfyBtn`);
+    const pathEl = document.getElementById(`${prefix}ComfyuiPath`);
+    if (hiddenEl) hiddenEl.value = normalized;
+    if (wanBtn && comfyBtn) {
+        if (normalized === 'wan') {
+            wanBtn.style.background = 'rgba(162,155,254,0.28)';
+            wanBtn.style.color = '#fff';
+            comfyBtn.style.background = 'transparent';
+            comfyBtn.style.color = 'var(--text-muted)';
+        } else {
+            comfyBtn.style.background = 'rgba(0,206,201,0.25)';
+            comfyBtn.style.color = '#00cec9';
+            wanBtn.style.background = 'transparent';
+            wanBtn.style.color = 'var(--text-muted)';
+        }
+    }
+    if (normalized === 'comfyui' && pathEl && !pathEl.value.trim()) {
+        pathEl.value = 'http://127.0.0.1:8188';
     }
 }
 
@@ -1588,6 +1783,7 @@ function onIdeaChannelSelected(channelId) {
     if (ideaCooldownEl) {
         ideaCooldownEl.value = Math.round((((ch.default_cooldown_seconds ?? 180)) / 60) * 10) / 10;
     }
+    populateRefSheetsInForm('idea', meta.reference_sheets || {});
     if (ch.target_duration) {
         const durEl = document.getElementById('ideaDuration');
         const matchingOpt = Array.from(durEl.options).some(o => o.value === String(ch.target_duration));
@@ -2852,6 +3048,502 @@ async function clearAssistantChat(scope) {
         _renderAssistantMessages(scope);
     } catch (e) {
         console.error('Failed to clear assistant history:', e);
+    }
+}
+
+// ── Optional Drama Series Studio ───────────────────────────────────────────
+let _seriesCache = [];
+let _activeSeriesId = null;
+let _activeSeasonNum = 1;
+let _activeEpisodeNum = 1;
+let _activeDramaStage = 1;
+
+function selectDramaStage(stageNum) {
+    _activeDramaStage = stageNum;
+    _renderSeriesWorkspace();
+}
+
+async function loadSeriesView() {
+    const listEl = document.getElementById('seriesList');
+    if (listEl) listEl.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">Loading series...</div>';
+    try {
+        const res = await fetch(`${API_BASE}/series/`);
+        _seriesCache = await res.json();
+        if (!_activeSeriesId && _seriesCache.length > 0) _activeSeriesId = _seriesCache[0].id;
+        _renderSeriesList();
+        _renderSeriesWorkspace();
+    } catch (err) {
+        if (listEl) listEl.innerHTML = `<div style="color:#ff7675;font-size:12px;">Failed to load: ${err.message}</div>`;
+    }
+}
+
+async function createDramaSeries(e) {
+    e.preventDefault();
+    const btn = e.target.querySelector('button[type="submit"]');
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Generating Story Bible...'; }
+    try {
+        const payload = {
+            premise: document.getElementById('seriesPremise').value.trim(),
+            style_theme: document.getElementById('seriesStyle').value.trim() || 'K-pop / Modern K-Drama',
+            episode_count: parseInt(document.getElementById('seriesEpCount').value || '4', 10),
+            episode_duration: parseInt(document.getElementById('seriesEpDuration').value || '45', 10),
+            cooldown_seconds: parseInt(document.getElementById('seriesCooldown').value || '30', 10),
+            enable_tts: Boolean(document.getElementById('seriesEnableTts')?.checked ?? true),
+            enable_subtitles: Boolean(document.getElementById('seriesEnableSubtitles')?.checked ?? true),
+            enable_music: Boolean(document.getElementById('seriesEnableMusic')?.checked ?? true),
+            comfyui_path: (document.getElementById('seriesComfyuiPath')?.value || '').trim() || null,
+        };
+        const res = await fetch(`${API_BASE}/series/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        _activeSeriesId = data.id;
+        _activeEpisodeNum = 1;
+        await loadSeriesView();
+    } catch (err) {
+        alert('Failed to create Drama Series: ' + err.message);
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+}
+
+function _renderSeriesList() {
+    const listEl = document.getElementById('seriesList');
+    if (!listEl) return;
+    if (!_seriesCache.length) {
+        listEl.innerHTML = '<p style="font-size:12px;color:var(--text-muted);">No drama series yet.</p>';
+        return;
+    }
+    listEl.innerHTML = _seriesCache.map(s => `
+        <div onclick="selectDramaSeries('${s.id}')" style="padding:10px;border-radius:10px;cursor:pointer;border:1px solid ${s.id === _activeSeriesId ? 'rgba(0,206,201,0.55)' : 'rgba(255,255,255,0.07)'};background:${s.id === _activeSeriesId ? 'rgba(0,206,201,0.1)' : 'rgba(255,255,255,0.03)'};">
+            <div style="font-size:13px;font-weight:700;color:#fff;">${escapeHtml(s.title)}</div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(s.style_theme)} · ${s.episode_count} eps (${s.episode_duration}s)</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+                <span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(162,155,254,0.18);color:#a29bfe;">${escapeHtml(s.status)}</span>
+                <button type="button" onclick="event.stopPropagation();deleteDramaSeries('${s.id}')" style="border:none;background:transparent;color:#ff7675;cursor:pointer;font-size:12px;"><i class="ri-delete-bin-line"></i></button>
+            </div>
+        </div>
+    `).join('');
+}
+
+function selectDramaSeries(id) {
+    _activeSeriesId = id;
+    _activeSeasonNum = 1;
+    _activeEpisodeNum = 1;
+    _renderSeriesList();
+    _renderSeriesWorkspace();
+}
+
+function selectDramaSeason(seasonNum) {
+    _activeSeasonNum = seasonNum;
+    _activeEpisodeNum = 1;
+    _renderSeriesWorkspace();
+}
+
+function selectDramaEpisode(epNum) {
+    _activeEpisodeNum = epNum;
+    _renderSeriesWorkspace();
+}
+
+async function deleteDramaSeries(id) {
+    if (!confirm('Delete this Drama Series and all its episodes?')) return;
+    await fetch(`${API_BASE}/series/${id}`, { method: 'DELETE' });
+    if (_activeSeriesId === id) _activeSeriesId = null;
+    await loadSeriesView();
+}
+
+function _renderSeriesWorkspace() {
+    const ws = document.getElementById('seriesWorkspace');
+    if (!ws) return;
+    const s = _seriesCache.find(x => x.id === _activeSeriesId);
+    if (!s) {
+        ws.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">Select or create a Drama Series.</p>';
+        return;
+    }
+    const bible = s.story_bible || {};
+    const chars = bible.characters || [];
+    const outlines = bible.episodes_outline || [];
+    const eps = s.episodes || [];
+    const seasonNums = [...new Set(eps.map(e => e.season_number || 1))].sort((a, b) => a - b);
+    if (!seasonNums.includes(_activeSeasonNum)) _activeSeasonNum = seasonNums[0] || 1;
+    const seasonEps = eps.filter(e => (e.season_number || 1) === _activeSeasonNum);
+    const ep = seasonEps.find(e => e.episode_number === _activeEpisodeNum) || seasonEps[0];
+
+    const bibleApproved = s.status !== 'bible_review';
+    const allCharsApproved = chars.length > 0 && chars.every(c => Boolean(c.approved));
+    const epScenes = (ep?.script_json || {}).scenes || [];
+    const epLocs = ep?.locations_json || [];
+    const epProps = ep?.props_json || [];
+    const epSheetsReady = (epLocs.length + epProps.length) > 0 && epLocs.every(l => l.approved) && epProps.every(p => p.approved);
+    const epClipsDone = epScenes.length > 0 && epScenes.every(sc => Boolean(sc.video_path));
+
+    const stages = [
+        { num: 1, label: '1. Story Bible', done: bibleApproved },
+        { num: 2, label: '2. Character Sheets', done: allCharsApproved },
+        { num: 3, label: '3. Episode Script', done: ep && ep.status !== 'pending' && ep.status !== 'script_review' },
+        { num: 4, label: '4. Location & Prop Sheets', done: epSheetsReady },
+        { num: 5, label: '5. Render & Assemble', done: ep?.status === 'completed', activeClips: epClipsDone },
+    ];
+
+    const stageNavHtml = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 14px;padding:8px;background:rgba(0,0,0,0.25);border-radius:10px;border:1px solid rgba(255,255,255,0.06);">
+            ${stages.map(st => {
+                const isActive = _activeDramaStage === st.num;
+                const borderCol = isActive ? '#00cec9' : (st.done ? 'rgba(0,184,148,0.45)' : 'rgba(255,255,255,0.1)');
+                const bgCol = isActive ? 'rgba(0,206,201,0.18)' : (st.done ? 'rgba(0,184,148,0.1)' : 'rgba(255,255,255,0.03)');
+                return `<button type="button" onclick="selectDramaStage(${st.num})" style="padding:7px 12px;border-radius:8px;border:1px solid ${borderCol};background:${bgCol};color:#fff;cursor:pointer;font-size:12px;font-weight:${isActive ? '700' : '600'};">${st.done ? '✅ ' : ''}${st.label}</button>`;
+            }).join('')}
+        </div>
+    `;
+
+    const seasonEpBarHtml = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
+            ${seasonNums.map(sn => `<button type="button" onclick="selectDramaSeason(${sn})" style="padding:5px 11px;border-radius:8px;border:1px solid ${sn === _activeSeasonNum ? '#a29bfe' : 'rgba(255,255,255,0.12)'};background:${sn === _activeSeasonNum ? 'rgba(162,155,254,0.22)' : 'rgba(255,255,255,0.04)'};color:#fff;cursor:pointer;font-size:12px;font-weight:700;">Season ${sn}</button>`).join('')}
+            <button type="button" onclick="createNextDramaSeason('${s.id}')" style="padding:5px 11px;border-radius:8px;border:1px dashed rgba(0,206,201,0.5);background:rgba(0,206,201,0.08);color:#00cec9;cursor:pointer;font-size:12px;font-weight:600;">+ New Season</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+            ${seasonEps.map(e => `<button type="button" onclick="selectDramaEpisode(${e.episode_number})" style="padding:5px 11px;border-radius:8px;border:1px solid ${e.episode_number === _activeEpisodeNum ? '#00cec9' : 'rgba(255,255,255,0.12)'};background:${e.episode_number === _activeEpisodeNum ? 'rgba(0,206,201,0.18)' : 'rgba(255,255,255,0.04)'};color:#fff;cursor:pointer;font-size:12px;">S${_activeSeasonNum} · Ep ${e.episode_number} (${escapeHtml(e.status)})</button>`).join('')}
+        </div>
+    `;
+
+    let stageBodyHtml = '';
+    if (_activeDramaStage === 1) {
+        stageBodyHtml = `
+            <div style="padding:14px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <h4 style="margin:0;color:#a29bfe;">Stage 1 · Story Bible &amp; Episode Outlines</h4>
+                    <button type="button" class="btn-sm" onclick="saveDramaBible('${s.id}', true).then(() => selectDramaStage(2))" style="padding:7px 14px;border-radius:8px;border:none;background:#00b894;color:#fff;font-weight:600;cursor:pointer;">✅ Save &amp; Approve Story Bible →</button>
+                </div>
+                ${outlines.map((o, idx) => `
+                    <div style="padding:8px;border-radius:8px;background:rgba(0,0,0,0.2);border:1px solid rgba(255,255,255,0.06);margin-bottom:8px;">
+                        <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Ep ${o.episode_number}: <input id="epOutlineTitle_${idx}" value="${escapeHtml(o.title || '')}" style="width:75%;font-size:12px;padding:3px 6px;"></div>
+                        <textarea id="epOutlineSyn_${idx}" rows="2" style="width:100%;font-size:11px;">${escapeHtml(o.synopsis || '')}</textarea>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+    } else if (_activeDramaStage === 2) {
+        stageBodyHtml = `
+            <div style="padding:14px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                    <div>
+                        <h4 style="margin:0;color:#00cec9;">Stage 2 · Series Character Sheets</h4>
+                        <div style="font-size:12px;color:${allCharsApproved ? '#00b894' : 'var(--text-muted)'};margin-top:2px;">
+                            ${allCharsApproved ? '✅ All characters are saved &amp; locked on this Drama Series for all Seasons &amp; Episodes.' : 'Generate and approve each character sheet to lock them onto this Drama Series.'}
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn-sm" onclick="genDramaCharSheet('${s.id}', null)" style="padding:7px 12px;border-radius:8px;border:1px solid #00cec9;background:rgba(0,206,201,0.12);color:#00cec9;cursor:pointer;">🎨 Generate All Sheets</button>
+                        ${allCharsApproved ? `<button type="button" class="btn-sm" onclick="selectDramaStage(3)" style="padding:7px 14px;border-radius:8px;border:none;background:#00b894;color:#fff;font-weight:600;cursor:pointer;">Proceed to Episodes →</button>` : ''}
+                    </div>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;">
+                    ${chars.map((c, idx) => `
+                        <div style="padding:10px;border-radius:10px;background:rgba(0,0,0,0.22);border:1px solid ${c.approved ? 'rgba(0,184,148,0.55)' : 'rgba(255,255,255,0.08)'};">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                <strong style="font-size:13px;">${escapeHtml(c.name)} <span style="font-size:11px;color:#a29bfe;">(${escapeHtml(c.role)})</span></strong>
+                                <span style="font-size:10px;padding:2px 7px;border-radius:99px;background:${c.approved ? 'rgba(0,184,148,0.18)' : 'rgba(253,203,110,0.16)'};color:${c.approved ? '#00b894' : '#fdcb6e'};">${c.approved ? '✅ Saved on Series' : 'Pending'}</span>
+                            </div>
+                            ${c.image_path ? `<img src="${getAssetUrl(c.image_path)}" style="width:100%;max-height:190px;object-fit:contain;border-radius:8px;margin-bottom:6px;background:#000;">` : ''}
+                            <textarea id="charPrompt_${idx}" rows="2" style="width:100%;font-size:11px;margin-bottom:6px;">${escapeHtml(c.sheet_prompt || '')}</textarea>
+                            <div style="display:flex;gap:6px;">
+                                <button type="button" class="btn-sm" onclick="genDramaCharSheet('${s.id}', ${idx})" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(0,206,201,0.35);background:rgba(0,206,201,0.12);color:#00cec9;cursor:pointer;">${c.image_path ? '♻️ Recreate' : '🎨 Generate'}</button>
+                                <button type="button" class="btn-sm" onclick="approveDramaCharSheet('${s.id}', ${idx})" style="flex:1;padding:6px;border-radius:8px;border:none;background:#00b894;color:#fff;cursor:pointer;">${c.approved ? '✅ Locked' : '✅ Approve & Save'}</button>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+    } else if (_activeDramaStage === 3 && ep) {
+        stageBodyHtml = `
+            <div style="padding:14px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                ${seasonEpBarHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                    <h4 style="margin:0;">Stage 3 · S${_activeSeasonNum} Ep ${ep.episode_number}: ${escapeHtml(ep.title)}</h4>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn-sm" onclick="planDramaEpisode('${s.id}', ${ep.episode_number})" style="padding:7px 12px;border-radius:8px;border:none;background:#6c5ce7;color:#fff;cursor:pointer;">🎥 Run Director &amp; Scene Plan</button>
+                        ${epScenes.length ? `<button type="button" class="btn-sm" onclick="saveDramaEpisodeScript('${s.id}', ${ep.episode_number}, true).then(() => selectDramaStage(4))" style="padding:7px 14px;border-radius:8px;border:none;background:#00b894;color:#fff;font-weight:600;cursor:pointer;">✅ Save &amp; Approve Script →</button>` : ''}
+                    </div>
+                </div>
+                ${epScenes.length ? epScenes.map((sc, sIdx) => `
+                    <div style="padding:8px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.08);margin-bottom:8px;">
+                        <div style="font-size:11px;font-weight:700;margin-bottom:4px;">Scene ${sc.scene_number} (${sc.duration}s) · ${escapeHtml(sc.location_name || '')} · Speaker: <input id="scSpeaker_${sIdx}" value="${escapeHtml(sc.dialogue_speaker || '')}" style="width:130px;font-size:11px;padding:2px 5px;"></div>
+                        <input id="scDialogue_${sIdx}" value="${escapeHtml(sc.dialogue_line || '')}" placeholder="Dialogue line" style="width:100%;font-size:11px;margin-bottom:4px;">
+                        <textarea id="scPrompt_${sIdx}" rows="2" style="width:100%;font-size:11px;">${escapeHtml(sc.visual_prompt || '')}</textarea>
+                    </div>
+                `).join('') : '<p style="font-size:12px;color:var(--text-muted);">Click "Run Director &amp; Scene Plan" to generate scenes, dialogues, locations, and props.</p>'}
+            </div>
+        `;
+    } else if (_activeDramaStage === 4 && ep) {
+        stageBodyHtml = `
+            <div style="padding:14px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                ${seasonEpBarHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <h4 style="margin:0;color:#00cec9;">Stage 4 · Episode Location &amp; Prop Sheets</h4>
+                    <button type="button" class="btn-sm" onclick="selectDramaStage(5)" style="padding:7px 14px;border-radius:8px;border:none;background:#00b894;color:#fff;font-weight:600;cursor:pointer;">Proceed to Render →</button>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                    <div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                            <strong style="font-size:12px;">Location Sheets</strong>
+                            <button type="button" class="btn-sm" onclick="genDramaEpisodeSheets('${s.id}', ${ep.episode_number}, 'location', null)" style="padding:4px 10px;font-size:11px;border-radius:6px;border:1px solid #00cec9;background:transparent;color:#00cec9;cursor:pointer;">Generate All</button>
+                        </div>
+                        ${epLocs.map((l, lIdx) => `
+                            <div style="padding:8px;border-radius:8px;background:rgba(0,0,0,0.22);margin-bottom:8px;border:1px solid ${l.approved ? 'rgba(0,184,148,0.45)' : 'rgba(255,255,255,0.06)'};">
+                                <div style="font-size:12px;font-weight:700;">${escapeHtml(l.name)} ${l.approved ? '✅' : ''}</div>
+                                ${l.image_path ? `<img src="${getAssetUrl(l.image_path)}" style="width:100%;max-height:130px;object-fit:contain;margin:4px 0;background:#000;border-radius:6px;">` : ''}
+                                <textarea id="locPrompt_${lIdx}" rows="2" style="width:100%;font-size:11px;">${escapeHtml(l.prompt || '')}</textarea>
+                                <div style="display:flex;gap:6px;margin-top:4px;">
+                                    <button type="button" class="btn-sm" onclick="genDramaEpisodeSheets('${s.id}', ${ep.episode_number}, 'location', ${lIdx})" style="flex:1;font-size:11px;padding:5px;">♻️ Recreate</button>
+                                    <button type="button" class="btn-sm" onclick="approveDramaEpisodeSheet('${s.id}', ${ep.episode_number}, 'location', ${lIdx})" style="flex:1;font-size:11px;padding:5px;background:#00b894;color:#fff;border:none;">✅ Approve</button>
+                                </div>
+                            </div>
+                        `).join('') || '<p style="font-size:12px;color:var(--text-muted);">No locations planned yet.</p>'}
+                    </div>
+                    <div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                            <strong style="font-size:12px;">Prop Sheets</strong>
+                            <button type="button" class="btn-sm" onclick="genDramaEpisodeSheets('${s.id}', ${ep.episode_number}, 'prop', null)" style="padding:4px 10px;font-size:11px;border-radius:6px;border:1px solid #00cec9;background:transparent;color:#00cec9;cursor:pointer;">Generate All</button>
+                        </div>
+                        ${epProps.map((p, pIdx) => `
+                            <div style="padding:8px;border-radius:8px;background:rgba(0,0,0,0.22);margin-bottom:8px;border:1px solid ${p.approved ? 'rgba(0,184,148,0.45)' : 'rgba(255,255,255,0.06)'};">
+                                <div style="font-size:12px;font-weight:700;">${escapeHtml(p.name)} ${p.approved ? '✅' : ''}</div>
+                                ${p.image_path ? `<img src="${getAssetUrl(p.image_path)}" style="width:100%;max-height:130px;object-fit:contain;margin:4px 0;background:#000;border-radius:6px;">` : ''}
+                                <textarea id="propPrompt_${pIdx}" rows="2" style="width:100%;font-size:11px;">${escapeHtml(p.prompt || '')}</textarea>
+                                <div style="display:flex;gap:6px;margin-top:4px;">
+                                    <button type="button" class="btn-sm" onclick="genDramaEpisodeSheets('${s.id}', ${ep.episode_number}, 'prop', ${pIdx})" style="flex:1;font-size:11px;padding:5px;">♻️ Recreate</button>
+                                    <button type="button" class="btn-sm" onclick="approveDramaEpisodeSheet('${s.id}', ${ep.episode_number}, 'prop', ${pIdx})" style="flex:1;font-size:11px;padding:5px;background:#00b894;color:#fff;border:none;">✅ Approve</button>
+                                </div>
+                            </div>
+                        `).join('') || '<p style="font-size:12px;color:var(--text-muted);">No props planned yet.</p>'}
+                    </div>
+                </div>
+            </div>
+        `;
+    } else if (_activeDramaStage === 5 && ep) {
+        stageBodyHtml = `
+            <div style="padding:14px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                ${seasonEpBarHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                    <h4 style="margin:0;">Stage 5 · Render Scenes (ComfyUI) &amp; Final Assembly</h4>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn-sm" onclick="renderDramaEpisode('${s.id}', ${ep.episode_number}, null, null)" style="padding:7px 14px;border-radius:8px;border:none;background:#0984e3;color:#fff;font-weight:600;cursor:pointer;">🎬 Render All Scenes (ComfyUI)</button>
+                        <button type="button" class="btn-sm" onclick="assembleDramaEpisode('${s.id}', ${ep.episode_number})" style="padding:7px 14px;border-radius:8px;border:none;background:#fdcb6e;color:#000;font-weight:700;cursor:pointer;">🏁 Assemble Final Episode</button>
+                    </div>
+                </div>
+                ${ep.error ? `<div style="padding:10px;border-radius:8px;background:rgba(214,48,49,0.16);border:1px solid rgba(255,118,117,0.4);color:#ff7675;font-size:12px;margin-bottom:10px;">❌ ${escapeHtml(ep.error)}</div>` : ''}
+                ${epScenes.map((sc, sIdx) => `
+                    <div style="padding:10px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid ${sc.approved ? 'rgba(0,184,148,0.45)' : 'rgba(255,255,255,0.08)'};margin-bottom:8px;">
+                        <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Scene ${sc.scene_number} (${sc.duration}s) · ${escapeHtml(sc.location_name || '')}</div>
+                        <textarea id="scPrompt_${sIdx}" rows="2" style="width:100%;font-size:11px;margin-bottom:6px;">${escapeHtml(sc.visual_prompt || '')}</textarea>
+                        ${sc.video_path ? `<video src="${getAssetUrl(sc.video_path)}" controls style="width:100%;max-height:220px;border-radius:8px;margin-bottom:6px;background:#000;"></video>` : ''}
+                        <div style="display:flex;gap:6px;">
+                            <button type="button" class="btn-sm" onclick="renderDramaEpisode('${s.id}', ${ep.episode_number}, ${sc.scene_number}, ${sIdx})" style="padding:6px 12px;border-radius:7px;border:1px solid rgba(0,206,201,0.35);background:rgba(0,206,201,0.12);color:#00cec9;cursor:pointer;">${sc.video_path ? '♻️ Regenerate Scene' : '🎞️ Render Scene'}</button>
+                            <button type="button" class="btn-sm" onclick="approveDramaScene('${s.id}', ${ep.episode_number}, ${sc.scene_number})" style="padding:6px 12px;border-radius:7px;border:none;background:#00b894;color:#fff;cursor:pointer;">${sc.approved ? '✅ Approved' : 'Approve Scene'}</button>
+                        </div>
+                    </div>
+                `).join('') || '<p style="font-size:12px;color:var(--text-muted);">Plan scenes in Stage 3 first.</p>'}
+                ${ep.final_video_path ? `
+                    <div style="margin-top:12px;padding:10px;border-radius:10px;background:rgba(0,184,148,0.1);border:1px solid rgba(0,184,148,0.35);">
+                        <strong style="font-size:12px;color:#00b894;">✅ Final Assembled Episode</strong>
+                        <video src="${getAssetUrl(ep.final_video_path)}" controls style="width:100%;max-height:320px;margin-top:6px;border-radius:8px;background:#000;"></video>
+                    </div>
+                ` : ''}
+            </div>
+        `;
+    }
+
+    ws.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+                <h3 style="margin:0;">${escapeHtml(s.title)}</h3>
+                <p style="font-size:12px;color:var(--text-muted);margin:2px 0 0;">${escapeHtml(bible.logline || s.premise)}</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;padding:4px 10px;border-radius:99px;background:rgba(0,184,148,0.15);color:#00b894;font-weight:600;">${allCharsApproved ? '✅ Cast Saved on Series' : 'Cast Pending Approval'}</span>
+                ${ep ? `<button type="button" id="dramaRunE2EBtn" onclick="runDramaEpisodeE2E('${s.id}', ${ep.episode_number})" style="padding:7px 14px;border-radius:8px;border:none;background:linear-gradient(135deg,#6c5ce7,#00cec9);color:#fff;font-weight:700;cursor:pointer;font-size:12px;">🚀 Run Full Episode E2E (S${_activeSeasonNum} · Ep ${ep.episode_number})</button>` : ''}
+            </div>
+        </div>
+        ${stageNavHtml}
+        ${stageBodyHtml}
+    `;
+}
+
+async function saveDramaBible(seriesId, approve) {
+    const s = _seriesCache.find(x => x.id === seriesId);
+    if (!s) return;
+    const bible = structuredClone(s.story_bible || {});
+    (bible.characters || []).forEach((c, idx) => {
+        const el = document.getElementById(`charPrompt_${idx}`);
+        if (el) c.sheet_prompt = el.value.trim();
+    });
+    (bible.episodes_outline || []).forEach((o, idx) => {
+        const tEl = document.getElementById(`epOutlineTitle_${idx}`);
+        const sEl = document.getElementById(`epOutlineSyn_${idx}`);
+        if (tEl) o.title = tEl.value.trim();
+        if (sEl) o.synopsis = sEl.value.trim();
+    });
+    const res = await fetch(`${API_BASE}/series/${seriesId}/bible`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ story_bible: bible, approve }),
+    });
+    if (res.ok) await loadSeriesView();
+}
+
+async function genDramaCharSheet(seriesId, idx) {
+    const promptEl = idx !== null ? document.getElementById(`charPrompt_${idx}`) : null;
+    const res = await fetch(`${API_BASE}/series/${seriesId}/character-sheets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ character_index: idx, sheet_prompt: promptEl ? promptEl.value.trim() : null }),
+    });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Sheet error: ' + (err.detail || res.status));
+        return;
+    }
+    await loadSeriesView();
+}
+
+async function approveDramaCharSheet(seriesId, idx) {
+    const res = await fetch(`${API_BASE}/series/${seriesId}/character-sheets/${idx}/approve`, { method: 'POST' });
+    if (res.ok) await loadSeriesView();
+}
+
+async function createNextDramaSeason(seriesId) {
+    const countStr = prompt('How many episodes for the next season?', '4');
+    if (countStr === null) return;
+    const epCount = Math.max(1, Math.min(20, parseInt(countStr, 10) || 4));
+    const hint = prompt('Optional Season twist/direction (leave blank to auto-continue from Season finale):', '') || '';
+    const res = await fetch(`${API_BASE}/series/${seriesId}/seasons`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episode_count: epCount, season_premise: hint.trim() || null }),
+    });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Season creation error: ' + (err.detail || res.status));
+        return;
+    }
+    const updated = await res.json();
+    const seasons = (updated.episodes || []).map(e => e.season_number || 1);
+    _activeSeasonNum = seasons.length ? Math.max(...seasons) : _activeSeasonNum + 1;
+    _activeEpisodeNum = 1;
+    await loadSeriesView();
+}
+
+async function planDramaEpisode(seriesId, epNum) {
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/plan?season=${_activeSeasonNum}`, { method: 'POST' });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Plan error: ' + (err.detail || res.status));
+        return;
+    }
+    await loadSeriesView();
+}
+
+async function saveDramaEpisodeScript(seriesId, epNum, approve) {
+    const s = _seriesCache.find(x => x.id === seriesId);
+    const ep = s?.episodes?.find(e => (e.season_number || 1) === _activeSeasonNum && e.episode_number === epNum);
+    if (!ep) return;
+    const scJson = structuredClone(ep.script_json || {});
+    (scJson.scenes || []).forEach((sc, idx) => {
+        const sp = document.getElementById(`scSpeaker_${idx}`);
+        const dl = document.getElementById(`scDialogue_${idx}`);
+        const pr = document.getElementById(`scPrompt_${idx}`);
+        if (sp) sc.dialogue_speaker = sp.value.trim();
+        if (dl) sc.dialogue_line = dl.value.trim();
+        if (pr) sc.visual_prompt = pr.value.trim();
+    });
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/script?season=${_activeSeasonNum}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ script_json: scJson, approve }),
+    });
+    if (res.ok) await loadSeriesView();
+}
+
+async function genDramaEpisodeSheets(seriesId, epNum, kind, idx) {
+    const elId = kind === 'location' ? `locPrompt_${idx}` : `propPrompt_${idx}`;
+    const pEl = idx !== null ? document.getElementById(elId) : null;
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/sheets?season=${_activeSeasonNum}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, item_index: idx, prompt: pEl ? pEl.value.trim() : null }),
+    });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Sheet error: ' + (err.detail || res.status));
+        return;
+    }
+    await loadSeriesView();
+}
+
+async function approveDramaEpisodeSheet(seriesId, epNum, kind, idx) {
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/sheets/approve?season=${_activeSeasonNum}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, item_index: idx }),
+    });
+    if (res.ok) await loadSeriesView();
+}
+
+async function renderDramaEpisode(seriesId, epNum, sceneNum, sIdx) {
+    const pEl = sIdx !== null ? document.getElementById(`scPrompt_${sIdx}`) : null;
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/render?season=${_activeSeasonNum}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            scene_numbers: sceneNum ? [sceneNum] : null,
+            edited_prompt: pEl ? pEl.value.trim() : null,
+        }),
+    });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Render error: ' + (err.detail || res.status));
+        return;
+    }
+    await loadSeriesView();
+}
+
+async function approveDramaScene(seriesId, epNum, sceneNum) {
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/scenes/${sceneNum}/approve?season=${_activeSeasonNum}`, { method: 'POST' });
+    if (res.ok) await loadSeriesView();
+}
+
+async function assembleDramaEpisode(seriesId, epNum) {
+    const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/assemble?season=${_activeSeasonNum}`, { method: 'POST' });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert('Assembly error: ' + (err.detail || res.status));
+        return;
+    }
+    await loadSeriesView();
+}
+
+async function runDramaEpisodeE2E(seriesId, epNum) {
+    const btn = document.getElementById('dramaRunE2EBtn');
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Running Full Episode E2E...'; }
+    try {
+        const res = await fetch(`${API_BASE}/series/${seriesId}/episodes/${epNum}/run-e2e?season=${_activeSeasonNum}`, { method: 'POST' });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        _activeDramaStage = 5;
+        await loadSeriesView();
+    } catch (err) {
+        alert('Full Episode E2E failed: ' + err.message);
+        await loadSeriesView();
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
     }
 }
 

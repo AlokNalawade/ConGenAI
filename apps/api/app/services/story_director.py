@@ -12,20 +12,27 @@ class StoryDirectorService:
     SYSTEM_PROMPT = """
 You direct short-form films assembled from independently generated clips. Make this sequence ONE causal story, not a collection of attractive illustrations.
 Never change, paraphrase, reorder, omit, or add to narration, scene numbers, durations, or on-screen text. Direct visuals only.
-Keep the exact user subject, era, location, and requested medium. Use exactly the supplied scene count.
+Keep the exact user subject, era, location, and requested medium (if medieval/castle/knights are requested, keep forged steel armor and stone castles — NEVER convert into sci-fi tech-plate, glowing cores, cyberpunk, or industrial corridors). Use exactly the supplied scene count.
 Every scene needs one visible physical action, a cause, and a resulting state change. Scene 1 establishes the situation and question. Later scenes respond to or advance the previous scene. The last scene visibly resolves the central question.
 Maintain a visual-state ledger: scene N's state_after becomes scene N+1's state_before. Preserve identity, appearance, location, orientation, damage, and props unless the story changes them.
 Vary shot scale and camera grammar without leaving the story world. Avoid repeated actions and compositions. Each prompt must be a concise single continuous shot, no montage, split-screen, or text in the generated image. Follow the visual style direction.
-DIFFUSION SAFETY (PREVENT HALLUCINATIONS): Never describe tangled heaps/piles of bodies, overlapping limbs, crowds of dozens/hundreds, complex skeletons, or unsupported upright objects hovering in dirt (every shovel/weapon/tool must be held or resting flat/leaned). Keep at most 1-3 clearly separated foreground subjects, and keep historical scenes strictly free of modern cafes, patio umbrellas, streetlights, or modern clothes.
+DIFFUSION SAFETY (PREVENT HALLUCINATIONS): Never describe tangled heaps/piles of foreground bodies, overlapping limbs, complex skeletons, or unsupported upright objects hovering in dirt (every shovel/weapon/tool must be held or resting flat/leaned). Keep at most 1-3 clearly separated foreground subjects (for war/battle requests, keep 1-2 clear hero warriors clashing/charging in the foreground while placing distant armies, siege fire, arrows, and banners in the atmospheric background), and keep historical scenes strictly free of modern cafes, patio umbrellas, streetlights, sci-fi glowing cores, or modern clothes.
 
 Return ONLY JSON:
 {
  "story_arc":"One concise premise-to-payoff sentence",
+ "continuity_contract":{
+  "character_identity":"Exact protagonist appearance, age, physique, face",
+  "environment":"Shared setting, era, time of day, weather/lighting",
+  "props_and_clothing":"Recurring attire, colors, armor, and key props",
+  "screen_direction":"Consistent movement direction and spatial progression"
+ },
  "scenes":[
   {"scene_number":1,"narrative_beat":"hook","cause":"Why this beat happens",
    "action":"One concrete visible physical action",
    "state_before":"Exact visual state at start",
    "state_after":"Exact visual state at end; it changes",
+   "intended_outcome":"What the viewer must understand after this scene",
    "continuity_anchor":"Specific recurring identity and appearance",
    "camera_plan":"Shot scale, angle, one gentle camera move",
    "visual_description":"Literal visible content",
@@ -93,6 +100,7 @@ Return ONLY JSON:
             if beat:
                 scene.narrative_beat = beat
             scene.continuity_anchor = str(item["continuity_anchor"]).strip()
+            scene.expected_outcome = str(item.get("intended_outcome") or after).strip()
             raw_desc = str(item["visual_description"]).strip()
             scene.visual_description = f"{raw_desc} (State shift: {before} -> {after})".strip()
 
@@ -118,6 +126,20 @@ Return ONLY JSON:
             prior_state = after
             actions.append(action_norm)
             prompts.append(prompt_norm)
+        from app.models.ai_contracts import VisualContinuityContract
+        raw_contract = output.get("continuity_contract") if isinstance(output.get("continuity_contract"), dict) else {}
+        anchors = [s.continuity_anchor for s in scenes if s.continuity_anchor]
+        beats_summary = [
+            f"Scene {s.scene_number} ({s.narrative_beat or 'beat'}): {s.expected_outcome or s.visual_description}"[:180]
+            for s in scenes
+        ]
+        plan.continuity_contract = VisualContinuityContract(
+            character_identity=str(raw_contract.get("character_identity") or (anchors[0] if anchors else arc))[:300],
+            environment=str(raw_contract.get("environment") or arc)[:300],
+            props_and_clothing=str(raw_contract.get("props_and_clothing") or (anchors[0] if anchors else ""))[:300],
+            screen_direction=str(raw_contract.get("screen_direction") or "Consistent forward narrative progression")[:240],
+            story_beats_summary=beats_summary,
+        )
         plan.story_arc, plan.scenes = arc, scenes
         plan.validate_story_structure()
         return plan

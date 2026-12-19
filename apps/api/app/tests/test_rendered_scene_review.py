@@ -210,3 +210,96 @@ async def test_wan_render_fails_closed_when_rendered_scene_review_fails(tmp_path
     ):
         with pytest.raises(RuntimeError, match="Scene 1"):
             await pipeline._run_wan_render_step(ctx, mock_db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"score": 85, "passed": "false", "summary": "String bool must fail", "issues": [], "repair_prompt": ""},
+        {"score": "85", "passed": True, "summary": "String score must fail", "issues": [], "repair_prompt": ""},
+        {"score": True, "passed": True, "summary": "Bool score must fail", "issues": [], "repair_prompt": ""},
+        {"score": 85, "passed": True, "summary": "Bad issues type", "issues": "not-a-list", "repair_prompt": ""},
+        {"score": 140, "passed": True, "summary": "Out of bounds score", "issues": [], "repair_prompt": ""},
+    ],
+)
+async def test_rendered_scene_review_rejects_invalid_schema_types(tmp_path, bad_payload):
+    clip = tmp_path / "scene.mp4"
+    clip.write_bytes(b"local-test-video")
+    frames = []
+    for name in ("open.jpg", "middle.jpg", "end.jpg"):
+        path = tmp_path / name
+        path.write_bytes(b"fake-frame")
+        frames.append(str(path))
+
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"message": {"content": json.dumps(bad_payload)}}
+    response.raise_for_status = MagicMock()
+    client = AsyncMock()
+    client.post.return_value = response
+
+    with (
+        patch("app.services.rendered_scene_review.extract_video_frame", side_effect=frames),
+        patch("app.services.rendered_scene_review.httpx.AsyncClient") as client_cls,
+    ):
+        client_cls.return_value.__aenter__.return_value = client
+        with pytest.raises(RuntimeError, match="strict review schema validation"):
+            await RenderedSceneReviewService(model="qwen3.8:27b").review_clip(
+                str(clip), 1, "Hanuman leaps", "Hanuman leaping over ocean"
+            )
+
+
+@pytest.mark.asyncio
+async def test_rendered_scene_review_includes_continuity_contract_and_audits_final_video(tmp_path):
+    clip = tmp_path / "final.mp4"
+    clip.write_bytes(b"local-final-video")
+    frames = []
+    for i in range(3):
+        path = tmp_path / f"beat_{i}.jpg"
+        path.write_bytes(b"fake-frame")
+        frames.append(str(path))
+
+    contract = {
+        "character_identity": "Hanuman, golden-furred vanara warrior with glowing mace",
+        "environment": "Stormy ancient Indian ocean between Mahendragiri and Lanka",
+        "props_and_clothing": "Saffron dhoti, golden crown, gada mace",
+        "screen_direction": "Moving steadily left-to-right across the ocean",
+    }
+
+    audit_payload = {
+        "score": 48,
+        "continuity_score": 40,
+        "passed": False,
+        "summary": "Character changed into modern hiker in scene 2 and ocean disappeared.",
+        "story_gaps": ["Missing leap over the ocean", "Clothing inconsistency in beat 2"],
+    }
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"message": {"content": json.dumps(audit_payload)}}
+    response.raise_for_status = MagicMock()
+    client = AsyncMock()
+    client.post.return_value = response
+
+    with (
+        patch("app.services.rendered_scene_review.extract_video_frame", side_effect=frames),
+        patch("app.services.rendered_scene_review.httpx.AsyncClient") as client_cls,
+    ):
+        client_cls.return_value.__aenter__.return_value = client
+        res = await RenderedSceneReviewService(model="qwen3.8:27b").audit_final_video(
+            final_video_path=str(clip),
+            topic="Hanuman crossing the ocean",
+            story_arc="Hanuman leaps from Mahendragiri across the ocean to reach Lanka.",
+            continuity_contract=contract,
+            scenes_summary=[
+                {"scene_number": 1, "narrative_beat": "hook", "narration": "At the shore"},
+                {"scene_number": 2, "narrative_beat": "escalation", "narration": "Mid-flight"},
+                {"scene_number": 3, "narrative_beat": "payoff", "narration": "Landing in Lanka"},
+            ],
+            total_duration=15.0,
+        )
+    assert res["passed"] is False
+    assert res["continuity_score"] == 40.0
+    sent_prompt = client.post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert "Hanuman, golden-furred vanara warrior" in sent_prompt
+    assert "Moving steadily left-to-right" in sent_prompt

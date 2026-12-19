@@ -46,12 +46,15 @@ class Settings(BaseSettings):
     # Run a local Ollama story director before media generation; fail closed on incoherent plans.
     ENABLE_STORY_DIRECTOR: bool = True
     VISION_QA_MODEL: str = "qwen3.8:27b"
-    VISION_QA_TIMEOUT_SECONDS: int = 60
+    VISION_QA_TIMEOUT_SECONDS: int = 180
 
     ALLOW_QA_FALLBACK: bool = False
     ALLOW_EXTERNAL_GENERATION: bool = False
     ALLOW_EXTERNAL_RESEARCH: bool = False
     ALLOW_EXTERNAL_QUOTES: bool = False
+    ALLOW_EXTERNAL_TTS: bool = False
+    PIPER_BINARY_PATH: str = ""
+    PIPER_MODEL_PATH: str = ""
 
     HIGGSFIELD_API_KEY_ID: str = ""
     HIGGSFIELD_API_KEY_SECRET: str = ""

@@ -443,3 +443,210 @@ async def test_comfyui_generate_video_minimax_h3_end_to_end(tmp_path, monkeypatc
     assert res["provider"] == "comfyui"
     assert res["model"] == "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
     assert res["path"].endswith(".mp4")
+
+
+@pytest.mark.asyncio
+async def test_comfyui_music_score_prompt_and_generation(tmp_path, monkeypatch):
+    import os
+    from app.core.config import Settings, settings
+    from app.services.comfyui_service import ComfyUIService
+
+    monkeypatch.setattr(Settings, "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    medieval_prompt = ComfyUIService.build_music_prompt("Knights in heavy armor castle battle", "auto", 10.0)
+    assert "medieval" in medieval_prompt.lower()
+    assert "no vocals" in medieval_prompt.lower()
+
+    stoic_prompt = ComfyUIService.build_music_prompt("Stoic discipline mindset", "auto", 10.0)
+    assert "cello" in stoic_prompt.lower() or "cinematic" in stoic_prompt.lower()
+
+    fake_mp3 = b"ID3" + b"\x00" * 2048
+
+    class FakeResp:
+        def __init__(self, status_code, payload=None, content=b""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.content = content
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/system_stats"):
+                return FakeResp(200, {"system": {}})
+            if url.endswith("/object_info/UNETLoader"):
+                return FakeResp(200, {"UNETLoader": {"input": {"required": {"unet_name": [["minimax_h3_fl2va_pruned_int8_convrot.safetensors"]]}}}})
+            if url.endswith("/object_info/CheckpointLoaderSimple"):
+                return FakeResp(200, {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [[]]}}}})
+            if url.endswith("/object_info/CLIPLoader"):
+                return FakeResp(200, {"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]]}}}})
+            if url.endswith("/object_info/VAELoader"):
+                return FakeResp(200, {"VAELoader": {"input": {"required": {"vae_name": [["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"]]}}}})
+            if url.endswith("/object_info/LoraLoaderModelOnly"):
+                return FakeResp(200, {"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [[]]}}}})
+            if url.endswith("/object_info/MiniMaxH3ImageToVideo"):
+                return FakeResp(200, {"MiniMaxH3ImageToVideo": {"input": {"required": {}}}})
+            if url.endswith("/object_info/SaveVideo"):
+                return FakeResp(200, {"SaveVideo": {"input": {"required": {}}}})
+            if "/history/h3-music-1" in url:
+                return FakeResp(200, {"h3-music-1": {"status": {"status_str": "success"}, "outputs": {"9": {"audio": [{"filename": "congenai_score_0001.mp3", "subfolder": "", "type": "output"}]}}}})
+            if "/view?" in url:
+                return FakeResp(200, content=fake_mp3)
+            return FakeResp(404, {})
+
+        async def post(self, url, json=None, **kwargs):
+            if url.endswith("/prompt"):
+                assert json["prompt"]["8"]["class_type"] == "VAEDecodeAudio"
+                assert json["prompt"]["9"]["class_type"] == "SaveAudioMP3"
+                return FakeResp(200, {"prompt_id": "h3-music-1"})
+            if url.endswith("/free"):
+                return FakeResp(200, {})
+            return FakeResp(404, {})
+
+    with patch("app.services.comfyui_service.httpx.AsyncClient", FakeClient):
+        res = await ComfyUIService().generate_music(
+            prompt=medieval_prompt,
+            duration=8.0,
+            seed=42,
+            comfyui_path="http://127.0.0.1:8188",
+        )
+
+    assert res["provider"] == "comfyui"
+    assert res["path"].endswith(".mp3")
+    assert os.path.isfile(res["path"])
+
+
+@pytest.mark.asyncio
+async def test_minimax_h3_reference_sheets_and_optional_routing(tmp_path, monkeypatch):
+    import os
+    from PIL import Image
+    from app.core.config import Settings
+    from app.services.comfyui_service import ComfyUIService
+    from app.workflows.content_pipeline import _select_scene_reference_images
+
+    monkeypatch.setattr(Settings, "ASSETS_DIR", property(lambda self: str(tmp_path)))
+
+    # 1. Optional: empty reference_sheets returns [] without affecting normal runs
+    assert _select_scene_reference_images({}, "Knight charging") == []
+
+    hero_img = tmp_path / "hero.png"
+    villain_img = tmp_path / "villain.png"
+    env_img = tmp_path / "env.png"
+    for p in (hero_img, villain_img, env_img):
+        Image.new("RGB", (64, 64), (100, 120, 140)).save(p)
+
+    sheets = {
+        "hero": {"image_path": str(hero_img), "description": "Hanuman with golden gada"},
+        "villain": {"image_path": str(villain_img), "description": "Ravana in dark bronze armor"},
+        "environment": {"image_path": str(env_img), "description": "Golden Lanka fortress"},
+    }
+    assert _select_scene_reference_images(sheets, "Hanuman leaps across the ocean") == [str(hero_img), str(env_img)]
+    assert _select_scene_reference_images(sheets, "Hanuman clashes with Ravana at the gate") == [str(hero_img), str(villain_img), str(env_img)]
+
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 512
+
+    class FakeResp:
+        def __init__(self, status_code, payload=None, content=b""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.content = content
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.upload_idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/system_stats"):
+                return FakeResp(200, {"system": {}})
+            if url.endswith("/object_info/UNETLoader"):
+                return FakeResp(200, {"UNETLoader": {"input": {"required": {"unet_name": [["minimax_h3_ref2va_pruned_int8_convrot.safetensors"]]}}}})
+            if url.endswith("/object_info/CheckpointLoaderSimple"):
+                return FakeResp(200, {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [[]]}}}})
+            if url.endswith("/object_info/CLIPLoader"):
+                return FakeResp(200, {"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]]}}}})
+            if url.endswith("/object_info/VAELoader"):
+                return FakeResp(200, {"VAELoader": {"input": {"required": {"vae_name": [["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"]]}}}})
+            if url.endswith("/object_info/LoraLoaderModelOnly"):
+                return FakeResp(200, {"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [[]]}}}})
+            if url.endswith("/object_info/MiniMaxH3ImageToVideo"):
+                return FakeResp(200, {"MiniMaxH3ImageToVideo": {"input": {"required": {}}}})
+            if url.endswith("/object_info/MiniMaxH3ReferenceToVideo"):
+                return FakeResp(200, {"MiniMaxH3ReferenceToVideo": {"input": {"required": {}}}})
+            if url.endswith("/object_info/SaveVideo"):
+                return FakeResp(200, {"SaveVideo": {"input": {"required": {}}}})
+            if "/history/h3-ref-1" in url:
+                return FakeResp(200, {"h3-ref-1": {"status": {"status_str": "success"}, "outputs": {"16": {"images": [{"filename": "congenai_h3_ref_0001.mp4", "subfolder": "", "type": "output"}]}}}})
+            if "/view?" in url:
+                return FakeResp(200, content=fake_mp4)
+            return FakeResp(404, {})
+
+        async def post(self, url, json=None, files=None, data=None, **kwargs):
+            if url.endswith("/upload/image"):
+                self.upload_idx += 1
+                return FakeResp(200, {"name": f"ref_{self.upload_idx}.png"})
+            if url.endswith("/prompt"):
+                node7 = json["prompt"]["7"]
+                assert node7["class_type"] == "MiniMaxH3ReferenceToVideo"
+                assert "ref_images.ref_image_0" in node7["inputs"]
+                assert "ref_images.ref_image_1" in node7["inputs"]
+                assert "ref_images.ref_image_2" in node7["inputs"]
+                return FakeResp(200, {"prompt_id": "h3-ref-1"})
+            if url.endswith("/free"):
+                return FakeResp(200, {})
+            return FakeResp(404, {})
+
+    with patch("app.services.comfyui_service.httpx.AsyncClient", FakeClient):
+        res = await ComfyUIService().generate_video(
+            prompt="Hanuman clashes with Ravana in Golden Lanka",
+            reference_images=[str(hero_img), str(villain_img), str(env_img)],
+            comfyui_path="http://127.0.0.1:8188",
+        )
+
+    assert res["provider"] == "comfyui"
+    assert res["model"] == "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    assert os.path.isfile(res["path"])
+
+    # 2. Verify reference sheet upload API endpoint
+    import base64
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        b64_png = base64.b64encode(hero_img.read_bytes()).decode("ascii")
+        up_res = await client.post(
+            "/api/v1/channels/reference-sheet/upload",
+            json={"role": "hero", "filename": "hanuman.png", "data_base64": b64_png},
+        )
+        assert up_res.status_code == 200
+        up_json = up_res.json()
+        assert up_json["role"] == "hero"
+        assert os.path.isfile(up_json["image_path"])
+
+        hw_res = await client.get("/api/v1/system/hardware")
+        assert hw_res.status_code == 200
+        hw_json = hw_res.json()
+        assert "comfyui" in hw_json and "kokoro_tts" in hw_json

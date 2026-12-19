@@ -27,6 +27,8 @@ class WorkflowContext:
     reel_format: str = "standard"
     brand_handle: Optional[str] = None
     comfyui_path: Optional[str] = None
+    video_engine: str = "auto"  # "wan" | "comfyui" | "auto"
+    music_engine: str = "comfyui"  # "comfyui" | "procedural"
     pipeline_run_id: Optional[uuid.UUID] = None
     model_overrides: Dict[str, str] = field(default_factory=dict)
     strategy_dna: Dict[str, Any] = field(default_factory=dict)
@@ -51,6 +53,7 @@ class WorkflowContext:
     channel_id: Optional[uuid.UUID] = None
     channel_name: Optional[str] = None
     reference_channels: List[Dict[str, Any]] = field(default_factory=list)
+    reference_sheets: Dict[str, Any] = field(default_factory=dict)
     
     # Audit & Diagnostics
     logs: List[str] = field(default_factory=list)

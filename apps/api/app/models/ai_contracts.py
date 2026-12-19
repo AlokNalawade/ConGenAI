@@ -44,6 +44,14 @@ class ScriptResult(BaseModel):
                 self.estimated_duration = max(5, int(self.word_count / 2.5))
 
 
+class VisualContinuityContract(BaseModel):
+    character_identity: str = Field(default="", description="Consistent protagonist/character identity and appearance")
+    environment: str = Field(default="", description="Shared environment, historical period, and location")
+    props_and_clothing: str = Field(default="", description="Persistent clothing, armor, colors, and key props")
+    screen_direction: str = Field(default="", description="Consistent screen direction and physical movement progression")
+    story_beats_summary: List[str] = Field(default_factory=list, description="Ordered beat-by-beat narrative progression")
+
+
 class Scene(BaseModel):
     scene_number: int = Field(..., ge=1)
     duration: float = Field(default=5.0, gt=0.0)
@@ -56,11 +64,16 @@ class Scene(BaseModel):
     # Story role and recurring visual identity shared across adjacent scenes.
     narrative_beat: Optional[str] = None
     continuity_anchor: Optional[str] = None
+    expected_outcome: Optional[str] = None
 
 
 class ScenePlan(BaseModel):
     scenes: List[Scene] = Field(..., min_length=1)
     story_arc: Optional[str] = Field(default=None, description="One-sentence premise-to-payoff arc for the complete video")
+    continuity_contract: Optional[VisualContinuityContract] = Field(
+        default=None,
+        description="Persistent visual continuity contract shared across all scenes",
+    )
 
     def validate_story_structure(self) -> bool:
         """Validate a duration-adaptive hook-to-payoff arc without imposing a fixed scene count."""

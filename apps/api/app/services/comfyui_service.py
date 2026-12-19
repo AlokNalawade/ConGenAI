@@ -26,6 +26,7 @@ _COMFY_PROCS: Dict[str, subprocess.Popen] = {}
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".gif")
+_AUDIO_EXTS = (".mp3", ".wav", ".flac", ".ogg")
 
 _PREFERRED_MODEL_TOKENS = (
     "z_image_turbo",
@@ -290,6 +291,12 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
             caps["has_minimax_h3_node"] = True
     except Exception:
         pass
+    try:
+        ref_r = await client.get(f"{base_url}/object_info/MiniMaxH3ReferenceToVideo")
+        if ref_r.status_code == 200 and "MiniMaxH3ReferenceToVideo" in (ref_r.json() or {}):
+            caps["has_minimax_h3_ref_node"] = True
+    except Exception:
+        pass
     for node_name in ("SaveVideo", "VHS_VideoCombine"):
         try:
             vr = await client.get(f"{base_url}/object_info/{node_name}")
@@ -300,6 +307,13 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
             pass
     caps["supports_minimax_h3"] = bool(
         caps["has_minimax_h3_node"]
+        and caps["supports_video"]
+        and any("minimax_h3" in u.lower() for u in caps["unets"])
+        and any("minimax" in c.lower() or "qwen3vl" in c.lower() for c in caps["single_clips"])
+        and any("minimax_h3_video_vae" in v.lower() for v in caps["vaes"])
+    )
+    caps["supports_minimax_h3_ref"] = bool(
+        caps.get("has_minimax_h3_ref_node")
         and caps["supports_video"]
         and any("minimax_h3" in u.lower() for u in caps["unets"])
         and any("minimax" in c.lower() or "qwen3vl" in c.lower() for c in caps["single_clips"])
@@ -573,6 +587,7 @@ def _build_minimax_h3_video_workflow(
     duration: float,
     seed: int,
     uploaded_image_name: Optional[str] = None,
+    uploaded_last_frame_name: Optional[str] = None,
 ) -> tuple[Dict[str, Any], str]:
     """Build a local MiniMax H3 Image-to-Video (8-step Turbo when LoRA present) ComfyUI workflow."""
     gen_w, gen_h = _snap_comfy_dimensions(width, height)
@@ -617,6 +632,9 @@ def _build_minimax_h3_video_workflow(
     if uploaded_image_name:
         workflow["6"] = {"class_type": "LoadImage", "inputs": {"image": uploaded_image_name}}
         cond_inputs["first_frame"] = ["6", 0]
+    if uploaded_last_frame_name:
+        workflow["21"] = {"class_type": "LoadImage", "inputs": {"image": uploaded_last_frame_name}}
+        cond_inputs["last_frame"] = ["21", 0]
 
     workflow["7"] = {"class_type": "MiniMaxH3ImageToVideo", "inputs": cond_inputs}
     workflow["8"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}}
@@ -652,6 +670,153 @@ def _build_minimax_h3_video_workflow(
     return workflow, unet_name
 
 
+def _build_minimax_h3_reference_video_workflow(
+    caps: Dict[str, Any],
+    prompt: str,
+    width: int,
+    height: int,
+    duration: float,
+    seed: int,
+    uploaded_ref_names: List[str],
+) -> tuple[Dict[str, Any], str]:
+    """Build a MiniMax H3 Reference-to-Video ComfyUI workflow using Hero/Villain/Environment sheets."""
+    frame_count = snap_minimax_h3_frames(duration, fps=24)
+    unets = [u for u in (caps.get("unets") or []) if "minimax_h3" in u.lower()]
+    ref_unet = next((u for u in unets if "ref2v" in u.lower()), unets[0] if unets else "")
+    clips = [c for c in (caps.get("single_clips") or []) if "minimax" in c.lower() or "qwen3vl" in c.lower()]
+    vaes = caps.get("vaes") or []
+    video_vae = next((v for v in vaes if "minimax_h3_video_vae" in v.lower()), "")
+    audio_vae = next((v for v in vaes if "minimax_h3_audio_vae" in v.lower()), "")
+    if not (ref_unet and clips and video_vae and uploaded_ref_names):
+        raise RuntimeError("ComfyUI MiniMax H3 Reference setup is missing UNET, CLIP, Video VAE, or reference images.")
+
+    clip_name = next((c for c in clips if "minimax" in c.lower()), clips[0])
+    gen_w, gen_h = _snap_comfy_dimensions(min(width, 544), min(height, 960))
+    gen_w = max(32, (gen_w // 32) * 32)
+    gen_h = max(32, (gen_h // 32) * 32)
+
+    ref_inputs: Dict[str, Any] = {
+        "clip": ["2", 0],
+        "prompt": prompt,
+        "width": gen_w,
+        "height": gen_h,
+        "length": frame_count,
+        "ref_image_size": "match",
+        "vae": ["3", 0],
+    }
+    if audio_vae:
+        ref_inputs["audio_vae"] = ["4", 0]
+
+    workflow: Dict[str, Any] = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": ref_unet, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "minimax", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": video_vae}},
+    }
+    if audio_vae:
+        workflow["4"] = {"class_type": "VAELoader", "inputs": {"vae_name": audio_vae}}
+
+    for idx, img_name in enumerate(uploaded_ref_names[:9]):
+        node_id = str(20 + idx)
+        workflow[node_id] = {"class_type": "LoadImage", "inputs": {"image": img_name}}
+        ref_inputs[f"ref_images.ref_image_{idx}"] = [node_id, 0]
+
+    workflow["7"] = {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": ref_inputs}
+    workflow["8"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}
+    workflow["9"] = {"class_type": "BasicScheduler", "inputs": {"scheduler": "simple", "steps": 14, "denoise": 1.0, "model": ["1", 0]}}
+    workflow["10"] = {"class_type": "BasicGuider", "inputs": {"model": ["1", 0], "conditioning": ["7", 0]}}
+    workflow["11"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": int(seed)}}
+    workflow["12"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {
+            "noise": ["11", 0],
+            "guider": ["10", 0],
+            "sampler": ["8", 0],
+            "sigmas": ["9", 0],
+            "latent_image": ["7", 1],
+        },
+    }
+    workflow["13"] = {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["3", 0]}}
+    create_video_inputs: Dict[str, Any] = {"images": ["13", 0], "fps": 24.0}
+    if audio_vae:
+        workflow["14"] = {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["12", 0], "vae": ["4", 0]}}
+        create_video_inputs["audio"] = ["14", 0]
+    workflow["15"] = {"class_type": "CreateVideo", "inputs": create_video_inputs}
+    workflow["16"] = {
+        "class_type": "SaveVideo",
+        "inputs": {"video": ["15", 0], "filename_prefix": "congenai_h3_ref", "format": "mp4", "codec": "h264"},
+    }
+    return workflow, ref_unet
+
+
+def get_gpu_telemetry() -> Optional[Dict[str, Any]]:
+    """Query local NVIDIA GPU temperature and power status via nvidia-smi."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,temperature.gpu,power.draw,power.limit",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        parts = [p.strip() for p in proc.stdout.strip().splitlines()[0].split(",")]
+        if len(parts) < 4:
+            return None
+        temp_c = float(parts[1])
+        power_draw = float(parts[2])
+        power_limit = float(parts[3])
+        return {
+            "name": parts[0],
+            "temp_c": int(round(temp_c)),
+            "power_draw_w": round(power_draw, 1),
+            "power_limit_w": round(power_limit, 1),
+            "power_warning": power_limit > 475.0,
+        }
+    except Exception:
+        return None
+
+
+async def _wait_for_gpu_cool_if_hot(
+    threshold_c: int = 80, target_c: int = 72, max_wait_s: int = 90
+) -> None:
+    """Pause briefly before heavy ComfyUI video generation if GPU temp exceeds threshold."""
+    if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
+        return
+    info = await asyncio.to_thread(get_gpu_telemetry)
+    if not info or info["temp_c"] < threshold_c:
+        return
+    await log_manager.broadcast(
+        f"🌡️ [ThermalGuard] GPU at {info['temp_c']}°C (>= {threshold_c}°C); cooling toward {target_c}°C...",
+        agent="ComfyUIVideo",
+    )
+    waited = 0
+    while waited < max_wait_s:
+        await asyncio.sleep(10)
+        waited += 10
+        cur = await asyncio.to_thread(get_gpu_telemetry)
+        if not cur or cur["temp_c"] <= target_c:
+            break
+
+
+_COMFY_GPU_LOCKS: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _get_comfy_gpu_lock() -> asyncio.Lock:
+    """Serialize all ComfyUI GPU workflows (1 at a time) per active event loop."""
+    loop = asyncio.get_running_loop()
+    lock = _COMFY_GPU_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _COMFY_GPU_LOCKS[loop] = lock
+    return lock
+
+
 class ComfyUIService:
     """Async client for executing ComfyUI workflows and saving generated images/videos."""
 
@@ -677,9 +842,16 @@ class ComfyUIService:
 
     async def upload_image(self, base_url: str, image_path: str) -> str:
         """Upload a local image into ComfyUI's input directory and return its server filename."""
-        filename = f"congen_{uuid.uuid4().hex[:10]}{os.path.splitext(image_path)[1] or '.png'}"
-        with open(image_path, "rb") as fh:
-            img_bytes = fh.read()
+        import io
+        ext = os.path.splitext(image_path)[1].lower() or ".png"
+        filename = f"congen_{uuid.uuid4().hex[:10]}.png"
+        try:
+            with Image.open(image_path) as im:
+                buf = io.BytesIO()
+                im.convert("RGB").save(buf, format="PNG")
+                img_bytes = buf.getvalue()
+        except Exception as exc:
+            raise ValueError(f"Invalid or unreadable reference image '{image_path}': {exc}") from exc
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 f"{base_url}/upload/image",
@@ -769,6 +941,23 @@ class ComfyUIService:
         allowed_exts: tuple[str, ...],
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> str:
+        async with _get_comfy_gpu_lock():
+            return await self._run_workflow_and_download_locked(
+                base_url=base_url,
+                workflow=workflow,
+                output_dir=output_dir,
+                allowed_exts=allowed_exts,
+                cancel_check=cancel_check,
+            )
+
+    async def _run_workflow_and_download_locked(
+        self,
+        base_url: str,
+        workflow: Dict[str, Any],
+        output_dir: str,
+        allowed_exts: tuple[str, ...],
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> str:
         os.makedirs(output_dir, exist_ok=True)
         client_id = uuid.uuid4().hex
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -782,7 +971,9 @@ class ComfyUIService:
             if not prompt_id:
                 raise RuntimeError("ComfyUI did not return a prompt_id")
 
-            deadline = time.monotonic() + self.timeout_seconds
+            start_ts = time.monotonic()
+            deadline = start_ts + self.timeout_seconds
+            last_heartbeat = start_ts
             entry: Optional[Dict[str, Any]] = None
             while time.monotonic() < deadline:
                 if cancel_check and cancel_check():
@@ -791,6 +982,19 @@ class ComfyUIService:
                     except Exception:
                         pass
                     raise RuntimeError("Cancelled while waiting for ComfyUI execution")
+
+                now_ts = time.monotonic()
+                if (now_ts - last_heartbeat) >= 30.0:
+                    last_heartbeat = now_ts
+                    elapsed = int(now_ts - start_ts)
+                    try:
+                        from app.core.logging import log_manager
+                        await log_manager.broadcast(
+                            f"⏳ [ComfyUI] Still rendering... ({elapsed // 60}m {elapsed % 60:02d}s elapsed)",
+                            agent="ComfyUIVideo",
+                        )
+                    except Exception:
+                        pass
 
                 hist_r = await client.get(f"{base_url}/history/{prompt_id}")
                 if hist_r.status_code == 200:
@@ -811,7 +1015,7 @@ class ComfyUIService:
             for node_out in entry["outputs"].values():
                 if not isinstance(node_out, dict):
                     continue
-                for key in ("videos", "gifs", "images"):
+                for key in ("audio", "videos", "gifs", "images"):
                     items = node_out.get(key)
                     if not isinstance(items, list):
                         continue
@@ -860,6 +1064,7 @@ class ComfyUIService:
         free_after: bool = False,
     ) -> Dict[str, Any]:
         target = resolve_comfyui_target(comfyui_path)
+        await _wait_for_gpu_cool_if_hot()
         await _free_local_vram_before_comfy()
         base_url = await self.ensure_server_ready(target)
 
@@ -929,17 +1134,21 @@ class ComfyUIService:
         duration: float = 5.0,
         seed: int = 42,
         image_path: Optional[str] = None,
+        reference_images: Optional[List[str]] = None,
         comfyui_path: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         free_after: bool = True,
     ) -> Dict[str, Any]:
         target = resolve_comfyui_target(comfyui_path)
+        await _wait_for_gpu_cool_if_hot()
         await _free_local_vram_before_comfy()
         base_url = await self.ensure_server_ready(target)
 
         uploaded_name: Optional[str] = None
         if image_path and os.path.isfile(image_path):
             uploaded_name = await self.upload_image(base_url, image_path)
+
+        valid_refs = [p for p in (reference_images or []) if p and os.path.isfile(str(p))]
 
         if target.mode == "workflow" and target.workflow_json_path:
             with open(target.workflow_json_path, "r", encoding="utf-8") as fh:
@@ -957,19 +1166,33 @@ class ComfyUIService:
         else:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 caps = await _discover_server_capabilities(base_url, client)
-            if not caps.get("supports_minimax_h3"):
+            if valid_refs and caps.get("supports_minimax_h3_ref"):
+                uploaded_refs: List[str] = []
+                for ref_path in valid_refs[:4]:
+                    uploaded_refs.append(await self.upload_image(base_url, str(ref_path)))
+                workflow, model_label = _build_minimax_h3_reference_video_workflow(
+                    caps=caps,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    duration=duration,
+                    seed=seed,
+                    uploaded_ref_names=uploaded_refs,
+                )
+            elif caps.get("supports_minimax_h3"):
+                workflow, model_label = _build_minimax_h3_video_workflow(
+                    caps=caps,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    duration=duration,
+                    seed=seed,
+                    uploaded_image_name=uploaded_name,
+                )
+            else:
                 raise RuntimeError(
                     "ComfyUI server does not have local MiniMax H3 video models/nodes or a video workflow JSON."
                 )
-            workflow, model_label = _build_minimax_h3_video_workflow(
-                caps=caps,
-                prompt=prompt,
-                width=width,
-                height=height,
-                duration=duration,
-                seed=seed,
-                uploaded_image_name=uploaded_name,
-            )
 
         out_dir = os.path.join(settings.ASSETS_DIR, "videos", "comfyui")
         vid_path = await self._run_workflow_and_download(
@@ -988,5 +1211,115 @@ class ComfyUIService:
             "width": width,
             "height": height,
             "seed": seed,
+            "base_url": base_url,
+        }
+
+    @staticmethod
+    def build_music_prompt(topic_hint: str = "", music_style: str = "auto", duration: float = 12.0) -> str:
+        """Build a content-aware instrumental music score prompt for ComfyUI."""
+        combined = f"{topic_hint} {music_style}".lower()
+        if any(k in combined for k in ("medieval", "knight", "armor", "castle", "sword", "war", "battle", "epic", "viking", "spartan")):
+            return (
+                "Epic orchestral medieval war score, deep war drums, resonant brass horns, "
+                "tense cinematic strings, heroic battle atmosphere, instrumental background music only, no vocals"
+            )
+        if any(k in combined for k in ("stoic", "discipline", "gym", "workout", "dark", "sigma", "mindset", "focus")):
+            return (
+                "Deep atmospheric dark cinematic film score, low cello ostinato, subtle pulse bass, "
+                "solemn ambient synth pads, intense motivational tension, instrumental only, no vocals"
+            )
+        if any(k in combined for k in ("history", "mystery", "space", "cosmos", "science", "documentary")):
+            return (
+                "Cinematic documentary underscore, warm analog synth textures, plucked strings, "
+                "subtle evolving ambient pads, curious dramatic mood, instrumental only, no vocals"
+            )
+        if any(k in combined for k in ("funny", "comedy", "cartoon", "upbeat", "news", "happy")):
+            return (
+                "Playful upbeat pizzicato strings, light percussion groove, bouncy quirky instrumental underscore, no vocals"
+            )
+        return (
+            "Cinematic atmospheric film score, warm piano and strings, subtle low percussion, "
+            "emotional storytelling background music, instrumental only, no vocals"
+        )
+
+    async def generate_music(
+        self,
+        prompt: str,
+        duration: float = 12.0,
+        seed: int = 42,
+        comfyui_path: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        free_after: bool = True,
+    ) -> Dict[str, Any]:
+        """Generate a content-aware instrumental musical score using local ComfyUI audio capabilities."""
+        target = resolve_comfyui_target(comfyui_path)
+        await _wait_for_gpu_cool_if_hot()
+        await _free_local_vram_before_comfy()
+        base_url = await self.ensure_server_ready(target)
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            caps = await _discover_server_capabilities(base_url, client)
+
+        audio_vae = next((v for v in (caps.get("vaes") or []) if "minimax_h3_audio_vae" in v.lower()), "")
+        unets = [u for u in (caps.get("unets") or []) if "minimax_h3" in u.lower()]
+        clips = [c for c in (caps.get("single_clips") or []) if "minimax" in c.lower() or "qwen3vl" in c.lower()]
+
+        if not (caps.get("supports_minimax_h3") and audio_vae and unets and clips):
+            raise RuntimeError(
+                "ComfyUI server does not have MiniMax H3 audio VAE / UNET / CLIP weights ready for musical score generation."
+            )
+
+        frame_count = snap_minimax_h3_frames(min(max(3.0, float(duration)), 12.0), fps=24)
+        loras = [l for l in (caps.get("loras") or []) if "minimax_h3_fl2v_turbo" in l.lower()]
+        steps = 8 if loras else 16
+        cfg = 1.0 if loras else 3.5
+
+        workflow: Dict[str, Any] = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unets[0], "weight_dtype": "default"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clips[0], "type": "minimax", "device": "default"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": audio_vae}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "vocals, singing, speech, talking, noise, clipping", "clip": ["2", 0]}},
+            "6": {"class_type": "EmptyMiniMaxH3LatentAV", "inputs": {"width": 256, "height": 256, "length": frame_count}},
+            "7": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": int(seed),
+                    "steps": steps,
+                    "cfg": cfg,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "denoise": 1.0,
+                    "model": ["10", 0] if loras else ["1", 0],
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "latent_image": ["6", 0],
+                },
+            },
+            "8": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+            "9": {"class_type": "SaveAudioMP3", "inputs": {"audio": ["8", 0], "filename_prefix": "congenai_score", "quality": "V0"}},
+        }
+        if loras:
+            workflow["10"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": ["1", 0], "lora_name": loras[0], "strength_model": 1.0},
+            }
+
+        out_dir = os.path.join(settings.ASSETS_DIR, "audio")
+        os.makedirs(out_dir, exist_ok=True)
+        audio_path = await self._run_workflow_and_download(
+            base_url=base_url,
+            workflow=workflow,
+            output_dir=out_dir,
+            allowed_exts=_AUDIO_EXTS,
+            cancel_check=cancel_check,
+        )
+        if free_after:
+            await self.free_vram(comfyui_path)
+        return {
+            "path": audio_path,
+            "provider": "comfyui",
+            "model": unets[0],
+            "prompt": prompt,
             "base_url": base_url,
         }

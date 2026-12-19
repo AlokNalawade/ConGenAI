@@ -1018,7 +1018,7 @@ async def test_channel_audio_text_metadata_inheritance_and_hydration(monkeypatch
     await init_db()
     async with AsyncSessionLocal() as db:
         ch = DBChannel(
-            name="Monk & Muscle",
+            name=f"Monk & Muscle {uuid.uuid4().hex[:6]}",
             niche="Stoic Discipline",
             platform="Reels",
             content_type="Entertainment",
@@ -1179,7 +1179,7 @@ async def test_motivation_entertainment_text_only_channel_uses_real_quotes(monke
     await init_db()
     async with AsyncSessionLocal() as db:
         ch = DBChannel(
-            name="Motivation Channel",
+            name=f"Motivation Channel {uuid.uuid4().hex[:6]}",
             niche="Motivation, Stoic Mindset & Discipline",
             platform="Reels",
             content_type="Entertainment",

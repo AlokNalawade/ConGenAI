@@ -338,6 +338,10 @@ async def test_quote_reel_typography_music_and_mux_e2e(tmp_path):
 
     assert (
         VisualDNAService.choose_style_pack("Warrior discipline", reel_format="quote_reel")
+        == "cinematic_documentary"
+    )
+    assert (
+        VisualDNAService.choose_style_pack("Stoic discipline", reel_format="quote_reel")
         == "dark_monochrome_epic"
     )
 
