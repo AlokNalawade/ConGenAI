@@ -444,7 +444,10 @@ async def ask_qwen_runtime_monitor(req: QwenMonitorAskRequest, db: AsyncSession 
     history = load_chat_history()
     snapshot = await collect_runtime_snapshot(db)
     agent = QwenRuntimeMonitorAgent()
-    plan = await agent.ask(req.question, snapshot, history=history)
+    try:
+        plan = await agent.ask(req.question, snapshot, history=history)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Qwen response error: {exc}") from exc
     if plan.create_reel and not plan.draft_direction:
         for prev in reversed(history):
             if prev.get("role") == "assistant" and isinstance(prev.get("draft_direction"), dict):

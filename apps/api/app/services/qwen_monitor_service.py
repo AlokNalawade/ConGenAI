@@ -100,10 +100,19 @@ class MonitorGenerateSheetAction(BaseModel):
 
 
 class MonitorAttachSheetAction(BaseModel):
-    channel_handle_or_name: str
-    role: Literal["hero", "villain", "environment"] = "hero"
+    channel_handle_or_name: Optional[str] = None
+    channel_id: Optional[str] = None
+    role: str = "hero"
     image_path: str
     description: str = ""
+
+    def normalized_role(self) -> str:
+        r = (self.role or "hero").strip().lower()
+        if r in {"villain", "co_star", "co-star", "costar", "partner", "supporting"}:
+            return "villain"
+        if r in {"environment", "location", "setting", "bg", "background"}:
+            return "environment"
+        return "hero"
 
 
 class MonitorCreateReelAction(BaseModel):
@@ -329,13 +338,15 @@ Return ONLY valid JSON matching:
 
 
 def _match_channel(channels: List[DBChannel], needle_raw: Optional[str]) -> Optional[DBChannel]:
-    needle = (needle_raw or "").strip().lower().lstrip("@")
-    if not needle:
+    raw = (needle_raw or "").strip()
+    if not raw:
         return None
+    needle = raw.lower().lstrip("@")
     return next(
         (
             c for c in channels
-            if needle in ((c.brand_handle or "").lower().lstrip("@"), (c.name or "").lower())
+            if str(c.id).lower() == raw.lower()
+            or needle in ((c.brand_handle or "").lower().lstrip("@"), (c.name or "").lower())
         ),
         None,
     )
@@ -453,13 +464,17 @@ async def apply_monitor_actions(
 
     if plan.attach_sheets:
         for att in plan.attach_sheets:
-            target = _match_channel(channels, att.channel_handle_or_name) or (channels[-1] if channels else None)
+            target = (
+                _match_channel(channels, att.channel_handle_or_name or att.channel_id)
+                or (channels[-1] if channels else None)
+            )
             if not target or not att.image_path or not os.path.isfile(att.image_path):
                 continue
+            norm_role = att.normalized_role()
             meta = dict(target.metadata_json) if isinstance(target.metadata_json, dict) else {}
             sheets = dict(meta.get("reference_sheets") or {})
             rel_url = "/assets/reference_sheets/" + os.path.basename(att.image_path)
-            sheets[att.role] = {
+            sheets[norm_role] = {
                 "image_path": att.image_path,
                 "url": rel_url,
                 "description": (att.description or "").strip(),
@@ -468,7 +483,7 @@ async def apply_monitor_actions(
             target.metadata_json = meta
             flag_modified(target, "metadata_json")
             await db.commit()
-            detail = f"{target.brand_handle or target.name} [{att.role}]"
+            detail = f"{target.brand_handle or target.name} [{norm_role}]"
             applied["actions_taken"].append({"tool": "attach_sheet", "detail": detail})
 
     if plan.studio_rule_updates:
