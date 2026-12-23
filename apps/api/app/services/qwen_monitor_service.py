@@ -85,14 +85,17 @@ class MonitorChannelAction(BaseModel):
 
 class MonitorCreateChannelAction(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    name: str = Field(..., min_length=2, max_length=120)
+    name: str = "New Channel"
     brand_handle: Optional[str] = None
     niche: Optional[str] = "Entertainment"
     description: Optional[str] = ""
     platform: str = "Reels"
     content_type: str = "Comedy"
-    video_engine: Literal["wan", "comfyui"] = "comfyui"
+    video_engine: str = "comfyui"
     channel_prompt: Optional[str] = None
+
+    def normalized_engine(self) -> str:
+        return "wan" if "wan" in (self.video_engine or "").lower() else "comfyui"
 
 
 def _normalize_sheet_role(role: Optional[str]) -> str:
@@ -135,22 +138,33 @@ class MonitorAttachSheetAction(BaseModel):
 
 class MonitorCreateReelAction(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    title: str = Field(..., min_length=2, max_length=160)
+    title: str = ""
     description: str = ""
     channel_handle_or_name: Optional[str] = None
-    target_duration: int = Field(default=15, ge=5, le=60)
-    audio_mode: Optional[Literal["voice", "music", "silent"]] = "voice"
+    channel_id: Optional[str] = None
+    target_duration: int = 15
+    audio_mode: str = "voice"
     voice_name: Optional[str] = None
     music_style: Optional[str] = "auto"
     music_track: Optional[str] = None
+    beats: Optional[List[Dict[str, Any]]] = None
     start_pipeline: bool = True
+
+    def normalized_audio_mode(self) -> str:
+        am = (self.audio_mode or "voice").strip().lower()
+        if am in {"music", "bgm", "instrumental", "music-led"}:
+            return "music"
+        if am in {"silent", "mute", "none"}:
+            return "silent"
+        return "voice"
 
 
 class QwenMonitorResponse(BaseModel):
-    reply: str = Field(..., description="Conversational explanation, question, diagnosis, or confirmation")
-    severity: Literal["ok", "warning", "critical"] = "ok"
-    quick_replies: List[str] = Field(default_factory=list, description="2-4 short clickable reply options when asking the user a question")
-    upload_request: Optional[Literal["hero", "villain", "environment", "music", "sfx"]] = None
+    model_config = ConfigDict(extra="ignore")
+    reply: str = "Done."
+    severity: str = "ok"
+    quick_replies: List[str] = Field(default_factory=list)
+    upload_request: Optional[str] = None
     draft_direction: Optional[Dict[str, Any]] = None
     create_channel: Optional[MonitorCreateChannelAction] = None
     channel_updates: List[MonitorChannelAction] = Field(default_factory=list)
@@ -405,7 +419,7 @@ async def apply_monitor_actions(
                 platform=(cc.platform or "Reels").strip(),
                 content_type=(cc.content_type or "Comedy").strip(),
                 metadata_json={
-                    "video_engine": cc.video_engine,
+                    "video_engine": cc.normalized_engine(),
                     "channel_prompt": (cc.channel_prompt or cc.description or "").strip(),
                     "reference_sheets": {},
                 },
@@ -414,7 +428,7 @@ async def apply_monitor_actions(
             await db.commit()
             await db.refresh(new_ch)
             channels.append(new_ch)
-            detail = f"{new_ch.brand_handle} ({cc.video_engine}, {new_ch.content_type})"
+            detail = f"{new_ch.brand_handle} ({cc.normalized_engine()}, {new_ch.content_type})"
             applied["channels_created"].append(detail)
             applied["actions_taken"].append({"tool": "create_channel", "detail": detail})
 
@@ -516,27 +530,34 @@ async def apply_monitor_actions(
         applied["actions_taken"].append({"tool": "update_studio_rules", "detail": ", ".join(plan.studio_rule_updates.keys())})
 
     if plan.create_reel:
-        ch = _match_channel(channels, plan.create_reel.channel_handle_or_name) if plan.create_reel.channel_handle_or_name else None
+        cr = plan.create_reel
+        ch_ref = cr.channel_handle_or_name or cr.channel_id
+        ch = _match_channel(channels, ch_ref) if ch_ref else None
+        clamped_dur = max(5, min(60, int(cr.target_duration or 15)))
+        reel_title = (cr.title or "").strip() or (cr.description or "").strip()[:80] or "Custom Reel"
+        reel_desc = (cr.description or reel_title).strip()
         strategy_payload = {
-            "audio_mode": plan.create_reel.audio_mode or "voice",
-            "music_style": plan.create_reel.music_style or "auto",
+            "audio_mode": cr.normalized_audio_mode(),
+            "music_style": cr.music_style or "auto",
         }
-        if plan.create_reel.voice_name:
-            strategy_payload["voice_name"] = plan.create_reel.voice_name
-        if plan.create_reel.music_track:
-            strategy_payload["music_track"] = plan.create_reel.music_track
+        if cr.voice_name:
+            strategy_payload["voice_name"] = cr.voice_name
+        if cr.music_track:
+            strategy_payload["music_track"] = cr.music_track
         if plan.draft_direction:
             strategy_payload["approved_reel_direction"] = plan.draft_direction
+        elif cr.beats:
+            strategy_payload["approved_reel_direction"] = {"duration": clamped_dur, "beats": cr.beats}
         if ch and getattr(ch, "visual_style_pack", None):
             strategy_payload["visual_style_pack"] = ch.visual_style_pack
         content = DBContent(
             id=uuid.uuid4(),
             channel_id=ch.id if ch else None,
-            title=plan.create_reel.title.strip(),
-            description=(plan.create_reel.description or plan.create_reel.title).strip(),
+            title=reel_title,
+            description=reel_desc,
             platform=(ch.platform if ch else "Reels") or "Reels",
             content_type=(ch.content_type if ch else "Comedy") or "Comedy",
-            target_duration=plan.create_reel.target_duration,
+            target_duration=clamped_dur,
             metadata_json={"strategy_dna": strategy_payload},
             status="pending",
         )
@@ -544,10 +565,10 @@ async def apply_monitor_actions(
         await db.commit()
         await db.refresh(content)
         job_id = None
-        if plan.create_reel.start_pipeline:
+        if cr.start_pipeline:
             job = await job_manager.create_job(content_id=str(content.id), resume=True)
             job_id = getattr(job, "job_id", None)
-        detail = f"'{content.title}' ({plan.create_reel.target_duration}s" + (f", job {job_id}" if job_id else "") + ")"
+        detail = f"'{content.title}' ({clamped_dur}s" + (f", job {job_id}" if job_id else "") + ")"
         applied["reels_queued"].append(detail)
         applied["actions_taken"].append({"tool": "create_reel", "detail": detail})
 
