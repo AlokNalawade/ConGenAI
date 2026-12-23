@@ -457,6 +457,8 @@ async def ask_qwen_runtime_monitor(req: QwenMonitorAskRequest, db: AsyncSession 
         "content": plan.reply,
         "severity": plan.severity,
         "quick_replies": plan.quick_replies,
+        "upload_request": plan.upload_request,
+        "draft_direction": plan.draft_direction,
         "actions_taken": applied.get("actions_taken", []),
         "preview_images": applied.get("preview_images", []),
         "timestamp": now_iso,

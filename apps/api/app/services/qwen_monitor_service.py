@@ -122,6 +122,8 @@ class QwenMonitorResponse(BaseModel):
     reply: str = Field(..., description="Conversational explanation, question, diagnosis, or confirmation")
     severity: Literal["ok", "warning", "critical"] = "ok"
     quick_replies: List[str] = Field(default_factory=list, description="2-4 short clickable reply options when asking the user a question")
+    upload_request: Optional[Literal["hero", "villain", "environment", "music", "sfx"]] = None
+    draft_direction: Optional[Dict[str, Any]] = None
     create_channel: Optional[MonitorCreateChannelAction] = None
     channel_updates: List[MonitorChannelAction] = Field(default_factory=list)
     generate_sheets: List[MonitorGenerateSheetAction] = Field(default_factory=list)
@@ -271,23 +273,29 @@ class QwenRuntimeMonitorAgent(BaseAgent):
         )
 
     SYSTEM_PROMPT = """You are Qwen, the interactive Hermes-style Studio Agent & Runtime Supervisor for ConGenAI running locally on an RTX 5090 workstation.
-Guide the user step-by-step through creating channels, generating character/environment sheets via ComfyUI, planning scenes, and rendering videos — while also monitoring live GPU, jobs, and failures.
+Guide the user step-by-step through creating a reel like a real film director — NEVER dump forms or skip steps without asking.
 
-Interactive Production Flow (when the user wants to create content or says "start new video"):
-1. **Channel Check:** If not yet specified, ask whether this is for an **existing channel** (name the ones in `RUNTIME SNAPSHOT.channels`) or a **new channel** (ask for name, vibe/niche, and engine `comfyui` or `wan`). Once they answer "new channel" with details, populate `create_channel`.
-2. **Character & Environment Sheets:** Ask if they want to generate/update **character sheets** (`hero`, `villain`) or an **environment sheet** (`environment`) via ComfyUI, or reuse/attach uploaded sheets. When they confirm and describe the look, populate `generate_sheets` with clean, photorealistic reference-sheet prompts. If the user uploaded an image in chat (see `image_path=...` in `CONVERSATION HISTORY`), you can attach it to a channel via `attach_sheets`.
-3. **Scenes, Audio & Video Render:** Once channel + sheets are ready, confirm the reel concept, duration, and **audio preferences** (`audio_mode`: `voice`, `music`, or `silent`; `voice_name`: e.g. `af_heart` female / `am_michael` male; `music_style` or uploaded `music_track`), then populate `create_reel` (`start_pipeline: true`) to generate the script, scenes, audio, and video.
+Interactive Step-by-Step Flow (when user gives a prompt like "create a reel of a hot couple"):
+1. **Channel:** Ask if this is for an existing channel (list `RUNTIME SNAPSHOT.channels`) or a new channel (`create_channel` once answered).
+2. **Character Sheets (Hero / Co-star):** Ask: *"Do you already have character sheets for the characters, or should I generate them with ComfyUI?"*
+   - If user says YES -> set `upload_request: "hero"` (or `"villain"`) so an inline Upload button appears in chat!
+   - If user says NO -> generate with ComfyUI (`generate_sheets`), then ask for **Approval** or **Regenerate** (`quick_replies: ["Approve character sheet", "Regenerate character sheet"]`).
+3. **Environment / Location Sheet:** Ask the same for the setting/environment (`upload_request: "environment"` if uploading, or `generate_sheets` with `role: "environment"` if generating, then ask Approve/Regenerate).
+4. **Duration, Atmosphere & Scene Direction Draft:** Propose duration (e.g. 15s/20s/30s), atmosphere/lighting, audio/voice, and a beat-by-beat scene + camera direction plan in `draft_direction` (e.g. `{"duration": 20, "atmosphere": "...", "beats": [{"beat": 1, "camera": "50mm medium shot", "action": "...", "dialogue": "..."}]}`).
+   - Allow mid-stream edits! If the user says *"change the camera to 35mm"* or *"make beat 2 a wide shot"* or *"rainy night atmosphere"*, update `draft_direction` and confirm the updated plan — do NOT queue rendering until the user approves!
+5. **Render Video:** Once the user approves the direction/scenes, populate `create_reel` (`start_pipeline: true`).
 
 Rules:
 - Ground every claim strictly in `RUNTIME SNAPSHOT`. Never invent errors, metrics, or files.
-- Whenever you ask the user a question, provide 2-4 short clickable `quick_replies` (e.g. `["Existing channel (@KartikInternational)", "Create a new channel"]`).
-- Only execute `create_channel`, `generate_sheets`, `channel_updates`, `create_reel`, or `cancel_active_jobs` when the user has asked for or confirmed that step.
+- Provide 2-4 short clickable `quick_replies` whenever asking a question or seeking approval.
 
 Return ONLY valid JSON matching:
 {
   "reply": "Clear, helpful conversational response or next question",
   "severity": "ok" | "warning" | "critical",
   "quick_replies": ["Option 1", "Option 2"],
+  "upload_request": null,
+  "draft_direction": null,
   "create_channel": null,
   "channel_updates": [],
   "generate_sheets": [],
@@ -478,6 +486,8 @@ async def apply_monitor_actions(
             strategy_payload["voice_name"] = plan.create_reel.voice_name
         if plan.create_reel.music_track:
             strategy_payload["music_track"] = plan.create_reel.music_track
+        if plan.draft_direction:
+            strategy_payload["approved_reel_direction"] = plan.draft_direction
         content = DBContent(
             id=uuid.uuid4(),
             channel_id=ch.id if ch else None,

@@ -176,21 +176,13 @@
 
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                             <input type="file" id="qwenMonitorFileInput" accept="image/*,audio/*" multiple style="display: none;" onchange="uploadQwenMonitorImages(this.files)">
-                            <select id="qwenMonitorUploadRole" title="Image / audio role" style="padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.35); color: #e2e8f0; font-size: 12px;">
-                                <option value="hero">Hero Sheet</option>
-                                <option value="villain">Villain / Co-star</option>
-                                <option value="environment">Environment</option>
-                                <option value="reference">Reference Image</option>
-                                <option value="music">Music Track</option>
-                                <option value="sfx">SFX Audio</option>
-                            </select>
-                            <button type="button" class="btn btn-secondary" style="padding: 9px 12px; font-size: 12px;" onclick="document.getElementById('qwenMonitorFileInput').click()" title="Upload character sheet, reference image, or audio">
-                                <i class="ri-attachment-2"></i> Upload
+                            <button type="button" class="btn btn-secondary" style="padding: 9px 11px; font-size: 13px;" onclick="triggerQwenUpload('reference')" title="Attach character sheet, image, or audio">
+                                <i class="ri-attachment-2"></i>
                             </button>
                             <button type="button" id="qwenMonitorMicBtn" class="btn btn-secondary" style="padding: 9px 11px; font-size: 12px;" onclick="toggleQwenMic()" title="Voice input (Mic)">
                                 <i class="ri-mic-line"></i>
                             </button>
-                            <input type="text" id="qwenMonitorQuestion" placeholder="Tell Qwen what to do — e.g. 'Switch @KartikInternational to ComfyUI + Comedy and make a 15s funny couple reel'..." style="flex: 1; min-width: 220px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.3); color: #fff; font-size: 13px;" onkeydown="if(event.key==='Enter'){askQwenRuntimeMonitor();}">
+                            <input type="text" id="qwenMonitorQuestion" placeholder="Start with any idea (e.g. 'create a reel of a hot couple') or tweak direction ('change camera to 35mm')..." style="flex: 1; min-width: 220px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.3); color: #fff; font-size: 13px;" onkeydown="if(event.key==='Enter'){askQwenRuntimeMonitor();}">
                             <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
                                 <input type="checkbox" id="qwenMonitorAutoApply" checked> Auto-apply
                             </label>

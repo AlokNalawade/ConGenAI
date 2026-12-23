@@ -3845,6 +3845,7 @@ function _renderQwenMonitorChat(history) {
         const previews = Array.isArray(turn.preview_images) ? turn.preview_images : [];
         const audioPreviews = Array.isArray(turn.preview_audio) ? turn.preview_audio : [];
         const quickReplies = (idx === history.length - 1 && Array.isArray(turn.quick_replies)) ? turn.quick_replies : [];
+        const uploadRole = (idx === history.length - 1 && turn.upload_request) ? String(turn.upload_request) : '';
         const actionPills = actions.map(a =>
             `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(0,184,148,0.16);border:1px solid rgba(0,184,148,0.35);color:#55efc4;font-size:11px;"><i class="ri-flashlight-line"></i> ${escapeHtml(a.tool || 'action')}: ${escapeHtml(a.detail || '')}</span>`
         ).join(' ');
@@ -3861,8 +3862,11 @@ function _renderQwenMonitorChat(history) {
         if (isUser) {
             return `<div style="align-self:flex-end;max-width:82%;padding:8px 12px;border-radius:12px 12px 2px 12px;background:rgba(108,92,231,0.28);border:1px solid rgba(162,155,254,0.35);color:#fff;font-size:12.5px;line-height:1.45;white-space:pre-wrap;"><div>${escapeHtml(turn.content || '')}</div>${previewHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${previewHtml}</div>` : ''}${audioHtml}</div>`;
         }
+        const uploadBtnHtml = uploadRole
+            ? `<div style="margin-top:8px;"><button type="button" onclick="triggerQwenUpload('${escapeHtml(uploadRole)}')" style="padding:6px 12px;border-radius:8px;border:1px solid rgba(0,184,148,0.45);background:rgba(0,184,148,0.18);color:#55efc4;font-size:12px;font-weight:600;cursor:pointer;"><i class="ri-upload-2-line"></i> Upload ${escapeHtml(uploadRole)} file</button></div>`
+            : '';
         const speakText = JSON.stringify(String(turn.content || '')).replace(/"/g, '&quot;');
-        return `<div style="align-self:flex-start;max-width:88%;padding:9px 13px;border-radius:12px 12px 12px 2px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#e2e8f0;font-size:12.5px;line-height:1.5;white-space:pre-wrap;"><div><strong style="color:#a29bfe;">Qwen</strong> · ${escapeHtml(turn.content || '')} <button type="button" onclick="speakQwenText(${speakText})" title="Listen via local Kokoro TTS" style="margin-left:6px;padding:1px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:transparent;color:#a29bfe;font-size:11px;cursor:pointer;"><i class="ri-volume-up-line"></i></button></div>${actionPills ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${actionPills}</div>` : ''}${previewHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${previewHtml}</div>` : ''}${quickHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${quickHtml}</div>` : ''}</div>`;
+        return `<div style="align-self:flex-start;max-width:88%;padding:9px 13px;border-radius:12px 12px 12px 2px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#e2e8f0;font-size:12.5px;line-height:1.5;white-space:pre-wrap;"><div><strong style="color:#a29bfe;">Qwen</strong> · ${escapeHtml(turn.content || '')} <button type="button" onclick="speakQwenText(${speakText})" title="Listen via local Kokoro TTS" style="margin-left:6px;padding:1px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:transparent;color:#a29bfe;font-size:11px;cursor:pointer;"><i class="ri-volume-up-line"></i></button></div>${actionPills ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${actionPills}</div>` : ''}${previewHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${previewHtml}</div>` : ''}${uploadBtnHtml}${quickHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${quickHtml}</div>` : ''}</div>`;
     }).join('');
     log.scrollTop = log.scrollHeight;
 }
@@ -3885,10 +3889,17 @@ async function clearQwenMonitorChat() {
     } catch (_) {}
 }
 
+let _qwenPendingUploadRole = 'reference';
+
+function triggerQwenUpload(role = 'reference') {
+    _qwenPendingUploadRole = role || 'reference';
+    const fileInput = document.getElementById('qwenMonitorFileInput');
+    if (fileInput) fileInput.click();
+}
+
 async function uploadQwenMonitorImages(fileList) {
     if (!fileList || !fileList.length) return;
-    const roleEl = document.getElementById('qwenMonitorUploadRole');
-    const role = roleEl ? roleEl.value : 'hero';
+    const role = _qwenPendingUploadRole || 'reference';
     const fileInput = document.getElementById('qwenMonitorFileInput');
     const log = document.getElementById('qwenMonitorChatLog');
 
