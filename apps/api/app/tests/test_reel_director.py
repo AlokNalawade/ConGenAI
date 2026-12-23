@@ -106,8 +106,10 @@ def test_music_cues_drop_silence_and_sting_ffmpeg(tmp_path):
             bgm,
             has_voice=True,
             music_cues=[
-                {"start": 1.0, "end": 2.5, "cue": "drop_silence"},
-                {"start": 2.5, "end": 4.0, "cue": "sting"},
+                {"start": 0.0, "end": 1.0, "cue": "build"},
+                {"start": 1.0, "end": 2.0, "cue": "tension_pulse"},
+                {"start": 2.0, "end": 3.0, "cue": "drop_silence"},
+                {"start": 3.0, "end": 4.0, "cue": "sting"},
             ],
         )
         assert out != src_vid and os.path.isfile(out)
@@ -135,3 +137,33 @@ def test_tts_delivery_eq_chains():
     assert TTSService._delivery_af_chain("sarcastic") is not None
     assert TTSService._delivery_af_chain("tense") is not None
     assert TTSService._delivery_af_chain("neutral") is None
+
+
+def test_mux_audio_respects_zero_sfx_volume(tmp_path):
+    import subprocess
+    from app.services.audio_design_service import render_scene_sfx
+    from app.services.video_service import VideoService
+
+    vs = VideoService()
+    src_vid = str(tmp_path / "src_mute.mp4")
+    subprocess.run(
+        [
+            vs.ffmpeg_cmd, "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2",
+            "-c:v", "libx264", src_vid,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    sfx = render_scene_sfx("camera_shutter", duration=2.0, seed=5)
+    assert sfx is not None
+    try:
+        out = vs.mux_audio(src_vid, duration=2.0, target_size=(320, 240), sfx_path=sfx, sfx_volume=0.0)
+        assert os.path.isfile(out)
+        # Verify muted sfx_volume=0.0 does not attach an audio stream
+        probe = subprocess.run([vs.ffmpeg_cmd, "-i", out], capture_output=True, text=True)
+        assert "Audio:" not in (probe.stderr or "")
+        os.remove(out)
+    finally:
+        if os.path.isfile(sfx):
+            os.remove(sfx)

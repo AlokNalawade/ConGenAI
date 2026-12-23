@@ -1973,7 +1973,7 @@ class ContentPipeline:
         for sc_num in sorted(ctx.scene_assets.keys()):
             dur_s = float((ctx.scene_assets[sc_num] or {}).get("duration") or 5.0)
             cue = str(((ctx.scene_directions or {}).get(sc_num) or {}).get("music_cue") or "").lower()
-            if cue in {"drop_silence", "none", "sting", "build"}:
+            if cue in {"drop_silence", "none", "sting", "build", "warm_groove", "tension_pulse"}:
                 music_cues.append({"start": cursor_s, "end": cursor_s + dur_s, "cue": cue})
             cursor_s += dur_s
 
@@ -2291,8 +2291,8 @@ class ContentPipeline:
                                     caption_style=caption_style,
                                     brand_handle=brand_overlay,
                                     sfx_path=scene_sfx_path,
-                                    sfx_volume=float(sc_dir.get("sfx_volume") or 0.32),
-                                    sfx_offset_s=float(sc_dir.get("sfx_offset_s") or 0.0),
+                                    sfx_volume=(float(sc_dir["sfx_volume"]) if sc_dir.get("sfx_volume") is not None else 0.32),
+                                    sfx_offset_s=(float(sc_dir["sfx_offset_s"]) if sc_dir.get("sfx_offset_s") is not None else 0.0),
                                 )
                             finally:
                                 if scene_sfx_path and os.path.basename(scene_sfx_path).startswith("sfx_sc_") and os.path.exists(scene_sfx_path):

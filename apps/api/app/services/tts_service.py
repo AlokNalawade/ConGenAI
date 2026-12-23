@@ -45,12 +45,40 @@ class TTSService:
     def _delivery_af_chain(emotion: str) -> Optional[str]:
         emo = (emotion or "auto").strip().lower()
         if emo == "whisper":
-            return "highpass=f=120,lowpass=f=4800,volume=0.80"
-        if emo in {"sarcastic", "deadpan"}:
-            return "highpass=f=95,equalizer=f=2400:t=q:w=1.2:g=2.5,acompressor=threshold=-16dB:ratio=3"
-        if emo in {"tense", "intense", "excited"}:
-            return "highpass=f=85,equalizer=f=3200:t=q:w=1.1:g=3.0,acompressor=threshold=-18dB:ratio=4"
+            return "asetrate=44100*0.97,aresample=44100,atempo=1.0309,highpass=f=120,lowpass=f=4800,volume=0.80"
+        if emo == "deadpan":
+            return "asetrate=44100*0.97,aresample=44100,atempo=1.0309,highpass=f=95,equalizer=f=2200:t=q:w=1.2:g=2.0,acompressor=threshold=-16dB:ratio=3"
+        if emo == "sarcastic":
+            return "asetrate=44100*1.02,aresample=44100,atempo=0.9804,highpass=f=95,equalizer=f=2600:t=q:w=1.2:g=3.0,acompressor=threshold=-16dB:ratio=3"
+        if emo == "excited":
+            return "asetrate=44100*1.04,aresample=44100,atempo=0.9615,highpass=f=85,equalizer=f=3200:t=q:w=1.1:g=3.2,acompressor=threshold=-18dB:ratio=4"
+        if emo in {"tense", "intense"}:
+            return "asetrate=44100*0.985,aresample=44100,atempo=1.0152,highpass=f=85,equalizer=f=3000:t=q:w=1.1:g=3.0,acompressor=threshold=-18dB:ratio=4"
         return None
+
+    @staticmethod
+    def _shape_delivery_text(text: str, emotion: str) -> str:
+        """Add subtle punctuation phrasing cues for natural acting rhythm."""
+        emo = (emotion or "auto").strip().lower()
+        clean = (text or "").strip()
+        if not clean:
+            return clean
+        if emo == "sarcastic" and "," in clean and "..." not in clean:
+            return clean.replace(",", "...,", 1)
+        if emo == "deadpan" and clean.endswith("!"):
+            return clean[:-1] + "."
+        return clean
+
+    @staticmethod
+    def _pad_wav_silence(wav_path: str, pause_before_ms: int, pause_after_ms: int) -> None:
+        if pause_before_ms <= 0 and pause_after_ms <= 0:
+            return
+        import numpy as np
+        import soundfile as sf
+        samples, sr = sf.read(wav_path)
+        pre = np.zeros(int(sr * max(0, pause_before_ms) / 1000.0), dtype=samples.dtype)
+        post = np.zeros(int(sr * max(0, pause_after_ms) / 1000.0), dtype=samples.dtype)
+        sf.write(wav_path, np.concatenate([pre, samples, post]), sr)
 
     async def _convert_wav_to_mp3(self, wav_path: str, mp3_path: str, emotion: str = "auto") -> str:
         ffmpeg = self._find_ffmpeg()
@@ -60,7 +88,7 @@ class TTSService:
         af_chain = self._delivery_af_chain(emotion)
 
         def _run() -> str:
-            cmd = [ffmpeg, "-y", "-i", wav_path]
+            cmd = [ffmpeg, "-y", "-i", wav_path, "-ar", "44100"]
             if af_chain:
                 cmd.extend(["-af", af_chain])
             cmd.extend(["-codec:a", "libmp3lame", "-qscale:a", "3", mp3_path])
@@ -255,7 +283,13 @@ class TTSService:
         return target_voice, -1, 0
 
     async def _synthesize_windows_sapi(
-        self, text: str, filepath: str, voice_hint: Optional[str] = None, emotion: str = "auto"
+        self,
+        text: str,
+        filepath: str,
+        voice_hint: Optional[str] = None,
+        emotion: str = "auto",
+        pause_before_ms: int = 0,
+        pause_after_ms: int = 0,
     ) -> Optional[str]:
         if os.name != "nt":
             return None
@@ -264,7 +298,7 @@ class TTSService:
 
         def _run_sapi() -> str:
             import html
-            safe_xml = html.escape(text)
+            safe_xml = html.escape(self._shape_delivery_text(text, emotion))
             ssml_text = f'<rate absspeed="{rate_val}"><pitch absmiddle="{pitch_val}">{safe_xml}</pitch></rate>'
             ps_script = (
                 "$text = [Console]::In.ReadToEnd(); "
@@ -286,11 +320,12 @@ class TTSService:
             )
             if proc.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) <= 500:
                 raise RuntimeError(proc.stderr.strip() or f"Windows SAPI exited with {proc.returncode}")
+            self._pad_wav_silence(wav_path, pause_before_ms, pause_after_ms)
             return wav_path
 
         try:
             out = await asyncio.to_thread(_run_sapi)
-            return await self._convert_wav_to_mp3(out, filepath)
+            return await self._convert_wav_to_mp3(out, filepath, emotion=emotion)
         except Exception as exc:
             logger.warning("Windows SAPI local TTS failed: %s", exc)
             return None
@@ -355,7 +390,14 @@ class TTSService:
                 pause_before_ms=pause_before_ms,
                 pause_after_ms=pause_after_ms,
             ),
-            lambda: self._synthesize_windows_sapi(clean_text, filepath, voice_hint=v, emotion=emotion),
+            lambda: self._synthesize_windows_sapi(
+                clean_text,
+                filepath,
+                voice_hint=v,
+                emotion=emotion,
+                pause_before_ms=pause_before_ms,
+                pause_after_ms=pause_after_ms,
+            ),
         ):
             local_path = await backend_fn()
             if local_path and os.path.isfile(local_path) and os.path.getsize(local_path) > 500:

@@ -339,7 +339,7 @@ class VideoService:
         elif audio_path:
             kwargs["shortest"] = None
         has_voice = bool(audio_path and os.path.exists(audio_path))
-        has_sfx = bool(sfx_path and os.path.exists(sfx_path))
+        has_sfx = bool(sfx_path and os.path.exists(sfx_path) and float(sfx_volume) > 0.0)
         has_music = bool(background_music_path and os.path.exists(background_music_path))
 
         scene_audio_streams = []
@@ -449,20 +449,49 @@ class VideoService:
             .filter("afade", t="in", st=0, d=0.35)
             .filter("afade", t="out", st=round(fade_out_start, 2), d=round(fade_out_d, 2))
         )
+        sting_hits = []
         if music_cues:
             cue_expr_parts = []
             for mc in music_cues:
                 cue_name = str(mc.get("cue") or "").lower()
                 st = round(float(mc.get("start") or 0.0), 3)
                 en = round(float(mc.get("end") or st), 3)
+                dur_beat = max(0.1, round(en - st, 3))
                 if en <= st:
                     continue
                 if cue_name in {"drop_silence", "none"}:
                     cue_expr_parts.append(f"if(between(t,{st},{en}),0.0,1.0)")
-                elif cue_name in {"sting", "build"}:
-                    cue_expr_parts.append(f"if(between(t,{st},{en}),1.4,1.0)")
+                elif cue_name == "build":
+                    cue_expr_parts.append(f"if(between(t,{st},{en}),0.85+0.55*((t-{st})/{dur_beat}),1.0)")
+                elif cue_name == "tension_pulse":
+                    cue_expr_parts.append(f"if(between(t,{st},{en}),1.0+0.25*sin(2*PI*2.0*(t-{st})),1.0)")
+                elif cue_name == "sting":
+                    sting_hits.append(st)
+                    # Brief dip right after the hit so the reveal impact pops
+                    dip_end = round(min(en, st + 0.65), 3)
+                    cue_expr_parts.append(f"if(between(t,{st},{dip_end}),0.45,1.0)")
             if cue_expr_parts:
                 bgm_a = bgm_a.filter("volume", "*".join(cue_expr_parts), eval="frame")
+
+        if sting_hits:
+            from app.services.audio_design_service import render_scene_sfx
+            sting_wav = render_scene_sfx("sting", duration=0.75, seed=91)
+            if sting_wav and os.path.exists(sting_wav):
+                sting_inputs = [bgm_a]
+                for hit_s in sting_hits:
+                    delay_ms = max(0, int(round(hit_s * 1000.0)))
+                    st_a = ffmpeg.input(sting_wav).audio.filter("volume", 0.45)
+                    if delay_ms > 0:
+                        st_a = st_a.filter("adelay", f"{delay_ms}|{delay_ms}")
+                    sting_inputs.append(st_a)
+                bgm_a = ffmpeg.filter(
+                    sting_inputs,
+                    "amix",
+                    inputs=len(sting_inputs),
+                    duration="first",
+                    dropout_transition=0,
+                    normalize=0,
+                )
 
         out_kwargs = {
             "vcodec": "copy",

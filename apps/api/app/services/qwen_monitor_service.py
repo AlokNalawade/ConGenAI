@@ -133,7 +133,7 @@ class QwenMonitorResponse(BaseModel):
 
 async def collect_runtime_snapshot(db: AsyncSession) -> Dict[str, Any]:
     """Collect a lightweight live snapshot of GPU, jobs, recent runs, and channels."""
-    gpu = await asyncio.to_thread(get_gpu_telemetry)
+    gpu = (await asyncio.to_thread(get_gpu_telemetry)) or {}
 
     comfy_info = {"online": False, "queue_running": 0, "queue_pending": 0}
     try:
