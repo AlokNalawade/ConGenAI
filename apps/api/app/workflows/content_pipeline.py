@@ -42,6 +42,7 @@ from app.agents.image import ImageAgent
 from app.agents.voice import VoiceAgent
 from app.agents.video import VideoAgent
 from app.quality.evaluator import QualityAgent
+from app.core.config import settings
 from app.core.logging import log_manager, asset_url_for_path
 from app.core.agent_tracker import AgentTracker
 from app.core.compute_config import compute_config, ResourceSemaphores
