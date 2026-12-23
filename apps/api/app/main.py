@@ -445,6 +445,11 @@ async def ask_qwen_runtime_monitor(req: QwenMonitorAskRequest, db: AsyncSession 
     snapshot = await collect_runtime_snapshot(db)
     agent = QwenRuntimeMonitorAgent()
     plan = await agent.ask(req.question, snapshot, history=history)
+    if plan.create_reel and not plan.draft_direction:
+        for prev in reversed(history):
+            if prev.get("role") == "assistant" and isinstance(prev.get("draft_direction"), dict):
+                plan.draft_direction = prev["draft_direction"]
+                break
     applied = (
         await apply_monitor_actions(db, plan)
         if req.auto_apply

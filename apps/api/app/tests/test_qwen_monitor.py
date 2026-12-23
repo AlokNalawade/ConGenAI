@@ -236,3 +236,78 @@ async def test_qwen_monitor_upload_audio_and_tts(tmp_path):
     finally:
         app.dependency_overrides.clear()
         clear_chat_history()
+
+
+@pytest.mark.asyncio
+async def test_qwen_monitor_approved_direction_preserved_on_create_reel():
+    from app.services.qwen_monitor_service import MonitorCreateReelAction
+
+    clear_chat_history()
+    draft = {
+        "duration": 15,
+        "atmosphere": "Warm golden hour balcony, light breeze",
+        "music_mood": "playful_groove",
+        "beats": [
+            {
+                "beat_number": 1,
+                "duration": 4.0,
+                "camera_direction": "35mm wide shot, slow pan",
+                "visual_action": "Couple leans on balcony laughing",
+                "speech_type": "none",
+                "sound_cue": "phone_notification_chime",
+                "music_cue": "build",
+            },
+            {
+                "beat_number": 2,
+                "duration": 4.0,
+                "camera_direction": "85mm close-up, static",
+                "visual_action": "She whispers in his ear",
+                "speech_type": "dialogue",
+                "speaker": "she",
+                "spoken_line": "Caught you looking.",
+                "delivery": "whisper",
+                "music_cue": "drop_silence",
+            },
+        ],
+    }
+    turn1 = QwenMonitorResponse(
+        reply="Updated camera to 35mm wide shot and beat 2 to whisper + music drop. Ready to render?",
+        quick_replies=["Approve & Render Video"],
+        draft_direction=draft,
+    )
+    turn2 = QwenMonitorResponse(
+        reply="Queueing your reel with the approved direction.",
+        create_reel=MonitorCreateReelAction(
+            title="Balcony Tease",
+            description="Couple balcony tease",
+            target_duration=15,
+            audio_mode="voice",
+            voice_name="af_heart",
+            music_style="lofi_chill",
+            start_pipeline=False,
+        ),
+    )
+
+    app.dependency_overrides[get_db] = lambda: _mock_db([])
+    try:
+        with patch(
+            "app.services.qwen_monitor_service.QwenRuntimeMonitorAgent.ask",
+            new=AsyncMock(side_effect=[turn1, turn2]),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.post(
+                    "/api/v1/system/qwen-monitor/ask",
+                    json={"question": "Change camera to 35mm wide shot", "auto_apply": True},
+                )
+                assert r1.status_code == 200
+                r2 = await client.post(
+                    "/api/v1/system/qwen-monitor/ask",
+                    json={"question": "Approve & Render Video", "auto_apply": True},
+                )
+                assert r2.status_code == 200
+                assert len(r2.json()["applied"]["reels_queued"]) == 1
+                assert r2.json()["history"][-1]["draft_direction"]["beats"][0]["camera_direction"] == "35mm wide shot, slow pan"
+    finally:
+        app.dependency_overrides.clear()
+        clear_chat_history()

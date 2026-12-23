@@ -1180,26 +1180,93 @@ class ContentPipeline:
             "channel_prompt": (ctx.strategy_dna or {}).get("channel_prompt"),
         }
 
-        async with self.semaphores.llm:
-            async with AgentTracker(
-                db,
-                ctx.content_id,
-                "REEL_DIRECTOR",
-                "ReelDirectorAgent",
-                provider=compute_config.llm.provider,
-                model=model_name,
-                pipeline_run_id=ctx.pipeline_run_id,
-            ):
-                plan = await director.direct_reel(
-                    topic=ctx.title,
-                    description=ctx.description,
-                    platform=ctx.platform,
-                    content_type=getattr(ctx, "content_type", None) or (ctx.strategy_dna or {}).get("content_type") or "Comedy",
-                    target_duration=ctx.target_duration or 20,
-                    channel_context=channel_ctx,
-                    visual_style=resolved_style,
-                    editorial_guidelines=editorial_guidelines,
+        approved_dir = (ctx.strategy_dna or {}).get("approved_reel_direction") if isinstance(ctx.strategy_dna, dict) else None
+        if isinstance(approved_dir, dict) and isinstance(approved_dir.get("beats"), list) and approved_dir["beats"]:
+            from app.agents.reel_director import ReelBeatDirection, ReelDirectionPlan
+            atmo = str(approved_dir.get("atmosphere") or "").strip()
+            built_beats = []
+            for idx, raw_b in enumerate(approved_dir["beats"], start=1):
+                if not isinstance(raw_b, dict):
+                    continue
+                cam = str(raw_b.get("camera_direction") or raw_b.get("camera") or "Medium shot, 35mm lens, subtle handheld").strip()
+                act = str(raw_b.get("visual_action") or raw_b.get("action") or ctx.description or ctx.title).strip()
+                vis = str(raw_b.get("visual_prompt") or f"{act}. {atmo}".strip(" .")).strip()
+                spoken = str(raw_b.get("spoken_line") or raw_b.get("dialogue") or "").strip()
+                sp_type = str(raw_b.get("speech_type") or ("dialogue" if spoken else "none")).lower()
+                if sp_type not in {"none", "dialogue", "narration"}:
+                    sp_type = "dialogue" if spoken else "none"
+                speaker = str(raw_b.get("speaker") or ("she" if sp_type != "none" else "none")).lower()
+                if speaker not in {"none", "she", "he", "narrator"}:
+                    speaker = "narrator" if sp_type != "none" else "none"
+                delivery = str(raw_b.get("delivery") or "neutral").lower()
+                if delivery not in {"neutral", "deadpan", "whisper", "sarcastic", "excited", "tense", "warm"}:
+                    delivery = "neutral"
+                mcue = str(raw_b.get("music_cue") or "warm_groove").lower()
+                if mcue not in {"none", "build", "drop_silence", "sting", "warm_groove", "tension_pulse"}:
+                    mcue = "warm_groove"
+                btype = str(raw_b.get("beat_type") or ("hook" if idx == 1 else "escalation")).lower()
+                if btype not in {"hook", "escalation", "reaction", "reveal", "payoff"}:
+                    btype = "escalation"
+                built_beats.append(
+                    ReelBeatDirection(
+                        beat_number=idx,
+                        duration=max(2.5, min(8.0, float(raw_b.get("duration") or 4.0))),
+                        beat_type=btype,
+                        visual_action=act,
+                        camera_direction=cam,
+                        visual_prompt=vis,
+                        speech_type=sp_type if spoken else "none",
+                        speaker=speaker if spoken else "none",
+                        spoken_line=spoken,
+                        delivery=delivery,
+                        pause_before_ms=int(raw_b.get("pause_before_ms") or 0),
+                        pause_after_ms=int(raw_b.get("pause_after_ms") or 0),
+                        onscreen_text=str(raw_b.get("onscreen_text") or "").strip(),
+                        sound_cue=str(raw_b.get("sound_cue") or "").strip(),
+                        sfx_offset_s=float(raw_b.get("sfx_offset_s") or 0.0),
+                        sfx_volume=(float(raw_b["sfx_volume"]) if raw_b.get("sfx_volume") is not None else 0.32),
+                        music_cue=mcue,
+                    )
                 )
+            if len(built_beats) >= 2:
+                plan = ReelDirectionPlan(
+                    concept_hook=str(approved_dir.get("concept_hook") or ctx.title),
+                    emotional_payoff=str(approved_dir.get("emotional_payoff") or "Payoff"),
+                    story_arc=str(approved_dir.get("story_arc") or " -> ".join(b.visual_action[:40] for b in built_beats)),
+                    continuity_anchor=str(approved_dir.get("continuity_anchor") or atmo or ctx.description or ctx.title),
+                    music_mood=str(approved_dir.get("music_mood") or "warm_groove"),
+                    beats=built_beats,
+                )
+                await log_manager.broadcast(
+                    f"🎬 [ReelDirector] Using user-approved direction from Qwen Agent ({len(built_beats)} beats).",
+                    agent="ReelDirectorAgent",
+                )
+            else:
+                plan = None
+        else:
+            plan = None
+
+        if plan is None:
+            async with self.semaphores.llm:
+                async with AgentTracker(
+                    db,
+                    ctx.content_id,
+                    "REEL_DIRECTOR",
+                    "ReelDirectorAgent",
+                    provider=compute_config.llm.provider,
+                    model=model_name,
+                    pipeline_run_id=ctx.pipeline_run_id,
+                ):
+                    plan = await director.direct_reel(
+                        topic=ctx.title,
+                        description=ctx.description,
+                        platform=ctx.platform,
+                        content_type=getattr(ctx, "content_type", None) or (ctx.strategy_dna or {}).get("content_type") or "Comedy",
+                        target_duration=ctx.target_duration or 20,
+                        channel_context=channel_ctx,
+                        visual_style=resolved_style,
+                        editorial_guidelines=editorial_guidelines,
+                    )
 
         script_res, scene_plan, directions = ReelDirectorAgent.to_script_and_scene_plan(
             plan, visual_style=resolved_style
