@@ -281,6 +281,7 @@ class VideoService:
         music_volume: float = 0.22,
         sfx_path: str = None,
         sfx_volume: float = 0.42,
+        sfx_offset_s: float = 0.0,
     ) -> str:
         """Scale/encode a generated video clip with optional narration, realistic SFX, music, and subtitles."""
         filename = f"muxed_{uuid.uuid4()}.mp4"
@@ -353,8 +354,11 @@ class VideoService:
                 voice_a = voice_a.filter("apad")
             scene_audio_streams.append(voice_a)
         if has_sfx:
-            sfx_vol = min(float(sfx_volume), 0.16) if has_voice else min(0.85, float(sfx_volume) * 1.65)
+            sfx_vol = min(float(sfx_volume), 0.25) if has_voice else min(0.85, float(sfx_volume) * 1.65)
             sfx_a = ffmpeg.input(sfx_path).audio.filter("volume", sfx_vol)
+            if float(sfx_offset_s or 0.0) > 0:
+                delay_ms = int(round(float(sfx_offset_s) * 1000.0))
+                sfx_a = sfx_a.filter("adelay", f"{delay_ms}|{delay_ms}")
             if has_voice or has_music or (duration and float(duration) > 0):
                 sfx_a = sfx_a.filter("apad")
             scene_audio_streams.append(sfx_a)
@@ -406,6 +410,7 @@ class VideoService:
         background_music_path: str,
         has_voice: bool = True,
         music_volume: float = 0.18,
+        music_cues: Optional[list[dict]] = None,
     ) -> str:
         """Overlay one continuous background music track across the entire assembled video."""
         if not background_music_path or not os.path.exists(background_music_path):
@@ -444,6 +449,20 @@ class VideoService:
             .filter("afade", t="in", st=0, d=0.35)
             .filter("afade", t="out", st=round(fade_out_start, 2), d=round(fade_out_d, 2))
         )
+        if music_cues:
+            cue_expr_parts = []
+            for mc in music_cues:
+                cue_name = str(mc.get("cue") or "").lower()
+                st = round(float(mc.get("start") or 0.0), 3)
+                en = round(float(mc.get("end") or st), 3)
+                if en <= st:
+                    continue
+                if cue_name in {"drop_silence", "none"}:
+                    cue_expr_parts.append(f"if(between(t,{st},{en}),0.0,1.0)")
+                elif cue_name in {"sting", "build"}:
+                    cue_expr_parts.append(f"if(between(t,{st},{en}),1.4,1.0)")
+            if cue_expr_parts:
+                bgm_a = bgm_a.filter("volume", "*".join(cue_expr_parts), eval="frame")
 
         out_kwargs = {
             "vcodec": "copy",

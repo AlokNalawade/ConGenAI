@@ -80,3 +80,58 @@ def test_contextual_sfx_respects_silence_and_foley():
     chime_path = render_scene_sfx("phone_notification_chime", duration=2.0, seed=7)
     assert chime_path and os.path.isfile(chime_path)
     os.remove(chime_path)
+
+
+def test_music_cues_drop_silence_and_sting_ffmpeg(tmp_path):
+    import subprocess
+    from app.services.audio_design_service import synthesize_music_wav
+    from app.services.video_service import VideoService
+
+    vs = VideoService()
+    src_vid = str(tmp_path / "src.mp4")
+    subprocess.run(
+        [
+            vs.ffmpeg_cmd, "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x240:d=4",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+            "-c:v", "libx264", "-c:a", "aac", "-shortest", src_vid,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    bgm = synthesize_music_wav(4.0, "lofi_chill")
+    try:
+        out = vs.mix_final_background_music(
+            src_vid,
+            bgm,
+            has_voice=True,
+            music_cues=[
+                {"start": 1.0, "end": 2.5, "cue": "drop_silence"},
+                {"start": 2.5, "end": 4.0, "cue": "sting"},
+            ],
+        )
+        assert out != src_vid and os.path.isfile(out)
+        os.remove(out)
+    finally:
+        if os.path.isfile(bgm):
+            os.remove(bgm)
+
+
+def test_sfx_semantic_alias_matching(tmp_path, monkeypatch):
+    from app.services import audio_design_service as ads
+
+    sfx_dir = tmp_path / "sfx"
+    sfx_dir.mkdir()
+    bell = sfx_dir / "notify_bell.wav"
+    bell.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+    monkeypatch.setattr(ads, "_assets_sfx_dirs", lambda: [str(sfx_dir)])
+
+    matched = ads.find_matching_local_sfx("phone_notification_chime")
+    assert matched == str(bell)
+
+
+def test_tts_delivery_eq_chains():
+    assert TTSService._delivery_af_chain("whisper") is not None
+    assert TTSService._delivery_af_chain("sarcastic") is not None
+    assert TTSService._delivery_af_chain("tense") is not None
+    assert TTSService._delivery_af_chain("neutral") is None

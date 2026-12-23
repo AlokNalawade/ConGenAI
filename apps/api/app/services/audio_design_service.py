@@ -408,13 +408,29 @@ def _render_scene_sfx_stereo(cue_text: str, duration: float, seed: int = 1) -> t
     return left, right
 
 
+_SFX_ALIASES: Dict[str, tuple[str, ...]] = {
+    "phone": ("phone", "notification", "chime", "ding", "bell", "message", "text", "alert", "ping"),
+    "camera": ("shutter", "camera", "snap", "photo", "click", "record"),
+    "door": ("door", "latch", "knock", "slam", "creak"),
+    "footstep": ("footstep", "step", "walk", "heel", "shoe"),
+    "cup": ("clink", "cup", "mug", "glass", "ceramic"),
+    "sting": ("sting", "scratch", "punchline", "boom", "hit", "impact", "thud"),
+    "whoosh": ("whoosh", "swipe", "swoosh", "transition"),
+}
+
+
 def find_matching_local_sfx(cue_text: str) -> Optional[str]:
-    """Return a matching real audio file from assets/sfx or library/sfx if any exists."""
+    """Return a matching real audio file from assets/sfx or library/sfx using semantic aliases."""
     tracks = list_local_tracks(_assets_sfx_dirs())
     if not tracks:
         return None
-    words = [w for w in re.findall(r"[a-z0-9]+", (cue_text or "").lower()) if len(w) >= 3]
-    for word in words:
+    raw_words = [w for w in re.findall(r"[a-z0-9]+", (cue_text or "").lower()) if len(w) >= 3]
+    expanded: list[str] = list(raw_words)
+    for w in raw_words:
+        for group in _SFX_ALIASES.values():
+            if w in group:
+                expanded.extend(group)
+    for word in dict.fromkeys(expanded):
         for t in tracks:
             if word in t["filename"].lower():
                 return t["path"]

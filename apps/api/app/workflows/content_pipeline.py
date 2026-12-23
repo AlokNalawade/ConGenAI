@@ -1956,13 +1956,33 @@ class ContentPipeline:
         if total_dur <= 0:
             total_dur = sum(float(v.get("duration") or 5.0) for v in ctx.scene_assets.values()) or 6.0
 
+        mood = str((ctx.reel_direction or {}).get("music_mood") or "").lower()
+        mood_to_style = {
+            "playful_groove": "lofi_chill",
+            "comedic_quirky": "lofi_chill",
+            "warm_ambient": "lofi_chill",
+            "tension_pulse": "epic_tension",
+        }
+        effective_music_style = ctx.music_style
+        if (not effective_music_style or effective_music_style == "auto") and mood in mood_to_style:
+            effective_music_style = mood_to_style[mood]
+
+        music_cues = []
+        cursor_s = 0.0
+        for sc_num in sorted(ctx.scene_assets.keys()):
+            dur_s = float((ctx.scene_assets[sc_num] or {}).get("duration") or 5.0)
+            cue = str(((ctx.scene_directions or {}).get(sc_num) or {}).get("music_cue") or "").lower()
+            if cue in {"drop_silence", "none", "sting", "build"}:
+                music_cues.append({"start": cursor_s, "end": cursor_s + dur_s, "cue": cue})
+            cursor_s += dur_s
+
         bgm_path: Optional[str] = None
         if getattr(ctx, "music_engine", "comfyui") != "procedural" and not ctx.music_track:
             try:
                 from app.services.comfyui_service import ComfyUIService
                 score_prompt = ComfyUIService.build_music_prompt(
-                    topic_hint=f"{ctx.title} {ctx.description}",
-                    music_style=ctx.music_style,
+                    topic_hint=f"{ctx.title} {ctx.description} {mood}".strip(),
+                    music_style=effective_music_style,
                     duration=total_dur,
                 )
                 comfy_music = ComfyUIService(timeout_seconds=180.0)
@@ -1988,11 +2008,11 @@ class ContentPipeline:
 
         if not bgm_path:
             bgm_path = resolve_or_generate_music_track(
-                music_style=ctx.music_style,
+                music_style=effective_music_style,
                 preferred_track=ctx.music_track,
                 duration=total_dur,
                 generate_fallback=True,
-                topic_hint=f"{ctx.title} {ctx.description}",
+                topic_hint=f"{ctx.title} {ctx.description} {mood}".strip(),
             )
         if not bgm_path:
             return final_path
@@ -2003,6 +2023,7 @@ class ContentPipeline:
                 final_path,
                 bgm_path,
                 has_voice=bool(ctx.enable_voice or ctx.enable_sfx),
+                music_cues=music_cues or None,
             )
             if mixed_path and mixed_path != final_path and os.path.exists(mixed_path) and os.path.exists(final_path):
                 try:
@@ -2258,6 +2279,7 @@ class ContentPipeline:
                                     scene_sfx_path = None
 
                             try:
+                                sc_dir = (ctx.scene_directions or {}).get(scene_num) or {}
                                 scene_vid = await asyncio.to_thread(
                                     video_agent.service.mux_audio,
                                     scene_vid,
@@ -2268,6 +2290,8 @@ class ContentPipeline:
                                     caption_style=caption_style,
                                     brand_handle=brand_overlay,
                                     sfx_path=scene_sfx_path,
+                                    sfx_volume=float(sc_dir.get("sfx_volume") or 0.32),
+                                    sfx_offset_s=float(sc_dir.get("sfx_offset_s") or 0.0),
                                 )
                             finally:
                                 if scene_sfx_path and os.path.basename(scene_sfx_path).startswith("sfx_sc_") and os.path.exists(scene_sfx_path):

@@ -41,14 +41,31 @@ class TTSService:
         except Exception:
             return None
 
-    async def _convert_wav_to_mp3(self, wav_path: str, mp3_path: str) -> str:
+    @staticmethod
+    def _delivery_af_chain(emotion: str) -> Optional[str]:
+        emo = (emotion or "auto").strip().lower()
+        if emo == "whisper":
+            return "highpass=f=120,lowpass=f=4800,volume=0.80"
+        if emo in {"sarcastic", "deadpan"}:
+            return "highpass=f=95,equalizer=f=2400:t=q:w=1.2:g=2.5,acompressor=threshold=-16dB:ratio=3"
+        if emo in {"tense", "intense", "excited"}:
+            return "highpass=f=85,equalizer=f=3200:t=q:w=1.1:g=3.0,acompressor=threshold=-18dB:ratio=4"
+        return None
+
+    async def _convert_wav_to_mp3(self, wav_path: str, mp3_path: str, emotion: str = "auto") -> str:
         ffmpeg = self._find_ffmpeg()
         if not ffmpeg:
             return wav_path
 
+        af_chain = self._delivery_af_chain(emotion)
+
         def _run() -> str:
+            cmd = [ffmpeg, "-y", "-i", wav_path]
+            if af_chain:
+                cmd.extend(["-af", af_chain])
+            cmd.extend(["-codec:a", "libmp3lame", "-qscale:a", "3", mp3_path])
             proc = subprocess.run(
-                [ffmpeg, "-y", "-i", wav_path, "-codec:a", "libmp3lame", "-qscale:a", "3", mp3_path],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -145,7 +162,11 @@ class TTSService:
                     avail = set(ort.get_available_providers())
                     chosen_provider = requested_provider if requested_provider in avail else "CPUExecutionProvider"
                     os.environ["ONNX_PROVIDER"] = chosen_provider
-                    self._kokoro_instance = Kokoro(model_path, voices_path)
+                    if hasattr(Kokoro, "from_session") and chosen_provider != "CPUExecutionProvider":
+                        sess = ort.InferenceSession(model_path, providers=[chosen_provider, "CPUExecutionProvider"])
+                        self._kokoro_instance = Kokoro.from_session(sess, voices_path)
+                    else:
+                        self._kokoro_instance = Kokoro(model_path, voices_path)
                     self._kokoro_paths = (model_path, voices_path)
 
                 samples, sample_rate = self._kokoro_instance.create(
@@ -162,21 +183,30 @@ class TTSService:
             try:
                 out = await asyncio.to_thread(_run_kokoro_onnx)
                 if os.path.isfile(out) and os.path.getsize(out) > 500:
-                    return await self._convert_wav_to_mp3(out, filepath)
+                    return await self._convert_wav_to_mp3(out, filepath, emotion=emotion)
             except Exception as exc:
                 logger.warning("Kokoro-ONNX local TTS failed: %s", exc)
         return None
 
-    async def _synthesize_piper(self, text: str, filepath: str) -> Optional[str]:
+    async def _synthesize_piper(
+        self,
+        text: str,
+        filepath: str,
+        emotion: str = "auto",
+        pause_before_ms: int = 0,
+        pause_after_ms: int = 0,
+    ) -> Optional[str]:
         piper_bin = (settings.PIPER_BINARY_PATH or "").strip() or shutil.which("piper")
         piper_model = (settings.PIPER_MODEL_PATH or "").strip()
         if not (piper_bin and piper_model and os.path.isfile(piper_model)):
             return None
         wav_path = os.path.splitext(filepath)[0] + ".wav"
+        _, speed = self._select_kokoro_voice_and_speed(text, None, emotion)
+        length_scale = round(1.0 / max(0.6, speed), 2)
 
         def _run_piper() -> str:
             proc = subprocess.run(
-                [piper_bin, "--model", piper_model, "--output_file", wav_path],
+                [piper_bin, "--model", piper_model, "--length_scale", str(length_scale), "--output_file", wav_path],
                 input=text,
                 capture_output=True,
                 text=True,
@@ -184,11 +214,18 @@ class TTSService:
             )
             if proc.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) <= 500:
                 raise RuntimeError(proc.stderr.strip() or f"piper exited with {proc.returncode}")
+            if pause_before_ms > 0 or pause_after_ms > 0:
+                import numpy as np
+                import soundfile as sf
+                samples, sr = sf.read(wav_path)
+                pre = np.zeros(int(sr * max(0, pause_before_ms) / 1000.0), dtype=samples.dtype)
+                post = np.zeros(int(sr * max(0, pause_after_ms) / 1000.0), dtype=samples.dtype)
+                sf.write(wav_path, np.concatenate([pre, samples, post]), sr)
             return wav_path
 
         try:
             out = await asyncio.to_thread(_run_piper)
-            return await self._convert_wav_to_mp3(out, filepath)
+            return await self._convert_wav_to_mp3(out, filepath, emotion=emotion)
         except Exception as exc:
             logger.warning("Piper local TTS failed: %s", exc)
             return None
@@ -311,7 +348,13 @@ class TTSService:
                 pause_before_ms=pause_before_ms,
                 pause_after_ms=pause_after_ms,
             ),
-            lambda: self._synthesize_piper(clean_text, filepath),
+            lambda: self._synthesize_piper(
+                clean_text,
+                filepath,
+                emotion=emotion,
+                pause_before_ms=pause_before_ms,
+                pause_after_ms=pause_after_ms,
+            ),
             lambda: self._synthesize_windows_sapi(clean_text, filepath, voice_hint=v, emotion=emotion),
         ):
             local_path = await backend_fn()

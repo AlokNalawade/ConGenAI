@@ -38,6 +38,8 @@ class ReelBeatDirection(BaseModel):
     pause_after_ms: int = Field(default=0, ge=0, le=1500)
     onscreen_text: str = ""
     sound_cue: str = ""
+    sfx_offset_s: float = Field(default=0.0, ge=0.0, le=6.0)
+    sfx_volume: float = Field(default=0.32, ge=0.0, le=1.0)
     music_cue: Literal["none", "build", "drop_silence", "sting", "warm_groove", "tension_pulse"] = "warm_groove"
 
 
@@ -192,6 +194,8 @@ Return ONLY valid JSON matching:
                 "pause_before_ms": b.pause_before_ms,
                 "pause_after_ms": b.pause_after_ms,
                 "sound_cue": b.sound_cue,
+                "sfx_offset_s": b.sfx_offset_s,
+                "sfx_volume": b.sfx_volume,
                 "music_cue": b.music_cue,
                 "camera_direction": b.camera_direction,
             }
