@@ -1154,7 +1154,7 @@ class ContentPipeline:
         from app.services.visual_dna_service import VisualDNAService
         from sqlalchemy.orm.attributes import flag_modified
 
-        await update_workflow_state(db, ctx.content_id, WorkflowState.SCRIPT, pipeline_run_id=ctx.pipeline_run_id)
+        await update_workflow_state(db, ctx.content_id, WorkflowState.SCRIPT)
         await self._update_job_progress(db, ctx, 20, "REEL_DIRECTOR")
 
         model_name = self.model_router.route("scene", ctx.model_overrides)
@@ -1327,7 +1327,7 @@ class ContentPipeline:
             db_content.metadata_json = meta
             flag_modified(db_content, "metadata_json")
 
-        await update_workflow_state(db, ctx.content_id, WorkflowState.SCENES, pipeline_run_id=ctx.pipeline_run_id)
+        await update_workflow_state(db, ctx.content_id, WorkflowState.SCENES)
         await db.commit()
 
     async def _run_script_step(self, ctx: WorkflowContext, db: AsyncSession):
