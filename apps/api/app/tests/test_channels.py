@@ -242,3 +242,49 @@ def test_worker_disallows_parallel_pipelines(monkeypatch):
     cfg = load_compute_config()
     assert cfg.max_concurrent_jobs == 1
     assert WorkerSettings.max_jobs == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_blueprint_from_prompt_links_and_character_sheets():
+    import json as _json
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+
+    llm_blueprint = _json.dumps({
+        "name": "Hanuman Chronicles",
+        "niche": "Mythological Warrior Motivation",
+        "description": "High-contrast mythological storytelling reels centered on courage, devotion, and discipline.",
+        "platform": "Reels",
+        "content_type": "Storytelling",
+        "visual_style_pack": "cinematic_documentary",
+        "target_duration": 30,
+        "brand_handle": "@hanumanchronicles",
+        "reference_channels": [
+            {"name": "EpicMyth", "handle_or_url": "https://instagram.com/epicmyth", "notes": "Fast mythological hooks"}
+        ],
+        "starter_reel_ideas": ["The Leap Across the Ocean", "Strength Through Devotion"],
+    })
+
+    with (
+        patch("app.api.v1.channels.collect_reference_link_context", new_callable=AsyncMock, return_value=[{"url": "https://instagram.com/epicmyth", "title": "EpicMyth Reels", "description": "Hanuman & ancient warrior discipline shorts"}]),
+        patch("app.services.llm_service.LLMService.generate", new_callable=AsyncMock, return_value=llm_blueprint) as llm_mock,
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post(
+                "/api/v1/channels/blueprint",
+                json={
+                    "prompt": "Create a mythological warrior motivation channel about Hanuman.",
+                    "reference_links": ["https://instagram.com/epicmyth"],
+                    "reference_sheets": {"hero": {"description": "Hanuman with golden crown and gada mace"}},
+                    "platform": "Reels",
+                },
+            )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["name"] == "Hanuman Chronicles"
+    assert data["channel_prompt"].startswith("Create a mythological warrior")
+    assert data["fetched_reference_count"] == 1
+    assert len(data["starter_reel_ideas"]) == 2
+    assert any("epicmyth" in r["handle_or_url"].lower() for r in data["reference_channels"])
+    assert "Hanuman with golden crown" in llm_mock.call_args.args[1]
+    assert "EpicMyth Reels" in llm_mock.call_args.args[1]

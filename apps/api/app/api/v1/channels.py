@@ -16,6 +16,7 @@ from sqlalchemy.future import select
 from app.agents.research import ResearchAgent
 from app.core.compute_config import compute_config
 from app.core.config import settings
+from app.core.security import require_admin_api_key
 from app.db.database import get_db
 from app.db.models import (
     Asset as DBAsset,
@@ -34,7 +35,7 @@ from app.models.schemas import (
     ReferenceChannelItem,
 )
 from app.services.quote_bank import diversify_quotes_by_author, pick_curated_local_quotes
-from app.services.research_collector import collect_grounded_facts, collect_quotes
+from app.services.research_collector import collect_grounded_facts, collect_quotes, collect_reference_link_context
 from app.workflows.task_queue import enqueue_pipeline_job
 from app.workflows.workflow_state import WorkflowState
 
@@ -57,7 +58,135 @@ class ComfyUICheckRequest(BaseModel):
     comfyui_path: Optional[str] = None
 
 
-@router.post("/comfyui/check")
+class ChannelBlueprintRequest(BaseModel):
+    prompt: str = Field(..., min_length=5, description="Describe the channel concept and content style")
+    reference_links: List[str] = Field(default_factory=list, description="Optional internet reference channel URLs or handles")
+    reference_sheets: Optional[Dict[str, Any]] = Field(default=None, description="Optional character/environment sheet metadata")
+    platform: Optional[str] = Field(default=None)
+
+
+@router.post("/blueprint", dependencies=[Depends(require_admin_api_key)])
+async def generate_channel_blueprint(req: ChannelBlueprintRequest):
+    """Use local Qwen LLM to design a complete Channel Stream from an optional prompt, reference links, and character sheets."""
+    import json as _json
+    from app.services.llm_service import LLMService
+    from app.services.visual_dna_service import STYLE_PACKS
+
+    cleaned_links = [str(x).strip() for x in (req.reference_links or []) if str(x).strip()][:12]
+    fetched_ref_context = await collect_reference_link_context(cleaned_links)
+    sheets = req.reference_sheets if isinstance(req.reference_sheets, dict) else {}
+    sheet_summary = []
+    for role in ("hero", "villain", "environment"):
+        entry = sheets.get(role)
+        if isinstance(entry, dict) and (entry.get("description") or entry.get("image_path")):
+            sheet_summary.append(
+                f"{role}: {str(entry.get('description') or '').strip() or 'image sheet attached'}"
+            )
+
+    valid_packs = list(STYLE_PACKS.keys())
+    system_prompt = (
+        "You are an elite short-form Channel Strategist & Creative Director. "
+        "Given the user's channel prompt, optional internet reference channel links/handles, and optional character/environment sheets, "
+        "design a cohesive Channel Stream blueprint that future Research & Script agents will use to generate viral reels.\n"
+        f"Valid visual_style_pack values: {', '.join(valid_packs)}.\n"
+        "Valid content_type values: Educational, Entertainment, Quote Reel, Storytelling.\n"
+        "Valid platform values: Shorts, Reels, TikTok.\n"
+        "Return ONLY JSON:\n"
+        "{\n"
+        '  "name": "Memorable Channel Name",\n'
+        '  "niche": "Concise Niche / Theme",\n'
+        '  "description": "Detailed 3-4 sentence Channel Voice, Content Pillars, Visual Style, and Hook Formula brief",\n'
+        '  "platform": "Reels",\n'
+        '  "content_type": "Storytelling",\n'
+        '  "visual_style_pack": "cinematic_documentary",\n'
+        '  "target_duration": 30,\n'
+        '  "brand_handle": "@channelhandle",\n'
+        '  "reference_channels": [{"name": "Ref Name", "handle_or_url": "url or @handle", "notes": "What inspiration to pull for reels"}],\n'
+        '  "starter_reel_ideas": ["Reel concept 1", "Reel concept 2", "Reel concept 3", "Reel concept 4"]\n'
+        "}"
+    )
+    user_payload = {
+        "channel_prompt": req.prompt.strip(),
+        "preferred_platform": req.platform or "",
+        "reference_links": cleaned_links,
+        "fetched_reference_video_context": fetched_ref_context,
+        "character_and_environment_sheets": sheet_summary,
+    }
+    llm = LLMService()
+    raw = await llm.generate(system_prompt, _json.dumps(user_payload, ensure_ascii=False, indent=2), json_mode=True)
+    raw_s = str(raw or "").strip()
+    if raw_s.startswith("```"):
+        raw_s = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_s, flags=re.IGNORECASE | re.DOTALL).strip()
+    try:
+        parsed = _json.loads(raw_s)
+    except Exception:
+        m = re.search(r"\{.*\}", raw_s, re.DOTALL)
+        parsed = _json.loads(m.group(0)) if m else {}
+
+    if not isinstance(parsed, dict):
+        parsed = {}
+
+    pack = str(parsed.get("visual_style_pack") or "").strip()
+    if pack not in STYLE_PACKS:
+        pack = "cinematic_documentary"
+
+    ctype = str(parsed.get("content_type") or "Storytelling").strip()
+    if ctype not in {"Educational", "Entertainment", "Quote Reel", "Storytelling"}:
+        ctype = "Storytelling"
+
+    plat = str(parsed.get("platform") or req.platform or "Reels").strip()
+    if plat not in {"Shorts", "Reels", "TikTok"}:
+        plat = "Reels"
+
+    try:
+        dur = max(5, min(120, int(parsed.get("target_duration") or 30)))
+    except Exception:
+        dur = 30
+
+    refs_out = _serialize_refs(parsed.get("reference_channels"))
+    fetched_by_url = {item["url"].lower(): item for item in fetched_ref_context if item.get("url")}
+    for r in refs_out:
+        hit = fetched_by_url.get((r.get("handle_or_url") or "").lower())
+        if hit:
+            snippet = " — ".join(p for p in (hit.get("title"), hit.get("description"), hit.get("visual_style")) if p)
+            if snippet and snippet not in (r.get("notes") or ""):
+                r["notes"] = f"{r.get('notes', '')} ({snippet})".strip()
+    seen_handles = {r["handle_or_url"].lower() for r in refs_out if r.get("handle_or_url")}
+    for lnk in cleaned_links:
+        if lnk.lower() not in seen_handles:
+            hit = fetched_by_url.get(lnk.lower())
+            note = (
+                " — ".join(p for p in (hit.get("title"), hit.get("description"), hit.get("visual_style")) if p)
+                if hit
+                else "User-supplied reference link"
+            )
+            refs_out.append({"name": (hit.get("title") if hit else "") or lnk, "handle_or_url": lnk, "notes": note})
+
+    starter_ideas = [str(x).strip() for x in (parsed.get("starter_reel_ideas") or []) if str(x).strip()][:6]
+
+    from app.core.config import settings as _cfg
+    fetch_note = ""
+    if cleaned_links and not fetched_ref_context and not getattr(_cfg, "ALLOW_EXTERNAL_RESEARCH", False):
+        fetch_note = "ALLOW_EXTERNAL_RESEARCH=False; reference URLs were not fetched from the internet."
+
+    return {
+        "name": str(parsed.get("name") or "AI Channel Stream").strip()[:80],
+        "niche": str(parsed.get("niche") or req.prompt.strip()[:60]).strip(),
+        "description": str(parsed.get("description") or req.prompt.strip()).strip(),
+        "platform": plat,
+        "content_type": ctype,
+        "visual_style_pack": pack,
+        "target_duration": dur,
+        "brand_handle": str(parsed.get("brand_handle") or "").strip(),
+        "reference_channels": refs_out,
+        "channel_prompt": req.prompt.strip(),
+        "starter_reel_ideas": starter_ideas,
+        "fetched_reference_count": len(fetched_ref_context),
+        "reference_fetch_note": fetch_note,
+    }
+
+
+@router.post("/comfyui/check", dependencies=[Depends(require_admin_api_key)])
 async def check_comfyui_path_endpoint(req: ComfyUICheckRequest):
     """Validate a ComfyUI path, URL, or workflow JSON and inspect available checkpoints/nodes."""
     from app.services.comfyui_service import inspect_comfyui_path
@@ -147,7 +276,7 @@ async def list_channels(db: AsyncSession = Depends(get_db)):
     return [_channel_to_schema(ch, stats_map.get(str(ch.id))) for ch in channels]
 
 
-@router.post("/", response_model=Channel, status_code=status.HTTP_201_CREATED)
+@router.post("/", response_model=Channel, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin_api_key)])
 async def create_channel(payload: ChannelCreate, db: AsyncSession = Depends(get_db)):
     name = payload.name.strip()
     if not name:
@@ -184,7 +313,7 @@ async def get_channel(channel_id: uuid.UUID, db: AsyncSession = Depends(get_db))
     return _channel_to_schema(ch)
 
 
-@router.put("/{channel_id}", response_model=Channel)
+@router.put("/{channel_id}", response_model=Channel, dependencies=[Depends(require_admin_api_key)])
 async def update_channel(channel_id: uuid.UUID, payload: ChannelUpdate, db: AsyncSession = Depends(get_db)):
     ch = await db.get(DBChannel, channel_id)
     if not ch:
@@ -211,7 +340,7 @@ async def update_channel(channel_id: uuid.UUID, payload: ChannelUpdate, db: Asyn
     return _channel_to_schema(ch)
 
 
-@router.delete("/{channel_id}")
+@router.delete("/{channel_id}", dependencies=[Depends(require_admin_api_key)])
 async def delete_channel(channel_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     ch = await db.get(DBChannel, channel_id)
     if not ch:
@@ -353,7 +482,7 @@ async def download_channel_videos_zip(channel_id: uuid.UUID, db: AsyncSession = 
     )
 
 
-@router.post("/{channel_id}/generate-batch", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/{channel_id}/generate-batch", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_admin_api_key)])
 async def generate_channel_batch(
     channel_id: uuid.UUID,
     req: ChannelBatchRequest,
@@ -377,6 +506,17 @@ async def generate_channel_batch(
 
     search_seed = req.topic_hint or ch.niche or ch.name
     grounded_sources = await collect_grounded_facts(search_seed, ch.description or "")
+    ref_link_ctx = await collect_reference_link_context(
+        [r.get("handle_or_url") or r.get("name") or "" for r in refs]
+    )
+    if ref_link_ctx:
+        for item in ref_link_ctx:
+            extract_txt = " — ".join(p for p in (item.get("description"), item.get("visual_style"), item.get("title")) if p)
+            grounded_sources.append({
+                "title": item.get("title") or item.get("url"),
+                "extract": extract_txt,
+                "url": item.get("url"),
+            })
 
     ch_meta = dict(ch.metadata_json or {})
     theme_blob = f"{ch.name} {ch.niche or ''} {ch.description or ''}".lower()
@@ -426,10 +566,19 @@ async def generate_channel_batch(
 
     research_model = (req.model_overrides or {}).get("research") or compute_config.llm.model
     agent = ResearchAgent(model=research_model)
+    ch_meta = ch.metadata_json if isinstance(ch.metadata_json, dict) else {}
+    ch_prompt = str(ch_meta.get("channel_prompt") or "").strip()
+    starter_ideas = [str(x).strip() for x in (ch_meta.get("starter_reel_ideas") or []) if str(x).strip()]
+    enriched_desc = ch.description or ""
+    if ch_prompt and ch_prompt not in enriched_desc:
+        enriched_desc = f"{enriched_desc}\nChannel Prompt: {ch_prompt}".strip()
+    if starter_ideas:
+        enriched_desc = f"{enriched_desc}\nSeed Reel Themes: {'; '.join(starter_ideas[:4])}".strip()
+
     concepts = await agent.research_channel_trends_and_topics(
         channel_name=ch.name,
         niche=ch.niche or ch.name,
-        description=ch.description or "",
+        description=enriched_desc,
         reference_channels=refs,
         count=req.count,
         platform=platform,
@@ -589,10 +738,14 @@ class ReferenceSheetUploadRequest(BaseModel):
     data_base64: str = Field(..., min_length=8)
 
 
-@router.post("/reference-sheet/upload")
+MAX_REF_SHEET_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+@router.post("/reference-sheet/upload", dependencies=[Depends(require_admin_api_key)])
 async def upload_reference_sheet(req: ReferenceSheetUploadRequest):
     """Upload an optional character or environment reference sheet image (base64 JSON) for a channel."""
     import base64
+    from PIL import Image, UnidentifiedImageError
 
     safe_role = (req.role or "hero").strip().lower()
     if safe_role not in {"hero", "villain", "environment"}:
@@ -605,6 +758,8 @@ async def upload_reference_sheet(req: ReferenceSheetUploadRequest):
     b64_data = (req.data_base64 or "").strip()
     if "," in b64_data and b64_data.startswith("data:"):
         b64_data = b64_data.split(",", 1)[1]
+    if len(b64_data) > 14_000_000:
+        raise HTTPException(status_code=413, detail="Reference sheet exceeds 10 MB upload limit")
     try:
         content_bytes = base64.b64decode(b64_data, validate=True)
     except Exception as exc:
@@ -612,6 +767,23 @@ async def upload_reference_sheet(req: ReferenceSheetUploadRequest):
 
     if not content_bytes or len(content_bytes) < 64:
         raise HTTPException(status_code=400, detail="Uploaded reference sheet image is empty")
+    if len(content_bytes) > MAX_REF_SHEET_BYTES:
+        raise HTTPException(status_code=413, detail="Reference sheet exceeds 10 MB upload limit")
+
+    try:
+        with Image.open(io.BytesIO(content_bytes)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(content_bytes)) as img_check:
+            fmt = (img_check.format or "").upper()
+            if fmt not in {"PNG", "JPEG", "WEBP"}:
+                raise HTTPException(status_code=400, detail=f"Unsupported image format: {fmt}")
+            w, h = img_check.size
+            if w <= 0 or h <= 0 or w > 8192 or h > 8192:
+                raise HTTPException(status_code=400, detail="Image dimensions out of allowed range (1..8192px)")
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, Exception) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {exc}") from exc
 
     sheet_dir = os.path.join(settings.ASSETS_DIR, "reference_sheets")
     os.makedirs(sheet_dir, exist_ok=True)

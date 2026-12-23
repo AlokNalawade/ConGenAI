@@ -117,19 +117,29 @@ async def test_drama_series_full_hitl_lifecycle(tmp_path):
                 r5_loc_ok = await client.post(f"/api/v1/series/{sid}/episodes/1/sheets/approve", json={"kind": "location", "item_index": 0})
                 assert r5_loc_ok.status_code == 200
 
+                # 6. Render before sheet approval must fail with 409
+                r6_early = await client.post(
+                    f"/api/v1/series/{sid}/episodes/1/render",
+                    json={"scene_numbers": [1]},
+                )
+                assert r6_early.status_code == 409
+
                 r5_prop = await client.post(f"/api/v1/series/{sid}/episodes/1/sheets", json={"kind": "prop", "item_index": 0})
                 assert r5_prop.status_code == 200
                 r5_prop_ok = await client.post(f"/api/v1/series/{sid}/episodes/1/sheets/approve", json={"kind": "prop", "item_index": 0})
                 assert r5_prop_ok.status_code == 200
                 assert r5_prop_ok.json()["status"] == "scenes_review"
 
-                # 6. Render Scene 1 (with edited prompt) + Approve Scene 1 + Assemble
+                # 6. Render Scene 1 (with edited prompt) + verify Assemble blocked before scene approval + Approve + Assemble
                 r6 = await client.post(
                     f"/api/v1/series/{sid}/episodes/1/render",
                     json={"scene_numbers": [1], "edited_prompt": "Sora lowers crossbow in neon rain"},
                 )
                 assert r6.status_code == 200
                 assert r6.json()["script_json"]["scenes"][0]["video_path"] == str(fake_clip)
+
+                r7_early = await client.post(f"/api/v1/series/{sid}/episodes/1/assemble")
+                assert r7_early.status_code == 409
 
                 r6a = await client.post(f"/api/v1/series/{sid}/episodes/1/scenes/1/approve")
                 assert r6a.status_code == 200
@@ -142,11 +152,30 @@ async def test_drama_series_full_hitl_lifecycle(tmp_path):
                 assert tts_mock.call_args.kwargs["voice"] == "female_crisp"
                 assert mux_mock.call_args.args[3] == "You shouldn't be alive."
 
-                # 6b. 1-click Full Episode E2E on Episode 2
-                r_e2e = await client.post(f"/api/v1/series/{sid}/episodes/2/run-e2e")
-                assert r_e2e.status_code == 200
-                assert r_e2e.json()["status"] == "completed"
-                assert r_e2e.json()["final_video_path"] == str(fake_final)
+                # 6b. 1-click Full Episode E2E gated behind ALLOW_DRAMA_AUTO_E2E
+                from app.core.config import settings as _cfg
+                prev_auto = _cfg.ALLOW_DRAMA_AUTO_E2E
+                try:
+                    _cfg.ALLOW_DRAMA_AUTO_E2E = False
+                    r_e2e_blocked = await client.post(f"/api/v1/series/{sid}/episodes/2/run-e2e")
+                    assert r_e2e_blocked.status_code == 403
+
+                    _cfg.ALLOW_DRAMA_AUTO_E2E = True
+                    r_e2e = await client.post(f"/api/v1/series/{sid}/episodes/2/run-e2e")
+                    assert r_e2e.status_code == 200
+                    assert r_e2e.json()["status"] == "completed"
+                    assert r_e2e.json()["final_video_path"] == str(fake_final)
+                finally:
+                    _cfg.ALLOW_DRAMA_AUTO_E2E = prev_auto
+
+                # 6c. Admin API key enforcement when ADMIN_API_KEY is configured
+                prev_key = _cfg.ADMIN_API_KEY
+                _cfg.ADMIN_API_KEY = "test-secret-key"
+                try:
+                    r_unauth = await client.post("/api/v1/series/", json={"premise": "Unauthorized test series"})
+                    assert r_unauth.status_code == 401
+                finally:
+                    _cfg.ADMIN_API_KEY = prev_key
 
                 # 7. Create Season 2 continuing from Season 1
                 season2_json = json.dumps({
@@ -162,6 +191,40 @@ async def test_drama_series_full_hitl_lifecycle(tmp_path):
                 s2_eps = [e for e in rs2.json()["episodes"] if e["season_number"] == 2]
                 assert len(s2_eps) == 1
                 assert s2_eps[0]["title"] == "Hunted Together"
+
+                # 8. Delete all drama series content
+                r_del_all = await client.delete("/api/v1/series/")
+                assert r_del_all.status_code == 200
+                assert r_del_all.json()["deleted_series"] >= 1
+                r_list = await client.get("/api/v1/series/")
+                assert r_list.status_code == 200
+                assert r_list.json() == []
+                sid = None
             finally:
                 if sid:
                     await client.delete(f"/api/v1/series/{sid}")
+
+
+@pytest.mark.asyncio
+async def test_qwen_studio_rules_live_update_and_reset():
+    qwen_resp = json.dumps({
+        "updates": {
+            "visual_style_directive": "Evening glamour dresses, 85mm close-up, warm golden rim light",
+            "drama_scene_cooldown_seconds": 90,
+        },
+        "summary": "Applied glamour wardrobe and 85mm golden lighting directive.",
+    })
+    with patch("app.services.llm_service.LLMService.generate", new_callable=AsyncMock, return_value=qwen_resp):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post(
+                "/api/v1/system/rules/ask-qwen",
+                json={"instruction": "Focus on evening glamour dresses and 85mm close-ups"},
+            )
+            assert res.status_code == 200
+            data = res.json()
+            assert "evening glamour dresses" in data["rules"]["visual_style_directive"].lower()
+            assert "visual_style_directive" in data["changed_keys"]
+
+            rst = await client.post("/api/v1/system/rules/reset")
+            assert rst.status_code == 200
+            assert rst.json()["rules"]["visual_style_directive"] == ""

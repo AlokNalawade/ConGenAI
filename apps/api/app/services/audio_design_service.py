@@ -256,8 +256,50 @@ def _render_scene_sfx_stereo(cue_text: str, duration: float, seed: int = 1) -> t
     left = np.zeros(n, dtype=np.float32)
     right = np.zeros(n, dtype=np.float32)
 
-    # 1. Mechanical / cockpit / engine / electrical hum
-    if any(k in text for k in ("hum", "mechanical", "engine", "cockpit", "console", "ship", "spaceship", "hull", "spacesuit", "cabin", "room", "machine")):
+    # 0. Explicit silence / awkward pause -> true silence
+    if not text or any(k in text for k in ("awkward_silence", "drop_silence", "pure_silence")) or text in {"none", "silence", "quiet"}:
+        return left, right
+
+    # 1. Phone notification chime / message / alert
+    if any(k in text for k in ("phone", "notification", "chime", "alert", "ding")):
+        for offset_s, freq in ((0.2, 1046.5), (0.34, 1318.5)):
+            idx = int(offset_s * SAMPLE_RATE)
+            blen = min(int(0.28 * SAMPLE_RATE), n - idx)
+            if blen > 20:
+                bt = np.linspace(0.0, blen / SAMPLE_RATE, blen, endpoint=False, dtype=np.float32)
+                bell = (0.32 * np.sin(2.0 * np.pi * freq * bt) + 0.10 * np.sin(2.0 * np.pi * freq * 2.0 * bt)) * np.exp(-11.0 * bt)
+                left[idx:idx + blen] += bell
+                right[idx:idx + blen] += bell
+
+    # 2. Camera shutter / door latch / cup clink / footsteps
+    if any(k in text for k in ("shutter", "camera", "snap", "door", "latch", "clink", "cup", "mug", "footstep", "step")):
+        hits = [0.25, 0.34] if any(k in text for k in ("shutter", "camera")) else [0.35, 0.95, 1.55]
+        for h_s in hits:
+            if h_s >= dur - 0.08:
+                continue
+            idx = int(h_s * SAMPLE_RATE)
+            hlen = min(int(0.06 * SAMPLE_RATE), n - idx)
+            if hlen > 10:
+                ht = np.linspace(0.0, hlen / SAMPLE_RATE, hlen, endpoint=False, dtype=np.float32)
+                f0 = 2600.0 if any(k in text for k in ("clink", "cup", "mug")) else 1400.0
+                click = _bandlimited_noise(hlen, 400.0, 4200.0, seed=seed + idx) * 0.25 * np.exp(-65.0 * ht)
+                tone = 0.22 * np.sin(2.0 * np.pi * f0 * ht) * np.exp(-55.0 * ht)
+                left[idx:idx + hlen] += click + tone
+                right[idx:idx + hlen] += click + tone
+
+    # 3. Comedic sting / punchline / record scratch
+    if any(k in text for k in ("sting", "scratch", "punchline", "reveal_hit", "boom")):
+        idx = int(min(0.15, dur * 0.1) * SAMPLE_RATE)
+        slen = min(int(0.35 * SAMPLE_RATE), n - idx)
+        if slen > 20:
+            st = np.linspace(0.0, slen / SAMPLE_RATE, slen, endpoint=False, dtype=np.float32)
+            sweep = 480.0 * np.exp(-6.0 * st) + 55.0
+            sting = 0.35 * np.sin(2.0 * np.pi * np.cumsum(sweep) / SAMPLE_RATE) * np.exp(-7.5 * st)
+            left[idx:idx + slen] += sting
+            right[idx:idx + slen] += sting
+
+    # 4. Mechanical / cockpit / engine / electrical hum
+    if any(k in text for k in ("hum", "mechanical", "engine", "cockpit", "console", "ship", "spaceship", "hull", "spacesuit", "machine")):
         mod = 0.85 + 0.15 * np.sin(2.0 * np.pi * 0.45 * t)
         hum = (
             0.22 * np.sin(2.0 * np.pi * 58.0 * t)
@@ -349,13 +391,9 @@ def _render_scene_sfx_stereo(cue_text: str, duration: float, seed: int = 1) -> t
                 left *= env_drop
                 right *= env_drop
 
-    # 8. If no specific SFX tokens matched, provide clean subtle natural room/cinematic ambience
+    # 8. If no specific SFX tokens matched, stay clean and silent (no artificial 62Hz hum).
     if not np.any(left):
-        ambient_l = _bandlimited_noise(n, 90.0, 950.0, seed=seed + 83) * 0.12
-        ambient_r = _bandlimited_noise(n, 95.0, 980.0, seed=seed + 89) * 0.12
-        sub = 0.10 * np.sin(2.0 * np.pi * 62.0 * t)
-        left += ambient_l + sub
-        right += ambient_r + sub
+        return left, right
 
     # Normalize gently + short edge fade to avoid inter-scene clicks
     fade_len = min(int(0.08 * SAMPLE_RATE), n // 8)
@@ -383,14 +421,21 @@ def find_matching_local_sfx(cue_text: str) -> Optional[str]:
     return None
 
 
-def render_scene_sfx(sound_effect: str, visual_prompt: str = "", duration: float = 5.0, seed: int = 1) -> str:
-    """Create a realistic per-scene ambient/foley WAV file on disk and return its path."""
-    cue = f"{sound_effect or ''} {visual_prompt or ''}".strip()
+def render_scene_sfx(sound_effect: str, visual_prompt: str = "", duration: float = 5.0, seed: int = 1) -> Optional[str]:
+    """Create a realistic per-scene ambient/foley WAV file on disk, or None for silent beats."""
+    raw_sfx = (sound_effect or "").strip().lower()
+    if raw_sfx in {"none", "silence", "awkward_silence", "drop_silence", "quiet"}:
+        return None
+    cue = (sound_effect or "").strip() or (visual_prompt or "").strip()
+    if not cue:
+        return None
     existing_sfx = find_matching_local_sfx(cue)
     if existing_sfx:
         return existing_sfx
 
     left, right = _render_scene_sfx_stereo(cue, duration=duration, seed=seed)
+    if not np.any(left) and not np.any(right):
+        return None
     audio_dir = os.path.join(settings.ASSETS_DIR, "audio")
     os.makedirs(audio_dir, exist_ok=True)
     out_wav = os.path.join(audio_dir, f"sfx_sc_{uuid.uuid4().hex[:8]}.wav")

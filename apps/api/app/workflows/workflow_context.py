@@ -40,6 +40,8 @@ class WorkflowContext:
     strategy: Optional[StrategyResult] = None
     script: Optional[ScriptResult] = None
     scene_plan: Optional[ScenePlan] = None
+    scene_directions: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    reel_direction: Optional[Dict[str, Any]] = None
     scene_assets: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     final_video_path: Optional[str] = None
     final_video_asset_id: Optional[uuid.UUID] = None

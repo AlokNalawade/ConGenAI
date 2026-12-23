@@ -31,11 +31,11 @@ class Settings(BaseSettings):
 
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres"
-    POSTGRES_HOST: str = "localhost"
+    POSTGRES_HOST: str = "127.0.0.1"
     POSTGRES_PORT: str = "5432"
     POSTGRES_DB: str = "congen"
 
-    REDIS_HOST: str = "localhost"
+    REDIS_HOST: str = "127.0.0.1"
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
 
@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     ENABLE_RENDERED_SCENE_REVIEW: bool = True
     # Run a local Ollama story director before media generation; fail closed on incoherent plans.
     ENABLE_STORY_DIRECTOR: bool = True
+    # Use the unified short-form ReelDirectorAgent for 15-50s Reels/Shorts/TikTok.
+    ENABLE_REEL_DIRECTOR: bool = True
     VISION_QA_MODEL: str = "qwen3.8:27b"
     VISION_QA_TIMEOUT_SECONDS: int = 180
 
@@ -55,12 +57,17 @@ class Settings(BaseSettings):
     ALLOW_EXTERNAL_TTS: bool = False
     PIPER_BINARY_PATH: str = ""
     PIPER_MODEL_PATH: str = ""
+    KOKORO_ONNX_PROVIDER: str = "CPUExecutionProvider"
 
     HIGGSFIELD_API_KEY_ID: str = ""
     HIGGSFIELD_API_KEY_SECRET: str = ""
     HIGGSFIELD_VIDEO_MODEL: str = "minimax/h3/text-to-video"
     COMFYUI_HOST: str = "http://127.0.0.1:8188"
     COMFYUI_PATH: str = ""
+    APPROVED_COMFYUI_ROOTS: str = ""
+    ALLOW_COMFYUI_AUTO_LAUNCH: bool = False
+    ALLOW_DRAMA_AUTO_E2E: bool = False
+    ENABLE_WAN_INFINITETALK: bool = False
 
     @property
     def REDIS_URL(self) -> str:

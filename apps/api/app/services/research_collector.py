@@ -186,6 +186,184 @@ _ICONIC_AUTHORS = (
 )
 
 
+def _is_safe_public_url(raw_url: str) -> bool:
+    import ipaddress
+    import socket
+
+    try:
+        parsed = urllib.parse.urlparse((raw_url or "").strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        host = parsed.hostname.strip().lower().strip("[]")
+        if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google.internal"}:
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            return not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast)
+        except ValueError:
+            # Resolve hostname to ensure it doesn't map to internal/loopback IPs
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr = info[4][0].split("%")[0]
+                ip_obj = ipaddress.ip_address(addr)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    return False
+            return True
+    except Exception:
+        return False
+
+
+def _extract_meta_tags(html_text: str) -> tuple[str, str, str]:
+    import html as _html
+
+    title = ""
+    desc = ""
+    image_url = ""
+    for pat in (
+        r'<meta[^>]+(?:property|name)=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:title["\']',
+        r"<title[^>]*>(.*?)</title>",
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE | re.DOTALL)
+        if m and m.group(1).strip():
+            title = _html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+            break
+    for pat in (
+        r'<meta[^>]+(?:property|name)=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:description["\']',
+        r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE | re.DOTALL)
+        if m and m.group(1).strip():
+            desc = _html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+            break
+    for pat in (
+        r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\']',
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE | re.DOTALL)
+        if m and m.group(1).strip():
+            image_url = _html.unescape(m.group(1).strip())
+            break
+    return title[:240], desc[:500], image_url[:800]
+
+
+async def _analyze_reference_image_with_qwen(image_url: str, http_client: httpx.AsyncClient) -> str:
+    """Download a safe public thumbnail/poster and analyze wardrobe, glamour, lighting, and framing with local Qwen Vision."""
+    import base64
+    import io
+    from PIL import Image
+    from app.core.config import settings
+
+    if not image_url or not _is_safe_public_url(image_url):
+        return ""
+    try:
+        img_resp = await http_client.get(image_url, timeout=8.0)
+        if img_resp.status_code != 200 or not img_resp.content or len(img_resp.content) > 5 * 1024 * 1024:
+            return ""
+        with Image.open(io.BytesIO(img_resp.content)) as im:
+            im.verify()
+        b64_img = base64.b64encode(img_resp.content).decode("ascii")
+        ollama_host = (getattr(settings, "OLLAMA_HOST", "") or "http://127.0.0.1:11434").rstrip("/")
+        model_name = getattr(settings, "VISION_QA_MODEL", "qwen3.8:27b") or "qwen3.8:27b"
+        prompt = (
+            "Analyze this reference reel frame/thumbnail in 2-3 concise sentences for video production: "
+            "describe the wardrobe/dresses, styling, glamour/allure, lighting, color palette, camera framing, and mood."
+        )
+        async with httpx.AsyncClient(timeout=45.0) as ollama_client:
+            r = await ollama_client.post(
+                f"{ollama_host}/api/chat",
+                json={
+                    "model": model_name,
+                    "stream": False,
+                    "messages": [{"role": "user", "content": prompt, "images": [b64_img]}],
+                },
+            )
+            if r.status_code == 200:
+                msg = ((r.json() or {}).get("message") or {}).get("content") or ""
+                return re.sub(r"\s+", " ", msg).strip()[:500]
+    except Exception as exc:
+        logger.debug("Qwen Vision reference thumbnail analysis skipped (%s): %s", image_url, exc)
+    return ""
+
+
+async def collect_reference_link_context(links: List[str], max_links: int = 8) -> List[Dict[str, str]]:
+    """Fetch public title/description/oEmbed context from reference video or channel URLs."""
+    from app.core.config import settings
+
+    if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
+        return []
+    if not getattr(settings, "ALLOW_EXTERNAL_RESEARCH", False):
+        return []
+
+    urls: List[str] = []
+    for raw in links or []:
+        for token in str(raw or "").split("|"):
+            tok = token.strip()
+            if tok.lower().startswith(("http://", "https://")) and tok not in urls:
+                urls.append(tok)
+    urls = urls[:max_links]
+    if not urls:
+        return []
+
+    results: List[Dict[str, str]] = []
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=False, headers=headers) as client:
+        for url in urls:
+            if not _is_safe_public_url(url):
+                continue
+            title = ""
+            desc = ""
+            image_url = ""
+            lowered = url.lower()
+            try:
+                if "youtube.com/" in lowered or "youtu.be/" in lowered:
+                    oe = await client.get(
+                        "https://www.youtube.com/oembed",
+                        params={"url": url, "format": "json"},
+                    )
+                    if oe.status_code == 200:
+                        data = oe.json() or {}
+                        title = str(data.get("title") or "").strip()
+                        image_url = str(data.get("thumbnail_url") or "").strip()
+                        author = str(data.get("author_name") or "").strip()
+                        if author:
+                            desc = f"Creator: {author}"
+                elif "tiktok.com/" in lowered:
+                    oe = await client.get(
+                        "https://www.tiktok.com/oembed",
+                        params={"url": url},
+                    )
+                    if oe.status_code == 200:
+                        data = oe.json() or {}
+                        title = str(data.get("title") or "").strip()
+                        image_url = str(data.get("thumbnail_url") or "").strip()
+                        author = str(data.get("author_name") or "").strip()
+                        if author:
+                            desc = f"Creator: {author}"
+            except Exception:
+                pass
+
+            if not (title and desc and image_url):
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code == 200 and "text/html" in (resp.headers.get("content-type") or "").lower():
+                        html_title, html_desc, html_img = _extract_meta_tags(resp.text[:120000])
+                        title = title or html_title
+                        desc = desc or html_desc
+                        image_url = image_url or html_img
+                except Exception as exc:
+                    logger.debug("Reference link fetch failed (%s): %s", url, exc)
+
+            visual_style = await _analyze_reference_image_with_qwen(image_url, client) if image_url else ""
+            if title or desc or visual_style:
+                results.append({"url": url, "title": title, "description": desc, "visual_style": visual_style})
+    return results
+
+
 def _norm_quote_text(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
 

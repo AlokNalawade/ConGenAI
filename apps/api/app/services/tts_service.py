@@ -102,15 +102,26 @@ class TTSService:
                 emo = "dramatic"
 
         speed_map = {
-            "intense": 1.06,
-            "tense": 0.94,
-            "whisper": 0.88,
+            "intense": 1.07,
+            "excited": 1.08,
+            "tense": 0.93,
+            "whisper": 0.85,
+            "sarcastic": 0.91,
+            "deadpan": 0.95,
+            "warm": 0.98,
             "dramatic": 0.96,
+            "neutral": 1.0,
         }
         return selected_voice, speed_map.get(emo, 0.98)
 
     async def _synthesize_kokoro(
-        self, text: str, filepath: str, voice: Optional[str], emotion: str = "auto"
+        self,
+        text: str,
+        filepath: str,
+        voice: Optional[str],
+        emotion: str = "auto",
+        pause_before_ms: int = 0,
+        pause_after_ms: int = 0,
     ) -> Optional[str]:
         if not (self._has_module("kokoro") or self._has_module("kokoro_onnx")):
             return None
@@ -123,16 +134,28 @@ class TTSService:
             selected_voice, speed = self._select_kokoro_voice_and_speed(text, voice, emotion)
 
             def _run_kokoro_onnx() -> str:
+                import onnxruntime as ort
                 import soundfile as sf
                 from kokoro_onnx import Kokoro
 
                 if self._kokoro_instance is None or self._kokoro_paths != (model_path, voices_path):
+                    requested_provider = (
+                        getattr(settings, "KOKORO_ONNX_PROVIDER", "CPUExecutionProvider") or "CPUExecutionProvider"
+                    ).strip()
+                    avail = set(ort.get_available_providers())
+                    chosen_provider = requested_provider if requested_provider in avail else "CPUExecutionProvider"
+                    os.environ["ONNX_PROVIDER"] = chosen_provider
                     self._kokoro_instance = Kokoro(model_path, voices_path)
                     self._kokoro_paths = (model_path, voices_path)
 
                 samples, sample_rate = self._kokoro_instance.create(
                     text, voice=selected_voice, speed=speed, lang="en-us"
                 )
+                if pause_before_ms > 0 or pause_after_ms > 0:
+                    import numpy as np
+                    pre = np.zeros(int(sample_rate * max(0, pause_before_ms) / 1000.0), dtype=samples.dtype)
+                    post = np.zeros(int(sample_rate * max(0, pause_after_ms) / 1000.0), dtype=samples.dtype)
+                    samples = np.concatenate([pre, samples, post])
                 sf.write(wav_path, samples, sample_rate)
                 return wav_path
 
@@ -262,7 +285,14 @@ class TTSService:
 
         raise RuntimeError("External TTS produced an empty audio file.")
 
-    async def generate_voice(self, text: str, voice: Optional[str] = None, emotion: str = "auto") -> str:
+    async def generate_voice(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        emotion: str = "auto",
+        pause_before_ms: int = 0,
+        pause_after_ms: int = 0,
+    ) -> str:
         clean_text = (text or "").strip()
         if not clean_text:
             raise ValueError("Cannot synthesize voice for empty text.")
@@ -273,7 +303,14 @@ class TTSService:
 
         # 1. Genuine local TTS backends (zero network calls)
         for backend_fn in (
-            lambda: self._synthesize_kokoro(clean_text, filepath, v, emotion=emotion),
+            lambda: self._synthesize_kokoro(
+                clean_text,
+                filepath,
+                v,
+                emotion=emotion,
+                pause_before_ms=pause_before_ms,
+                pause_after_ms=pause_after_ms,
+            ),
             lambda: self._synthesize_piper(clean_text, filepath),
             lambda: self._synthesize_windows_sapi(clean_text, filepath, voice_hint=v, emotion=emotion),
         ):

@@ -650,3 +650,73 @@ async def test_minimax_h3_reference_sheets_and_optional_routing(tmp_path, monkey
         assert hw_res.status_code == 200
         hw_json = hw_res.json()
         assert "comfyui" in hw_json and "kokoro_tts" in hw_json
+
+
+def test_flux_kontext_and_wan_infinitetalk_workflow_builders():
+    from app.services.comfyui_service import _build_flux_kontext_workflow, _build_wan_infinitetalk_workflow
+
+    caps = {
+        "unets": ["flux1-dev-kontext_fp8_scaled.safetensors", "wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors"],
+        "clips": ["clip_l.safetensors", "t5xxl_fp8_e4m3fn_scaled.safetensors"],
+        "single_clips": ["umt5_xxl_fp8_e4m3fn_scaled.safetensors"],
+        "vaes": ["ae.safetensors", "wan_2.1_vae.safetensors"],
+        "model_patches": ["wan2.1_infiniteTalk_single_fp16.safetensors"],
+        "clip_visions": ["clip_vision_h.safetensors"],
+        "audio_encoders": ["wav2vec2-chinese-base_fp16.safetensors"],
+    }
+
+    fk_wf, fk_model = _build_flux_kontext_workflow(
+        caps=caps,
+        prompt="Medium close-up of character in neon rain",
+        width=544,
+        height=960,
+        seed=101,
+        uploaded_ref_names=["hero.png", "rooftop.png"],
+    )
+    assert fk_model == "flux1-dev-kontext_fp8_scaled.safetensors"
+    assert fk_wf["8"]["class_type"] == "ImageStitch"
+    assert fk_wf["9"]["class_type"] == "FluxKontextImageScale"
+    assert fk_wf["11"]["class_type"] == "ReferenceLatent"
+
+    it_wf, it_model = _build_wan_infinitetalk_workflow(
+        caps=caps,
+        prompt="Character speaks intensely",
+        negative_prompt="",
+        width=544,
+        height=960,
+        duration=5.0,
+        seed=202,
+        uploaded_image_name="keyframe.jpg",
+        uploaded_audio_name="voice.mp3",
+    )
+    assert it_model == "wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors"
+    assert it_wf["3"]["class_type"] == "ModelPatchLoader"
+    assert it_wf["13"]["class_type"] == "AudioEncoderEncode"
+    assert it_wf["14"]["class_type"] == "WanInfiniteTalkToVideo"
+    assert (it_wf["14"]["inputs"]["length"] - 1) % 4 == 0
+
+
+@pytest.mark.asyncio
+async def test_comfyui_security_ssrf_install_dir_and_upload_validation(tmp_path, monkeypatch):
+    import base64
+    from httpx import ASGITransport, AsyncClient
+    from app.core.config import settings
+    from app.main import app
+    from app.services.comfyui_service import is_approved_comfyui_install_dir, resolve_comfyui_target
+
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_GENERATION", False)
+    with pytest.raises(PermissionError):
+        resolve_comfyui_target("https://evil.example.com:8188")
+    with pytest.raises(PermissionError):
+        resolve_comfyui_target("http://169.254.169.254/latest/meta-data")
+
+    assert resolve_comfyui_target("http://127.0.0.1:8188").base_url == "http://127.0.0.1:8188"
+    assert is_approved_comfyui_install_dir(str(tmp_path)) is False
+
+    bad_b64 = base64.b64encode(b"NOT_AN_IMAGE_PAYLOAD_" * 10).decode("ascii")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        bad_res = await client.post(
+            "/api/v1/channels/reference-sheet/upload",
+            json={"role": "hero", "filename": "spoofed.png", "data_base64": bad_b64},
+        )
+        assert bad_res.status_code == 400

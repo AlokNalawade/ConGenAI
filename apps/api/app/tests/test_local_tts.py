@@ -61,3 +61,41 @@ async def test_tts_allows_external_only_when_explicitly_enabled(tmp_path, monkey
         out = await svc.generate_voice("Opt-in external narration.")
         assert out == str(ext_audio)
         assert ext_mock.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    __import__("os").name != "nt",
+    reason="Windows SAPI smoke test runs on Windows only",
+)
+async def test_real_windows_sapi_smoke(tmp_path):
+    import os
+
+    svc = TTSService()
+    svc.output_dir = str(tmp_path)
+    out = await svc._synthesize_windows_sapi(
+        "You burned the ledger!",
+        str(tmp_path / "sapi_smoke.mp3"),
+        voice_hint="female_crisp",
+        emotion="intense",
+    )
+    assert out is not None and os.path.isfile(out) and os.path.getsize(out) > 500
+
+
+@pytest.mark.asyncio
+async def test_real_kokoro_smoke_when_models_present(tmp_path):
+    import os
+
+    model_p, voices_p = TTSService._resolve_kokoro_paths()
+    if not (os.path.isfile(model_p) and os.path.isfile(voices_p)):
+        pytest.skip("Kokoro ONNX model files not installed on disk")
+
+    svc = TTSService()
+    svc.output_dir = str(tmp_path)
+    out = await svc._synthesize_kokoro(
+        "Say one more word.",
+        str(tmp_path / "kokoro_smoke.mp3"),
+        voice="male_deep",
+        emotion="whisper",
+    )
+    assert out is not None and os.path.isfile(out) and os.path.getsize(out) > 500

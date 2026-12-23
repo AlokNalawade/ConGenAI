@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'series', 'settings'];
+    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'series', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -34,6 +34,10 @@ function switchTab(linkEl, tabName) {
 
     if (tabName === 'dashboard') {
         fetchPipeline();
+        if (typeof refreshQwenRuntimeMonitor === 'function') refreshQwenRuntimeMonitor();
+    } else if (tabName === 'qwen') {
+        if (typeof refreshQwenRuntimeMonitor === 'function') refreshQwenRuntimeMonitor(true);
+        if (typeof loadQwenMonitorHistory === 'function') loadQwenMonitorHistory();
     } else if (tabName === 'channels') {
         loadChannelsView();
     } else if (tabName === 'studio') {
@@ -1189,6 +1193,60 @@ async function refreshHardwareStatus() {
 refreshHardwareStatus();
 setInterval(refreshHardwareStatus, 15000);
 
+async function loadStudioRules() {
+    const pre = document.getElementById('qwenRulesPreview');
+    if (!pre) return;
+    try {
+        const res = await fetch(`${API_BASE}/system/rules`);
+        if (!res.ok) return;
+        const data = await res.json();
+        pre.textContent = JSON.stringify(data.rules || {}, null, 2);
+    } catch (_) {}
+}
+
+async function askQwenStudioRules() {
+    const inp = document.getElementById('qwenRuleInstruction');
+    const st = document.getElementById('qwenRulesStatus');
+    const pre = document.getElementById('qwenRulesPreview');
+    const btn = document.getElementById('askQwenRulesBtn');
+    const instruction = (inp?.value || '').trim();
+    if (!instruction || instruction.length < 3) return;
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Qwen Updating...'; }
+    if (st) { st.style.display = 'block'; st.style.color = '#a29bfe'; st.innerText = 'Asking local Qwen to update Studio Rules...'; }
+    try {
+        const res = await fetch(`${API_BASE}/system/rules/ask-qwen`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ instruction }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (pre) pre.textContent = JSON.stringify(data.rules || {}, null, 2);
+        if (st) { st.style.color = '#00b894'; st.innerText = `✅ ${data.summary || 'Rules updated!'} (${(data.changed_keys || []).join(', ')})`; }
+        if (inp) inp.value = '';
+    } catch (err) {
+        if (st) { st.style.color = '#ff7675'; st.innerText = `❌ ${err.message}`; }
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+}
+
+async function resetStudioRules() {
+    const st = document.getElementById('qwenRulesStatus');
+    const pre = document.getElementById('qwenRulesPreview');
+    try {
+        const res = await fetch(`${API_BASE}/system/rules/reset`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (pre) pre.textContent = JSON.stringify(data.rules || {}, null, 2);
+        if (st) { st.style.display = 'block'; st.style.color = '#00b894'; st.innerText = '✅ Studio rules reset to defaults.'; }
+    } catch (err) {
+        if (st) { st.style.display = 'block'; st.style.color = '#ff7675'; st.innerText = `❌ ${err.message}`; }
+    }
+}
+loadStudioRules();
+
 function playVideoDirect(url, title = "Video Preview") {
     const player = document.getElementById('videoPlayer');
     const bigPlayBtn = document.getElementById('bigPlayBtn');
@@ -1322,7 +1380,11 @@ function _populateChannelDropdowns() {
         vidSel.innerHTML = '<option value="all">All Channels</option>'
             + _channelsCache.map(ch => `<option value="${ch.id}">📺 ${escapeHtml(ch.name)}</option>`).join('')
             + '<option value="__none__">Standalone Videos</option>';
-        if (prev) vidSel.value = prev;
+        if (prev && Array.from(vidSel.options).some(o => o.value === prev)) {
+            vidSel.value = prev;
+        } else {
+            vidSel.value = 'all';
+        }
     }
 }
 
@@ -1421,11 +1483,18 @@ function onChannelTypeChange(typeVal) {
     if (enableTextEl) enableTextEl.checked = isQuote;
 }
 
+let _pendingChannelStarterIdeas = null;
+
 function openChannelModal(channelId, presetKey) {
     const ch = channelId ? _channelsCache.find(c => c.id === channelId) : (presetKey ? _CHANNEL_PRESETS[presetKey] : null);
     const meta = (ch && ch.metadata_json && typeof ch.metadata_json === 'object') ? ch.metadata_json : {};
     const cType = ch?.content_type || 'Educational';
     const isQuote = cType === 'Quote Reel';
+    _pendingChannelStarterIdeas = Array.isArray(meta.starter_reel_ideas) ? meta.starter_reel_ideas : null;
+    const aiPromptEl = document.getElementById('channelAiPrompt');
+    if (aiPromptEl) aiPromptEl.value = meta.channel_prompt || '';
+    const bpStatusEl = document.getElementById('channelBlueprintStatus');
+    if (bpStatusEl) { bpStatusEl.style.display = 'none'; bpStatusEl.innerText = ''; }
     document.getElementById('channelEditId').value = channelId || '';
     document.getElementById('channelModalTitle').innerText = channelId ? 'Edit Channel Stream' : 'Create Channel Stream';
     document.getElementById('channelName').value = ch?.name || '';
@@ -1486,6 +1555,85 @@ function openChannelModal(channelId, presetKey) {
     toggleModal('channelModal');
 }
 
+async function generateChannelFromPrompt() {
+    const promptEl = document.getElementById('channelAiPrompt');
+    const statusEl = document.getElementById('channelBlueprintStatus');
+    const btn = document.getElementById('generateChannelBlueprintBtn');
+    const prompt = (promptEl?.value || '').trim();
+    if (!prompt || prompt.length < 5) {
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = '#ff7675';
+            statusEl.innerText = 'Please enter a short channel prompt first (at least 5 characters).';
+        }
+        promptEl?.focus();
+        return;
+    }
+    const rawRefs = (document.getElementById('channelReferenceList')?.value || '')
+        .split('\n').map(l => l.trim()).filter(Boolean);
+    const refSheets = readRefSheetsFromForm('channel');
+    const platform = document.getElementById('channelPlatform')?.value || null;
+
+    const origBtn = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Designing...'; }
+    if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.style.color = '#a29bfe';
+        statusEl.innerText = 'Qwen is designing your channel from prompt, reference links & character sheets...';
+    }
+    try {
+        const res = await fetch(`${API_BASE}/channels/blueprint`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                prompt,
+                reference_links: rawRefs,
+                reference_sheets: Object.keys(refSheets).length ? refSheets : null,
+                platform,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        if (data.name) document.getElementById('channelName').value = data.name;
+        if (data.niche) document.getElementById('channelNiche').value = data.niche;
+        if (data.description) document.getElementById('channelDesc').value = data.description;
+        if (data.platform) document.getElementById('channelPlatform').value = data.platform;
+        if (data.content_type) {
+            document.getElementById('channelType').value = data.content_type;
+            onChannelTypeChange(data.content_type);
+        }
+        if (data.visual_style_pack) {
+            const vsEl = document.getElementById('channelVisualStyle');
+            if (vsEl && Array.from(vsEl.options).some(o => o.value === data.visual_style_pack)) {
+                vsEl.value = data.visual_style_pack;
+            }
+        }
+        if (data.target_duration) document.getElementById('channelDuration').value = data.target_duration;
+        if (data.brand_handle) document.getElementById('channelBrandHandle').value = data.brand_handle;
+        if (Array.isArray(data.reference_channels) && data.reference_channels.length) {
+            document.getElementById('channelReferenceList').value = data.reference_channels.map(r =>
+                [r.name || '', r.handle_or_url || '', r.notes || ''].filter(Boolean).join(' | ')
+            ).join('\n');
+        }
+        _pendingChannelStarterIdeas = Array.isArray(data.starter_reel_ideas) ? data.starter_reel_ideas : null;
+        if (statusEl) {
+            statusEl.style.color = '#00b894';
+            const ideaCount = (_pendingChannelStarterIdeas || []).length;
+            const refCount = Number(data.fetched_reference_count || 0);
+            const refNote = data.reference_fetch_note ? ` (${data.reference_fetch_note})` : (refCount > 0 ? ` · fetched context from ${refCount} reference link(s)` : '');
+            statusEl.innerText = `✅ Channel designed by Qwen (${ideaCount} starter reel ideas${refNote}). Review fields below and click Save Channel Stream.`;
+        }
+    } catch (err) {
+        if (statusEl) {
+            statusEl.style.color = '#ff7675';
+            statusEl.innerText = `❌ Qwen blueprint failed: ${err.message}`;
+        }
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = origBtn; }
+    }
+}
+
 async function saveChannel(e) {
     e.preventDefault();
     const editId = document.getElementById('channelEditId').value;
@@ -1528,6 +1676,15 @@ async function saveChannel(e) {
         delete extraMeta.music_track;
     }
     if (voiceName) extraMeta.voice_name = voiceName;
+    const channelAiPrompt = (document.getElementById('channelAiPrompt')?.value || '').trim();
+    if (channelAiPrompt) {
+        extraMeta.channel_prompt = channelAiPrompt;
+    } else {
+        delete extraMeta.channel_prompt;
+    }
+    if (Array.isArray(_pendingChannelStarterIdeas) && _pendingChannelStarterIdeas.length > 0) {
+        extraMeta.starter_reel_ideas = _pendingChannelStarterIdeas;
+    }
     const refSheets = {};
     for (const [role, suffix] of [['hero', 'Hero'], ['villain', 'Villain'], ['environment', 'Environment']]) {
         const imgPath = (document.getElementById(`channelSheetPath${suffix}`)?.value || '').trim();
@@ -3156,6 +3313,21 @@ async function deleteDramaSeries(id) {
     await loadSeriesView();
 }
 
+async function deleteAllDramaSeries() {
+    if (!confirm('Delete ALL Drama Series, episodes, character/location/prop sheets, and rendered videos? This cannot be undone.')) return;
+    try {
+        const res = await fetch(`${API_BASE}/series/`, { method: 'DELETE' });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        _activeSeriesId = null;
+        await loadSeriesView();
+    } catch (err) {
+        alert('Failed to delete all Drama Series: ' + err.message);
+    }
+}
+
 function _renderSeriesWorkspace() {
     const ws = document.getElementById('seriesWorkspace');
     if (!ws) return;
@@ -3548,3 +3720,346 @@ async function runDramaEpisodeE2E(seriesId, epNum) {
 }
 
 
+
+
+// ==================== QWEN DASHBOARD RUNTIME MONITOR ====================
+
+let _qwenMonitorTimer = null;
+
+function _renderQwenMonitorSnapshot(data) {
+    if (!data) return;
+    const gpuBadge = document.getElementById('qwenMonitorGpuBadge');
+    const comfyBadge = document.getElementById('qwenMonitorComfyBadge');
+    const jobsBadge = document.getElementById('qwenMonitorJobsBadge');
+    const pill = document.getElementById('qwenMonitorStatusPill');
+    const dashPill = document.getElementById('qwenDashStatusPill');
+    const dashText = document.getElementById('qwenDashSummaryText');
+    const alertsEl = document.getElementById('qwenMonitorAlerts');
+    const ctxPanel = document.getElementById('qwenAgentContextPanel');
+
+    const gpu = data.gpu || {};
+    const temp = gpu.temperature_c != null ? `${gpu.temperature_c}°C` : '--';
+    const pwr = gpu.power_draw_w != null ? `${Math.round(gpu.power_draw_w)}/${Math.round(gpu.power_limit_w || 0)}W` : '--';
+    const vram = (gpu.vram_used_mb != null && gpu.vram_total_mb)
+        ? `${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_total_mb / 1024).toFixed(0)}GB`
+        : '--';
+    const gpuLabel = `${gpu.name ? gpu.name.replace('NVIDIA GeForce ', '') : 'GPU'} · ${temp} · ${pwr} · VRAM ${vram}`;
+    if (gpuBadge) gpuBadge.textContent = gpuLabel;
+
+    const comfy = data.comfyui || {};
+    if (comfyBadge) {
+        comfyBadge.textContent = comfy.online
+            ? `ComfyUI: Online (${comfy.queue_running || 0} run / ${comfy.queue_pending || 0} queued)`
+            : 'ComfyUI: Offline';
+        comfyBadge.style.color = comfy.online ? '#00b894' : '#b2bec3';
+    }
+
+    const activeJobs = data.active_jobs || [];
+    if (jobsBadge) {
+        jobsBadge.textContent = `Jobs: ${activeJobs.length} active`;
+        jobsBadge.style.color = activeJobs.length > 0 ? '#fdcb6e' : '#b2bec3';
+    }
+    if (dashText) {
+        dashText.textContent = `${gpuLabel} · ${activeJobs.length} active job(s)`;
+    }
+
+    const alerts = data.alerts || [];
+    const hasCritical = alerts.some(a => a.level === 'critical');
+    const hasWarn = alerts.some(a => a.level === 'warning');
+    const applyPillStyle = (el) => {
+        if (!el) return;
+        if (hasCritical) {
+            el.textContent = 'Attention Needed';
+            el.style.background = 'rgba(214, 48, 49, 0.2)';
+            el.style.color = '#ff7675';
+            el.style.borderColor = 'rgba(255, 118, 117, 0.4)';
+        } else if (hasWarn) {
+            el.textContent = 'Warning';
+            el.style.background = 'rgba(253, 203, 110, 0.18)';
+            el.style.color = '#fdcb6e';
+            el.style.borderColor = 'rgba(253, 203, 110, 0.4)';
+        } else if (activeJobs.length > 0) {
+            el.textContent = 'Rendering';
+            el.style.background = 'rgba(108, 92, 231, 0.22)';
+            el.style.color = '#a29bfe';
+            el.style.borderColor = 'rgba(162, 155, 254, 0.45)';
+        } else {
+            el.textContent = 'Nominal';
+            el.style.background = 'rgba(0, 184, 148, 0.18)';
+            el.style.color = '#00b894';
+            el.style.borderColor = 'rgba(0, 184, 148, 0.35)';
+        }
+    };
+    applyPillStyle(pill);
+    applyPillStyle(dashPill);
+
+    if (alertsEl) {
+        alertsEl.innerHTML = alerts.map(a => {
+            const color = a.level === 'critical' ? '#ff7675' : (a.level === 'warning' ? '#fdcb6e' : '#00b894');
+            const bg = a.level === 'critical' ? 'rgba(214,48,49,0.12)' : (a.level === 'warning' ? 'rgba(253,203,110,0.10)' : 'rgba(0,184,148,0.08)');
+            const icon = a.level === 'critical' ? 'ri-error-warning-fill' : (a.level === 'warning' ? 'ri-alert-line' : 'ri-checkbox-circle-line');
+            return `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:${bg};color:${color};"><i class="${icon}"></i><span>${escapeHtml(a.message || '')}</span></div>`;
+        }).join('');
+    }
+
+    if (ctxPanel) {
+        const chHtml = (data.channels || []).map(c =>
+            `<div style="padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
+                <div style="color:#fff;font-weight:600;">${escapeHtml(c.handle || c.name)}</div>
+                <div>engine: <code>${escapeHtml(c.video_engine)}</code> · ${escapeHtml(c.content_type || '')}${c.has_reference_sheets ? ' · 🖼️ sheets' : ''}</div>
+            </div>`
+        ).join('') || '<div>No channels yet.</div>';
+
+        const runsHtml = (data.recent_runs || []).slice(0, 4).map(r => {
+            const stColor = r.status === 'failed' ? '#ff7675' : (r.status === 'completed' ? '#00b894' : '#fdcb6e');
+            return `<div style="padding:5px 8px;border-radius:8px;background:rgba(255,255,255,0.03);">
+                <span style="color:${stColor};font-weight:600;">[${escapeHtml(r.status)}]</span> ${escapeHtml(r.title || 'Untitled')}
+            </div>`;
+        }).join('') || '<div>No recent runs.</div>';
+
+        ctxPanel.innerHTML = `<div style="font-weight:600;color:#c7c2ff;">Channels</div>${chHtml}<div style="font-weight:600;color:#c7c2ff;margin-top:6px;">Recent Runs</div>${runsHtml}`;
+    }
+}
+
+async function refreshQwenRuntimeMonitor(manual = false) {
+    try {
+        const res = await fetch(`${API_BASE}/system/qwen-monitor`);
+        if (!res.ok) return;
+        const data = await res.json();
+        _renderQwenMonitorSnapshot(data);
+    } catch (err) {
+        if (manual) console.warn('Qwen runtime monitor refresh error:', err);
+    }
+}
+
+function _renderQwenMonitorChat(history) {
+    const log = document.getElementById('qwenMonitorChatLog');
+    if (!log) return;
+    if (!Array.isArray(history) || history.length === 0) {
+        log.innerHTML = '<div style="font-size: 12.5px; color: var(--text-muted);">Click <strong>+ Start new video (guided)</strong> or type a message — Qwen will ask whether it is for an existing or new channel, generate character/environment sheets via ComfyUI, and queue your scenes &amp; video.</div>';
+        return;
+    }
+    log.innerHTML = history.map((turn, idx) => {
+        const isUser = turn.role === 'user';
+        const actions = Array.isArray(turn.actions_taken) ? turn.actions_taken : [];
+        const previews = Array.isArray(turn.preview_images) ? turn.preview_images : [];
+        const audioPreviews = Array.isArray(turn.preview_audio) ? turn.preview_audio : [];
+        const quickReplies = (idx === history.length - 1 && Array.isArray(turn.quick_replies)) ? turn.quick_replies : [];
+        const actionPills = actions.map(a =>
+            `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(0,184,148,0.16);border:1px solid rgba(0,184,148,0.35);color:#55efc4;font-size:11px;"><i class="ri-flashlight-line"></i> ${escapeHtml(a.tool || 'action')}: ${escapeHtml(a.detail || '')}</span>`
+        ).join(' ');
+        const previewHtml = previews.map(p =>
+            `<div style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;margin-top:6px;"><img src="${escapeHtml(p.url || '')}" alt="${escapeHtml(p.role || 'sheet')}" style="width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.15);"><span style="font-size:10px;color:#b2bec3;">${escapeHtml(p.role || '')}</span></div>`
+        ).join(' ');
+        const audioHtml = audioPreviews.map(a =>
+            `<div style="margin-top:6px;"><audio controls src="${escapeHtml(a.url || '')}" style="height:30px;max-width:260px;"></audio></div>`
+        ).join(' ');
+        const quickHtml = quickReplies.map(qr => {
+            const safe = JSON.stringify(String(qr)).replace(/"/g, '&quot;');
+            return `<button type="button" onclick="quickAskQwenMonitor(${safe})" style="padding:4px 10px;border-radius:999px;border:1px solid rgba(162,155,254,0.4);background:rgba(162,155,254,0.14);color:#e0ddff;font-size:11px;cursor:pointer;">${escapeHtml(qr)}</button>`;
+        }).join(' ');
+        if (isUser) {
+            return `<div style="align-self:flex-end;max-width:82%;padding:8px 12px;border-radius:12px 12px 2px 12px;background:rgba(108,92,231,0.28);border:1px solid rgba(162,155,254,0.35);color:#fff;font-size:12.5px;line-height:1.45;white-space:pre-wrap;"><div>${escapeHtml(turn.content || '')}</div>${previewHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${previewHtml}</div>` : ''}${audioHtml}</div>`;
+        }
+        const speakText = JSON.stringify(String(turn.content || '')).replace(/"/g, '&quot;');
+        return `<div style="align-self:flex-start;max-width:88%;padding:9px 13px;border-radius:12px 12px 12px 2px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#e2e8f0;font-size:12.5px;line-height:1.5;white-space:pre-wrap;"><div><strong style="color:#a29bfe;">Qwen</strong> · ${escapeHtml(turn.content || '')} <button type="button" onclick="speakQwenText(${speakText})" title="Listen via local Kokoro TTS" style="margin-left:6px;padding:1px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:transparent;color:#a29bfe;font-size:11px;cursor:pointer;"><i class="ri-volume-up-line"></i></button></div>${actionPills ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${actionPills}</div>` : ''}${previewHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${previewHtml}</div>` : ''}${quickHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${quickHtml}</div>` : ''}</div>`;
+    }).join('');
+    log.scrollTop = log.scrollHeight;
+}
+
+async function loadQwenMonitorHistory() {
+    try {
+        const res = await fetch(`${API_BASE}/system/qwen-monitor/history`);
+        if (!res.ok) return;
+        const data = await res.json();
+        _renderQwenMonitorChat(data.history || []);
+    } catch (_) {}
+}
+
+async function clearQwenMonitorChat() {
+    try {
+        const res = await fetch(`${API_BASE}/system/qwen-monitor/history`, { method: 'DELETE' });
+        if (res.ok) {
+            _renderQwenMonitorChat([]);
+        }
+    } catch (_) {}
+}
+
+async function uploadQwenMonitorImages(fileList) {
+    if (!fileList || !fileList.length) return;
+    const roleEl = document.getElementById('qwenMonitorUploadRole');
+    const role = roleEl ? roleEl.value : 'hero';
+    const fileInput = document.getElementById('qwenMonitorFileInput');
+    const log = document.getElementById('qwenMonitorChatLog');
+
+    for (const file of Array.from(fileList)) {
+        try {
+            const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('Failed to read file'));
+                reader.readAsDataURL(file);
+            });
+            const res = await fetch(`${API_BASE}/system/qwen-monitor/upload`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    file_base64: dataUrl,
+                    filename: file.name,
+                    role,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            if (Array.isArray(data.history)) {
+                _renderQwenMonitorChat(data.history);
+            }
+        } catch (err) {
+            if (log) {
+                const errEl = document.createElement('div');
+                errEl.style.cssText = 'align-self:flex-start;padding:7px 11px;border-radius:10px;background:rgba(214,48,49,0.16);color:#ff7675;font-size:12px;';
+                errEl.textContent = `❌ Upload failed (${file.name}): ${err.message}`;
+                log.appendChild(errEl);
+                log.scrollTop = log.scrollHeight;
+            }
+        }
+    }
+    if (fileInput) fileInput.value = '';
+}
+
+let _qwenSpeechRec = null;
+function toggleQwenMic() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const btn = document.getElementById('qwenMonitorMicBtn');
+    const inp = document.getElementById('qwenMonitorQuestion');
+    if (!SpeechRecognition) {
+        alert('Voice input requires Chrome/Edge Web Speech API.');
+        return;
+    }
+    if (_qwenSpeechRec) {
+        _qwenSpeechRec.stop();
+        _qwenSpeechRec = null;
+        if (btn) btn.style.color = '';
+        return;
+    }
+    const rec = new SpeechRecognition();
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.onresult = (evt) => {
+        const transcript = evt.results?.[0]?.[0]?.transcript || '';
+        if (inp && transcript) {
+            inp.value = transcript;
+            askQwenRuntimeMonitor();
+        }
+    };
+    rec.onend = () => {
+        _qwenSpeechRec = null;
+        if (btn) btn.style.color = '';
+    };
+    _qwenSpeechRec = rec;
+    if (btn) btn.style.color = '#ff7675';
+    rec.start();
+}
+
+async function speakQwenText(text) {
+    try {
+        const res = await fetch(`${API_BASE}/system/qwen-monitor/tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, voice: 'af_heart' }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.url) {
+            const audio = new Audio(data.url);
+            audio.play().catch(() => {});
+        }
+    } catch (_) {}
+}
+
+function quickAskQwenMonitor(promptText) {
+    const inp = document.getElementById('qwenMonitorQuestion');
+    if (inp) inp.value = promptText;
+    askQwenRuntimeMonitor();
+}
+
+async function askQwenRuntimeMonitor() {
+    const inp = document.getElementById('qwenMonitorQuestion');
+    const btn = document.getElementById('qwenMonitorAskBtn');
+    const log = document.getElementById('qwenMonitorChatLog');
+    const autoApplyEl = document.getElementById('qwenMonitorAutoApply');
+    const question = (inp ? inp.value : '').trim();
+    if (!question) return;
+
+    if (inp) inp.value = '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line spin"></i> Thinking...';
+    }
+    if (log) {
+        const thinking = document.createElement('div');
+        thinking.id = 'qwenMonitorPendingBubble';
+        thinking.style.cssText = 'align-self:flex-start;padding:7px 11px;border-radius:10px;background:rgba(162,155,254,0.1);color:#c7c2ff;font-size:12px;';
+        thinking.textContent = `You: ${question}\nQwen is inspecting runtime & thinking...`;
+        log.appendChild(thinking);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE}/system/qwen-monitor/ask`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                question,
+                auto_apply: autoApplyEl ? !!autoApplyEl.checked : true,
+            }),
+        });
+        const rawText = await res.text();
+        let data = {};
+        try {
+            data = rawText ? JSON.parse(rawText) : {};
+        } catch (_) {
+            throw new Error(rawText || `HTTP ${res.status}`);
+        }
+        if (!res.ok) {
+            throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        if (data.snapshot) _renderQwenMonitorSnapshot(data.snapshot);
+        if (Array.isArray(data.history)) {
+            _renderQwenMonitorChat(data.history);
+        }
+        const applied = data.applied || {};
+        if ((applied.actions_taken || []).length) {
+            await refreshQwenRuntimeMonitor();
+            if (typeof fetchPipeline === 'function') fetchPipeline();
+        }
+    } catch (err) {
+        const pending = document.getElementById('qwenMonitorPendingBubble');
+        if (pending) pending.remove();
+        if (log) {
+            const errEl = document.createElement('div');
+            errEl.style.cssText = 'align-self:flex-start;padding:7px 11px;border-radius:10px;background:rgba(214,48,49,0.16);color:#ff7675;font-size:12px;';
+            errEl.textContent = `❌ Qwen error: ${err.message}`;
+            log.appendChild(errEl);
+            log.scrollTop = log.scrollHeight;
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ri-send-plane-2-fill"></i> Send';
+        }
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    refreshQwenRuntimeMonitor();
+    loadQwenMonitorHistory();
+    if (_qwenMonitorTimer) clearInterval(_qwenMonitorTimer);
+    _qwenMonitorTimer = setInterval(() => {
+        const dash = document.getElementById('view-dashboard');
+        const qwenView = document.getElementById('view-qwen');
+        if ((dash && dash.style.display !== 'none') || (qwenView && qwenView.style.display !== 'none')) {
+            refreshQwenRuntimeMonitor();
+        }
+    }, 12000);
+});

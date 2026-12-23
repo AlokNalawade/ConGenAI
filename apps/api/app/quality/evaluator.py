@@ -155,6 +155,8 @@ async def _evaluate_story_quality(
         }
         if not is_non_spoken:
             entry["narration"] = scene.narration
+        if getattr(scene, "sound_effect", None):
+            entry["sound_effect"] = scene.sound_effect
         scenes.append(entry)
 
     script_text = None
@@ -185,11 +187,14 @@ async def _evaluate_story_quality(
     )
 
     prompt = (
-        "You are a senior short-form video story editor. Evaluate storytelling quality cleanly. "
+        "You are a senior short-form reel director & audio-visual editor. Evaluate the video and audio together as a directed reel. "
         "Score each dimension from 0 to 100: hook_strength, narrative_arc, scene_progression, payoff. "
-        "A strong sequence has a clear opening, purposeful visual progression, and an intentional ending; every scene "
-        "must advance or deliberately reinforce the central idea. Penalize unrelated beats, abrupt logic jumps, "
-        "and unsupported claims. Be specific and identify scene numbers in feedback. "
+        "A strong reel has an immediate 0-3s hook, purposeful visual progression, and a sharp payoff; every beat "
+        "must advance or heighten the central idea. Penalize: (1) redundant narration that mechanically describes what "
+        "viewers can already see on screen, (2) unrelated filler beats or abrupt logic jumps, (3) absurd/mismatched props "
+        "or sound cues that do not belong to the scene, and (4) awkward pacing or missing payoff. "
+        "Do NOT penalize silent/reaction beats (empty narration) when facial expressions, action, or sound cues carry the beat. "
+        "Be specific and identify scene numbers in feedback. "
         + mode_rules +
         "Do not assume a music track's beat sync from text alone; only assess whether scene durations/transitions suggest coherent pacing. "
         "Return ONLY JSON with keys: story_score, hook_strength, "

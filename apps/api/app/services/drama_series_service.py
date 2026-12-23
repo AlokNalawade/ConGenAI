@@ -307,6 +307,14 @@ class DramaSeriesService:
             {"name": c.get("name"), "role": c.get("role"), "appearance": c.get("appearance")}
             for c in (story_bible.get("characters") or [])
         ]
+        from app.services.studio_rules_service import get_studio_rules
+        studio_rules = get_studio_rules()
+        custom_rule_lines = []
+        if studio_rules.get("visual_style_directive"):
+            custom_rule_lines.append(f"GLOBAL VISUAL STYLE DIRECTIVE: {studio_rules['visual_style_directive']}")
+        if studio_rules.get("dialogue_tone_directive"):
+            custom_rule_lines.append(f"GLOBAL DIALOGUE TONE DIRECTIVE: {studio_rules['dialogue_tone_directive']}")
+        custom_rules_block = ("\n" + "\n".join(custom_rule_lines) + "\n") if custom_rule_lines else ""
         system_prompt = (
             "You are the Director & Scene Architect for a dramatic short-form series episode rendered in ComfyUI MiniMax H3. "
             "Break the episode into consecutive 5-6 second shots with crisp spoken dialogues, clear visual action, "
@@ -319,11 +327,13 @@ class DramaSeriesService:
             "- Every scene with a speaking character MUST specify exact gaze/facing: for solo shots use 'facing slightly off-camera left/right, eyes locked intensely on the unseen listener' (or 'looking directly into the lens'); for two-shots use 'facing each other, locked in tense eye contact'.\n"
             "- In shot-reverse-shot dialogue across consecutive scenes, alternate eyelines (Scene N looks frame-right, Scene N+1 looks frame-left).\n"
             "- NEVER write vague pointing gestures ('points', 'gestures vaguely'). Keep hands on a prop, coat lapel, sword hilt, or reaching directly toward the other character in frame.\n"
-            "HIGH-STAKES DRAMATIC DIALOGUE RULES:\n"
-            "- Every 'dialogue_line' (6-12 words) MUST deliver subtext, conflict, an ultimatum, a secret, a threat, or a confession.\n"
+            "HIGH-STAKES DRAMATIC DIALOGUE & SILENCE RULES:\n"
+            "- Only give a scene a 'dialogue_line' (4-12 words) when spoken words sharpen conflict, subtext, an ultimatum, a secret, or a confession.\n"
+            "- Use 'dialogue_line': \"\" (empty string) for silent reaction, glance, reveal, or physical tension beats where silence/expression is stronger than talking.\n"
             "- STRICTLY FORBIDDEN: casual small talk, greetings, or filler ('Hey', 'How are you?', 'Wait, what?', 'Let\\'s go', 'Are you okay?').\n"
             "- BAD (casual): 'Hey, why did you come here tonight?' -> GOOD: 'You burned the ledger, and you still expect mercy?'\n"
             "- BAD (casual): 'I didn\\'t mean to do that.' -> GOOD: 'Say one more word, and the whole city learns your name.'\n"
+            f"{custom_rules_block}"
             "Return ONLY JSON:\n"
             "{\n"
             '  "locations": [{"name": "Location Name", "description": "Visual details", "prompt": "Empty atmospheric location background prompt matching style_theme, NO characters, NO text"}],\n'
@@ -507,9 +517,12 @@ class DramaSeriesService:
         scene_numbers: Optional[List[int]] = None,
         on_scene_complete: Optional[Any] = None,
     ) -> Dict[str, Any]:
+        from app.services.studio_rules_service import get_studio_rules
+        studio_rules = get_studio_rules()
         comfy_path = (series_cfg.get("comfyui_path") or "").strip() or "http://127.0.0.1:8188"
         raw_cooldown = series_cfg.get("cooldown_seconds")
-        cooldown = max(0, int(90 if raw_cooldown is None else raw_cooldown))
+        default_cd = int(studio_rules.get("drama_scene_cooldown_seconds") or 90)
+        cooldown = max(0, int(default_cd if raw_cooldown is None else raw_cooldown))
         enable_tts = bool(series_cfg.get("enable_tts", True))
         enable_subtitles = bool(series_cfg.get("enable_subtitles", True))
 
@@ -529,6 +542,12 @@ class DramaSeriesService:
             _norm_key(str(c.get("name") or "")): str(c.get("voice_profile") or "").strip()
             for c in (story_bible.get("characters") or [])
         }
+        char_appearance_map = {
+            _norm_key(str(c.get("name") or "")): str(c.get("appearance") or "").strip()
+            for c in (story_bible.get("characters") or [])
+            if str(c.get("appearance") or "").strip()
+        }
+        style_theme_str = str(series_cfg.get("style_theme") or "").strip()
         loc_map = {
             _norm_key(str(l.get("name") or "")): str(l.get("image_path") or "").strip()
             for l in (episode_data.get("locations_json") or [])
@@ -551,6 +570,9 @@ class DramaSeriesService:
         vid_svc = VideoService()
 
         rendered_count = 0
+        prev_scene_last_frame: Optional[str] = None
+        prev_loc_key: str = ""
+        prev_char_key: str = ""
         for idx, sc in enumerate(scenes):
             sc_num = int(sc.get("scene_number") or (idx + 1))
             if target_set is not None and sc_num not in target_set:
@@ -597,13 +619,29 @@ class DramaSeriesService:
                 sc["seed"] = seed
 
             base_prompt = str(sc.get("visual_prompt") or sc.get("action") or "cinematic drama scene").strip()
+            dialogue_line = str(sc.get("dialogue_line") or "").strip()
+            speaker_name = str(sc.get("dialogue_speaker") or "").strip()
+            speaker_norm = _norm_key(speaker_name)
+            locked_appearances: List[str] = []
+            if speaker_norm and speaker_norm in char_appearance_map:
+                locked_appearances.append(char_appearance_map[speaker_norm])
+            for cname in scene_char_names:
+                app_txt = char_appearance_map.get(_norm_key(cname))
+                if app_txt and app_txt not in locked_appearances and len(locked_appearances) < 2:
+                    locked_appearances.append(app_txt)
+            identity_prefix = ""
+            if locked_appearances:
+                identity_prefix = f"Character identity lock ({style_theme_str or 'drama'}): {'; '.join(locked_appearances)}. "
+            elif style_theme_str:
+                identity_prefix = f"Style & cast lock ({style_theme_str}). "
+            extra_style = str(studio_rules.get("visual_style_directive") or "").strip()
+            extra_style_prefix = f"{extra_style}. " if extra_style else ""
             anti_hallucination_guard = (
-                f"{base_prompt}. ONLY the specified subject(s) in frame, empty background behind them, "
+                f"{identity_prefix}{extra_style_prefix}{base_prompt}. Preserve exact facial features, ethnicity, hair, and outfit from the reference image. "
+                "ONLY the specified subject(s) in frame, empty background behind them, "
                 "focused eyeline toward listener or camera, no aimless pointing at empty space, "
                 "no extra background people, no duplicate characters, clean natural anatomy"
             )
-            dialogue_line = str(sc.get("dialogue_line") or "").strip()
-            speaker_name = str(sc.get("dialogue_speaker") or "").strip()
             dialogue_emotion = str(sc.get("dialogue_emotion") or "auto").strip().lower() or "auto"
             voice_profile = char_voice_map.get(_norm_key(speaker_name), "")
             is_female = any(k in voice_profile.lower() for k in ("female", "woman", "girl")) or any(
@@ -619,30 +657,147 @@ class DramaSeriesService:
                 voice_desc = "a deeply emotional young woman's expressive voice" if is_female else "a deep, emotional young man's voice"
 
             from app.services.visual_dna_service import VisualDNAService
+            # Single authoritative speech source: suppress H3 spoken dialogue whenever Kokoro TTS is enabled
             h3_prompt = VisualDNAService.append_minimax_audio_line(
                 anti_hallucination_guard,
                 dialogue_line=dialogue_line,
                 voice_desc=voice_desc,
-                allow_spoken=bool(dialogue_line),
+                allow_spoken=bool(dialogue_line and not enable_tts),
             )
             dur = min(6.0, max(4.0, float(sc.get("duration") or 5.5)))
 
-            await log_manager.broadcast(
-                f"🎬 [DramaRender] Rendering Scene {sc_num}/{len(scenes)} in ComfyUI ({len(refs)} reference sheets)...",
-                agent="ComfyUIVideo",
-            )
+            # Generate Kokoro TTS audio first so WanInfiniteTalkToVideo can sync lips directly to it
+            audio_path = None
+            if enable_tts and tts is not None and dialogue_line:
+                tts_voice = voice_profile or ("female" if is_female else "male")
+                audio_path = await tts.generate_voice(dialogue_line, voice=tts_voice, emotion=dialogue_emotion)
+                sc["audio_path"] = audio_path
+
+            cur_loc_key = _norm_key(str(sc.get("location_name") or ""))
+            cur_char_key = speaker_norm or (_norm_key(scene_char_names[0]) if scene_char_names else "")
             is_last_scene = (idx == len(scenes) - 1)
-            res = await comfy.generate_video(
-                prompt=h3_prompt,
-                negative_prompt="cartoon, CGI game look, plastic skin, airbrushed, oversaturated, deformed hands, extra fingers, morphing face, duplicate people, extra background people, text, watermark, subtitles",
-                width=544,
-                height=960,
-                duration=dur,
-                seed=seed,
-                reference_images=refs or None,
-                comfyui_path=comfy_path,
-                free_after=is_last_scene,
+            extra_neg = str(studio_rules.get("negative_prompt_extra") or "").strip()
+            neg_vid = (
+                "cartoon, CGI game look, plastic skin, airbrushed, oversaturated, deformed hands, "
+                "extra fingers, morphing face, duplicate people, extra background people, text, watermark, subtitles"
+                + (f", {extra_neg}" if extra_neg else "")
             )
+
+            # 1. Identity-locked Keyframe (last-frame continuation or Flux Kontext)
+            keyframe_path: Optional[str] = None
+            if not os.getenv("TESTING"):
+                if (
+                    prev_scene_last_frame
+                    and os.path.isfile(prev_scene_last_frame)
+                    and target_set is None
+                    and cur_loc_key == prev_loc_key
+                    and cur_char_key == prev_char_key
+                ):
+                    keyframe_path = prev_scene_last_frame
+                    await log_manager.broadcast(
+                        f"🔗 [DramaContinuity] Chaining Scene {sc_num} from previous shot's final frame.",
+                        agent="ComfyUIVideo",
+                    )
+                elif refs and bool(studio_rules.get("prefer_flux_kontext_keyframes", True)):
+                    try:
+                        # Pass only primary character sheet to Flux Kontext so the face isn't shrunk by side-by-side stitching
+                        char_only_refs = [r for r in refs if r != loc_p][:1] or refs[:1]
+                        kf_res = await comfy.generate_kontext_keyframe(
+                            prompt=f"Keep the exact same person (face, ethnicity, hair, outfit) from the reference image. {anti_hallucination_guard}",
+                            reference_images=char_only_refs,
+                            width=544,
+                            height=960,
+                            seed=seed,
+                            comfyui_path=comfy_path,
+                            free_after=False,
+                        )
+                        if kf_res and os.path.isfile(str(kf_res.get("path") or "")):
+                            keyframe_path = kf_res["path"]
+                            sc["keyframe_path"] = keyframe_path
+                            await log_manager.broadcast(
+                                f"🎨 [DramaKontext] Identity-locked keyframe ready for Scene {sc_num}.",
+                                agent="ImageAgent",
+                            )
+                            await comfy.free_vram(comfy_path)
+                            await log_manager.broadcast(
+                                f"❄️ [DramaSeries] Cooling GPU for 30s after Flux Kontext keyframe before Scene {sc_num} video...",
+                                agent="DramaRender",
+                            )
+                            await asyncio.sleep(30)
+                    except Exception as kf_exc:
+                        logger.debug("Flux Kontext keyframe skipped for Scene %s (%s)", sc_num, kf_exc)
+
+            # 2. Best available local video engine: InfiniteTalk (opt-in dialogue) -> H3 I2V (keyframe) -> H3 Ref2V
+            from app.core.config import settings as _drama_settings
+            res: Optional[Dict[str, Any]] = None
+            if (
+                (getattr(_drama_settings, "ENABLE_WAN_INFINITETALK", False) or bool(studio_rules.get("enable_wan_infinitetalk", False)))
+                and not os.getenv("TESTING")
+                and dialogue_line
+                and audio_path
+                and keyframe_path
+                and len(scene_char_names) <= 1
+            ):
+                try:
+                    await log_manager.broadcast(
+                        f"👄 [DramaInfiniteTalk] Rendering audio-synced Scene {sc_num}/{len(scenes)}...",
+                        agent="ComfyUIVideo",
+                    )
+                    res = await comfy.generate_infinitetalk_video(
+                        prompt=anti_hallucination_guard,
+                        image_path=keyframe_path,
+                        audio_path=audio_path,
+                        negative_prompt=neg_vid,
+                        width=544,
+                        height=960,
+                        duration=dur,
+                        seed=seed,
+                        comfyui_path=comfy_path,
+                        free_after=is_last_scene,
+                    )
+                except Exception as inf_exc:
+                    logger.debug("Wan InfiniteTalk fallback to MiniMax H3 for Scene %s (%s)", sc_num, inf_exc)
+                    res = None
+                    await comfy.free_vram(comfy_path)
+                    await log_manager.broadcast(
+                        f"❄️ [DramaSeries] Cooling GPU for 30s before MiniMax H3 fallback for Scene {sc_num}...",
+                        agent="DramaRender",
+                    )
+                    await asyncio.sleep(30)
+
+            if res is None and keyframe_path and not os.getenv("TESTING"):
+                await log_manager.broadcast(
+                    f"🎬 [DramaRender] Animating locked keyframe for Scene {sc_num}/{len(scenes)} (MiniMax H3 FL2VA)...",
+                    agent="ComfyUIVideo",
+                )
+                res = await comfy.generate_video(
+                    prompt=h3_prompt,
+                    negative_prompt=neg_vid,
+                    width=544,
+                    height=960,
+                    duration=dur,
+                    seed=seed,
+                    image_path=keyframe_path,
+                    comfyui_path=comfy_path,
+                    free_after=is_last_scene,
+                )
+
+            if res is None:
+                await log_manager.broadcast(
+                    f"🎬 [DramaRender] Rendering Scene {sc_num}/{len(scenes)} in ComfyUI ({len(refs)} reference sheets)...",
+                    agent="ComfyUIVideo",
+                )
+                res = await comfy.generate_video(
+                    prompt=h3_prompt,
+                    negative_prompt=neg_vid,
+                    width=544,
+                    height=960,
+                    duration=dur,
+                    seed=seed,
+                    reference_images=refs or None,
+                    comfyui_path=comfy_path,
+                    free_after=is_last_scene,
+                )
             clip_path = res["path"]
 
             # Local Vision QA check to catch hallucinated/duplicate scenes with 1 auto-retry
@@ -651,11 +806,20 @@ class DramaSeriesService:
                 try:
                     from app.services.rendered_scene_review import RenderedSceneReviewService
                     reviewer = RenderedSceneReviewService()
+                    char_appearances = "; ".join(
+                        f"{c.get('name')}: {c.get('appearance')}"
+                        for c in (story_bible.get("characters") or [])
+                        if _norm_key(str(c.get("name") or "")) in {_norm_key(x) for x in scene_char_names}
+                    )
+                    audit_prompt = (
+                        f"{base_prompt}. Characters: {char_appearances or ', '.join(scene_char_names)}. "
+                        f"Location: {sc.get('location_name') or ''}. Props: {', '.join(sc.get('props') or [])}."
+                    )
                     rev = await reviewer.review_clip(
                         video_path=clip_path,
                         scene_number=sc_num,
                         narration=dialogue_line,
-                        visual_prompt=base_prompt,
+                        visual_prompt=audit_prompt,
                         topic=str(story_bible.get("title") or ""),
                     )
                     if not rev.get("passed"):
@@ -685,11 +849,10 @@ class DramaSeriesService:
                 except Exception as qa_exc:
                     logger.warning("Drama scene %s QA skipped (%s)", sc_num, qa_exc)
 
-            audio_path = None
-            if enable_tts and tts is not None and dialogue_line:
-                tts_voice = voice_profile or ("female" if is_female else "male")
-                audio_path = await tts.generate_voice(dialogue_line, voice=tts_voice, emotion=dialogue_emotion)
-                sc["audio_path"] = audio_path
+            if not os.getenv("TESTING"):
+                prev_scene_last_frame = ComfyUIService.extract_last_frame(clip_path)
+                prev_loc_key = cur_loc_key
+                prev_char_key = cur_char_key
 
             overlay_text = dialogue_line if (enable_subtitles and dialogue_line) else None
 
@@ -773,6 +936,27 @@ class DramaSeriesService:
                     bgm_path,
                     has_voice=bool(series_cfg.get("enable_tts", True)),
                 )
+
+        from app.core.config import settings as _app_settings
+        if getattr(_app_settings, "ENABLE_RENDERED_SCENE_REVIEW", False) and not os.getenv("TESTING"):
+            try:
+                from app.services.final_story_audit import FinalStoryAuditService
+                audit_svc = FinalStoryAuditService()
+                story_summary = " | ".join(
+                    f"S{s.get('scene_number')}: {s.get('action') or s.get('visual_prompt') or ''}"
+                    for s in scenes
+                )
+                audit = await audit_svc.audit_final_video(
+                    video_path=final_path,
+                    topic=str(episode_data.get("title") or series_cfg.get("title") or "Drama Episode"),
+                    story_summary=story_summary,
+                )
+                await log_manager.broadcast(
+                    f"🧐 [DramaAudit] Episode visual/story audit: {audit.get('summary', 'checked')} (score={audit.get('score', 'n/a')})",
+                    agent="FinalStoryAudit",
+                )
+            except Exception as audit_exc:
+                logger.warning("Drama final story audit skipped (%s)", audit_exc)
 
         await log_manager.broadcast(
             f"🏁 [DramaAssembly] Episode ready: {os.path.basename(final_path)}",

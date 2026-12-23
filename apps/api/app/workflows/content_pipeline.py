@@ -764,6 +764,20 @@ class ContentPipeline:
             if not has_strategy:
                 await self._run_strategy_step(ctx, db)
 
+            # STEP 3 & 4: SHORT-FORM REEL DIRECTOR (or fallback Script + Scene agents)
+            use_reel_director = (
+                getattr(settings, "ENABLE_REEL_DIRECTOR", True)
+                and str(ctx.platform or "").lower() in {"reels", "shorts", "tiktok"}
+                and (ctx.target_duration or 20) <= 50
+                and ctx.reel_format != "quote_reel"
+                and not os.getenv("TESTING")
+            )
+            if use_reel_director and not has_script and not has_scenes:
+                await ensure_not_cancelled(str(content_id), db, run_id)
+                await self._run_reel_director_step(ctx, db)
+                has_script = True
+                has_scenes = True
+
             # STEP 3: SCRIPT
             await ensure_not_cancelled(str(content_id), db, run_id)
             if not has_script:
@@ -1132,6 +1146,122 @@ class ContentPipeline:
         await db.commit()
 
     @retry_async(max_attempts=2, delay=1.0)
+    async def _run_reel_director_step(self, ctx: WorkflowContext, db: AsyncSession):
+        """Unified short-form ReelDirectorAgent pass replacing mechanical word-per-scene splitting."""
+        from app.agents.reel_director import ReelDirectorAgent
+        from app.services.editorial_memory import EditorialMemoryService
+        from app.services.visual_dna_service import VisualDNAService
+        from sqlalchemy.orm.attributes import flag_modified
+
+        await update_workflow_state(db, ctx.content_id, WorkflowState.SCRIPT, pipeline_run_id=ctx.pipeline_run_id)
+        await self._update_job_progress(db, ctx, 20, "REEL_DIRECTOR")
+
+        model_name = self.model_router.route("scene", ctx.model_overrides)
+        await self.model_manager.ensure_loaded(model_name)
+        director = ReelDirectorAgent(model=model_name)
+
+        requested_style = ctx.strategy_dna.get("visual_style_pack") if isinstance(ctx.strategy_dna, dict) else None
+        resolved_style = VisualDNAService.choose_style_pack(
+            ctx.title,
+            requested_pack=requested_style,
+            description=ctx.description,
+            reel_format=ctx.reel_format,
+        )
+        editorial_guidelines = EditorialMemoryService.get_instance().get_editorial_guidelines()
+        channel_ctx = {
+            "channel_name": ctx.channel_name,
+            "brand_handle": ctx.brand_handle,
+            "reference_sheets": {
+                k: (v.get("description") or "attached")
+                for k, v in (ctx.reference_sheets or {}).items()
+                if isinstance(v, dict)
+            },
+            "channel_prompt": (ctx.strategy_dna or {}).get("channel_prompt"),
+        }
+
+        async with self.semaphores.llm:
+            async with AgentTracker(
+                db,
+                ctx.content_id,
+                "REEL_DIRECTOR",
+                "ReelDirectorAgent",
+                provider=compute_config.llm.provider,
+                model=model_name,
+                pipeline_run_id=ctx.pipeline_run_id,
+            ):
+                plan = await director.direct_reel(
+                    topic=ctx.title,
+                    description=ctx.description,
+                    platform=ctx.platform,
+                    content_type=getattr(ctx, "content_type", None) or (ctx.strategy_dna or {}).get("content_type") or "Comedy",
+                    target_duration=ctx.target_duration or 20,
+                    channel_context=channel_ctx,
+                    visual_style=resolved_style,
+                    editorial_guidelines=editorial_guidelines,
+                )
+
+        script_res, scene_plan, directions = ReelDirectorAgent.to_script_and_scene_plan(
+            plan, visual_style=resolved_style
+        )
+        scene_plan.validate_consistency(target_duration=ctx.target_duration)
+
+        ctx.script = script_res
+        ctx.scene_plan = scene_plan
+        ctx.scene_directions = directions
+        ctx.reel_direction = {
+            "concept_hook": plan.concept_hook,
+            "emotional_payoff": plan.emotional_payoff,
+            "music_mood": plan.music_mood,
+        }
+
+        await log_manager.broadcast(
+            f"🎬 [ReelDirector] Hook: '{plan.concept_hook}' | {len(scene_plan.scenes)} beats | "
+            f"spoken={sum(1 for d in directions.values() if d.get('speech_type') != 'none')}, "
+            f"silent={sum(1 for d in directions.values() if d.get('speech_type') == 'none')}",
+            agent="ReelDirectorAgent",
+        )
+
+        db_script = DBScript(
+            content_id=ctx.content_id,
+            pipeline_run_id=ctx.pipeline_run_id,
+            hook=script_res.hook,
+            body=script_res.body,
+            cta=script_res.cta,
+            estimated_duration=script_res.estimated_duration,
+            word_count=script_res.word_count,
+        )
+        db.add(db_script)
+
+        for sc in scene_plan.scenes:
+            db.add(
+                DBScene(
+                    content_id=ctx.content_id,
+                    pipeline_run_id=ctx.pipeline_run_id,
+                    scene_number=sc.scene_number,
+                    duration=sc.duration,
+                    narration=sc.narration,
+                    visual_description=sc.visual_description,
+                    visual_prompt=sc.visual_prompt,
+                    onscreen_text=sc.onscreen_text,
+                    transition=sc.transition,
+                    sound_effect=sc.sound_effect,
+                    status="completed",
+                )
+            )
+
+        db_content = await db.get(DBContent, ctx.content_id)
+        if isinstance(db_content, DBContent):
+            meta = dict(db_content.metadata_json or {})
+            meta["story_arc"] = scene_plan.story_arc
+            meta["continuity_anchor"] = scene_plan.continuity_anchor
+            meta["scene_directions"] = {str(k): v for k, v in directions.items()}
+            meta["reel_direction"] = ctx.reel_direction
+            db_content.metadata_json = meta
+            flag_modified(db_content, "metadata_json")
+
+        await update_workflow_state(db, ctx.content_id, WorkflowState.SCENES, pipeline_run_id=ctx.pipeline_run_id)
+        await db.commit()
+
     async def _run_script_step(self, ctx: WorkflowContext, db: AsyncSession):
         await update_workflow_state(db, ctx.content_id, WorkflowState.SCRIPT)
         ctx.current_state = WorkflowState.SCRIPT
@@ -1494,8 +1624,12 @@ class ContentPipeline:
                             except Exception:
                                 pass
             
-            # Check existing audio asset (only when voice narration is enabled)
-            if not ctx.enable_voice:
+            # Check existing audio asset (only when voice narration is enabled and beat has spoken content)
+            sc_dir = (ctx.scene_directions or {}).get(scene_num) or {}
+            is_silent_beat = sc_dir.get("speech_type") == "none" or (
+                bool(ctx.scene_directions) and not (narration or "").strip()
+            )
+            if not ctx.enable_voice or is_silent_beat:
                 audio_path = None
                 actual_duration = scene_dur
                 return scene_num, scene_db_id, prompt, img_path, img_provider, img_model, audio_path, actual_duration, existing_img is not None, False
@@ -1508,16 +1642,38 @@ class ContentPipeline:
                 async with self.semaphores.tts:
                     async with AgentTracker(db, ctx.content_id, "ASSETS_VOICE", "VoiceAgent", provider=compute_config.tts.provider, model=compute_config.tts.model, pipeline_run_id=ctx.pipeline_run_id):
                         import re as _re
-                        clean_narration = _re.sub(r"\[[^\]]{1,40}\]", "", narration or "").strip() or ctx.title
-                        if _is_verbose_dev_logs():
-                            await log_manager.broadcast(
-                                f"🗣️ Scene {scene_num} TTS prompt: {clean_narration}",
-                                agent="VoiceAgent",
-                            )
-                        if ctx.voice_name:
-                            audio_path = await voice_agent.generate_voice(text=clean_narration, voice=ctx.voice_name)
+                        raw_narration = (narration or "").strip()
+                        inferred_voice = ctx.voice_name
+                        if not inferred_voice:
+                            dir_speaker = str(sc_dir.get("speaker") or "").lower()
+                            if dir_speaker == "she" or _re.match(r"^\s*(?:\[(?:she|her|woman|girl|female)[^\]]*\]|(?:she|her|woman|girl|female)\s*:)", raw_narration, _re.IGNORECASE):
+                                inferred_voice = "af_heart"
+                            elif dir_speaker == "he" or _re.match(r"^\s*(?:\[(?:he|him|man|boy|male)[^\]]*\]|(?:he|him|man|boy|male)\s*:)", raw_narration, _re.IGNORECASE):
+                                inferred_voice = "am_michael"
+                        clean_narration = _re.sub(
+                            r"^\s*(?:she|her|he|him|woman|man|girl|boy|female|male)\s*:\s*",
+                            "",
+                            _re.sub(r"\[[^\]]{1,40}\]", "", raw_narration),
+                            flags=_re.IGNORECASE,
+                        ).strip()
+                        if not clean_narration:
+                            audio_path = None
                         else:
-                            audio_path = await voice_agent.generate_voice(text=clean_narration)
+                            delivery = str(sc_dir.get("delivery") or "auto")
+                            pause_pre = int(sc_dir.get("pause_before_ms") or 0)
+                            pause_post = int(sc_dir.get("pause_after_ms") or 0)
+                            if _is_verbose_dev_logs():
+                                await log_manager.broadcast(
+                                    f"🗣️ Scene {scene_num} TTS ({inferred_voice or 'default'}, {delivery}): {clean_narration}",
+                                    agent="VoiceAgent",
+                                )
+                            audio_path = await voice_agent.generate_voice(
+                                text=clean_narration,
+                                voice=inferred_voice,
+                                emotion=delivery,
+                                pause_before_ms=pause_pre,
+                                pause_after_ms=pause_post,
+                            )
 
                 actual_duration = scene_dur
                 if audio_path and os.path.exists(audio_path):
@@ -2090,12 +2246,14 @@ class ContentPipeline:
                             if ctx.enable_sfx and not os.getenv("TESTING"):
                                 try:
                                     from app.services.audio_design_service import render_scene_sfx
-                                    scene_sfx_path = render_scene_sfx(
-                                        sound_effect=data.get("sound_effect") or "",
-                                        visual_prompt=data.get("visual_prompt") or raw_prompt,
-                                        duration=duration,
-                                        seed=scene_seed,
-                                    )
+                                    sc_sfx_cue = (data.get("sound_effect") or "").strip()
+                                    if sc_sfx_cue:
+                                        scene_sfx_path = render_scene_sfx(
+                                            sound_effect=sc_sfx_cue,
+                                            visual_prompt="",
+                                            duration=duration,
+                                            seed=scene_seed,
+                                        )
                                 except Exception:
                                     scene_sfx_path = None
 

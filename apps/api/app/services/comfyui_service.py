@@ -105,6 +105,69 @@ def _find_comfy_install_files(path_str: str) -> tuple[Optional[str], Optional[st
     return install_dir, main_py, python_exe
 
 
+def _is_loopback_host(host: Optional[str]) -> bool:
+    h = (host or "").strip().lower().strip("[]")
+    if h in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    try:
+        import ipaddress
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_comfyui_url(raw_url: str) -> str:
+    """Validate a ComfyUI HTTP(S) URL against SSRF and ALLOW_EXTERNAL_GENERATION."""
+    import ipaddress
+
+    parsed = urlparse((raw_url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"Invalid ComfyUI URL: {raw_url}")
+    if parsed.username or parsed.password:
+        raise ValueError("ComfyUI URL must not contain embedded credentials.")
+
+    host = parsed.hostname.strip().lower().strip("[]")
+    if host in {"metadata.google.internal", "0.0.0.0"}:
+        raise PermissionError(f"Blocked ComfyUI destination host: {host}")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            raise PermissionError(f"Blocked ComfyUI destination IP: {host}")
+    except ValueError:
+        pass
+
+    if not _is_loopback_host(host) and not getattr(settings, "ALLOW_EXTERNAL_GENERATION", False):
+        raise PermissionError(
+            f"Remote ComfyUI URL '{raw_url}' is blocked because ALLOW_EXTERNAL_GENERATION=False (loopback only)."
+        )
+    return raw_url.rstrip("/")
+
+
+def is_approved_comfyui_install_dir(install_dir: Optional[str]) -> bool:
+    """Return True only if install_dir is explicitly approved by server configuration."""
+    if not install_dir:
+        return False
+    norm_target = os.path.normcase(os.path.abspath(install_dir))
+    approved: List[str] = []
+    raw_roots = (getattr(settings, "APPROVED_COMFYUI_ROOTS", "") or os.getenv("APPROVED_COMFYUI_ROOTS", "")).strip()
+    if raw_roots:
+        for item in raw_roots.split(","):
+            item_s = item.strip()
+            if item_s:
+                approved.append(os.path.normcase(os.path.abspath(os.path.expanduser(item_s))))
+    env_comfy = (getattr(settings, "COMFYUI_PATH", "") or os.getenv("COMFYUI_PATH", "")).strip()
+    if env_comfy and not env_comfy.lower().startswith(("http://", "https://", "{")) and not env_comfy.lower().endswith(".json"):
+        approved.append(os.path.normcase(os.path.abspath(os.path.expanduser(env_comfy))))
+
+    for root in approved:
+        try:
+            if os.path.commonpath([norm_target, root]) == root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def resolve_comfyui_target(comfyui_path: Optional[str] = None) -> ComfyUITarget:
     """Resolve a Channel/Idea/env comfyui_path into a URL, workflow JSON, or local install target."""
     raw = (
@@ -119,7 +182,8 @@ def resolve_comfyui_target(comfyui_path: Optional[str] = None) -> ComfyUITarget:
 
     lowered = raw.lower()
     if lowered.startswith("http://") or lowered.startswith("https://"):
-        return ComfyUITarget(raw=raw, mode="url", base_url=raw.rstrip("/"), exists=True)
+        safe_url = validate_comfyui_url(raw)
+        return ComfyUITarget(raw=raw, mode="url", base_url=safe_url, exists=True)
 
     expanded = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
     if lowered.endswith(".json"):
@@ -157,8 +221,13 @@ def _extract_combo_choices(node_info: Dict[str, Any], field_name: str) -> List[s
     try:
         required = node_info.get("input", {}).get("required", {})
         field = required.get(field_name)
-        if isinstance(field, list) and field and isinstance(field[0], list):
-            return [str(x) for x in field[0] if x]
+        if isinstance(field, list) and field:
+            if isinstance(field[0], list):
+                return [str(x) for x in field[0] if x]
+            if field[0] == "COMBO" and len(field) > 1 and isinstance(field[1], dict):
+                opts = field[1].get("options")
+                if isinstance(opts, list):
+                    return [str(x) for x in opts if x]
     except Exception:
         pass
     return []
@@ -166,7 +235,23 @@ def _extract_combo_choices(node_info: Dict[str, Any], field_name: str) -> List[s
 
 async def inspect_comfyui_path(comfyui_path: Optional[str] = None) -> Dict[str, Any]:
     """Check whether a ComfyUI path/URL/workflow is valid, reachable, and what models exist."""
-    target = resolve_comfyui_target(comfyui_path)
+    try:
+        target = resolve_comfyui_target(comfyui_path)
+    except (PermissionError, ValueError) as exc:
+        return {
+            "configured": bool((comfyui_path or "").strip()),
+            "raw": (comfyui_path or "").strip(),
+            "mode": "blocked",
+            "base_url": _default_comfy_host(),
+            "path_exists": False,
+            "server_reachable": False,
+            "checkpoints": [],
+            "unets": [],
+            "supports_video": False,
+            "supports_minimax_h3": False,
+            "workflow_has_video_output": False,
+            "error": str(exc),
+        }
     info: Dict[str, Any] = {
         "configured": bool(target.raw),
         "raw": target.raw,
@@ -236,9 +321,16 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
         "single_clips": [],
         "vaes": [],
         "loras": [],
+        "model_patches": [],
+        "audio_encoders": [],
+        "clip_visions": [],
         "supports_video": False,
         "has_minimax_h3_node": False,
         "supports_minimax_h3": False,
+        "has_flux_kontext_node": False,
+        "supports_flux_kontext": False,
+        "has_wan_infinitetalk_node": False,
+        "supports_wan_infinitetalk": False,
     }
     try:
         ckpt_r = await client.get(f"{base_url}/object_info/CheckpointLoaderSimple")
@@ -297,6 +389,39 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
             caps["has_minimax_h3_ref_node"] = True
     except Exception:
         pass
+    try:
+        mp_r = await client.get(f"{base_url}/object_info/ModelPatchLoader")
+        if mp_r.status_code == 200:
+            data = mp_r.json().get("ModelPatchLoader", {})
+            caps["model_patches"] = _extract_combo_choices(data, "name")
+    except Exception:
+        pass
+    try:
+        ae_r = await client.get(f"{base_url}/object_info/AudioEncoderLoader")
+        if ae_r.status_code == 200:
+            data = ae_r.json().get("AudioEncoderLoader", {})
+            caps["audio_encoders"] = _extract_combo_choices(data, "audio_encoder_name")
+    except Exception:
+        pass
+    try:
+        cv_r = await client.get(f"{base_url}/object_info/CLIPVisionLoader")
+        if cv_r.status_code == 200:
+            data = cv_r.json().get("CLIPVisionLoader", {})
+            caps["clip_visions"] = _extract_combo_choices(data, "clip_name")
+    except Exception:
+        pass
+    try:
+        fk_r = await client.get(f"{base_url}/object_info/FluxKontextImageScale")
+        if fk_r.status_code == 200 and "FluxKontextImageScale" in (fk_r.json() or {}):
+            caps["has_flux_kontext_node"] = True
+    except Exception:
+        pass
+    try:
+        it_r = await client.get(f"{base_url}/object_info/WanInfiniteTalkToVideo")
+        if it_r.status_code == 200 and "WanInfiniteTalkToVideo" in (it_r.json() or {}):
+            caps["has_wan_infinitetalk_node"] = True
+    except Exception:
+        pass
     for node_name in ("SaveVideo", "VHS_VideoCombine"):
         try:
             vr = await client.get(f"{base_url}/object_info/{node_name}")
@@ -318,6 +443,23 @@ async def _discover_server_capabilities(base_url: str, client: httpx.AsyncClient
         and any("minimax_h3" in u.lower() for u in caps["unets"])
         and any("minimax" in c.lower() or "qwen3vl" in c.lower() for c in caps["single_clips"])
         and any("minimax_h3_video_vae" in v.lower() for v in caps["vaes"])
+    )
+    caps["supports_flux_kontext"] = bool(
+        caps["has_flux_kontext_node"]
+        and any("kontext" in u.lower() for u in caps["unets"])
+        and any("clip_l" in c.lower() for c in caps["clips"])
+        and any("t5xxl" in c.lower() for c in caps["clips"])
+        and any(v.lower() in {"ae.safetensors", "flux_vae.safetensors"} or "ae" in v.lower() for v in caps["vaes"])
+    )
+    caps["supports_wan_infinitetalk"] = bool(
+        caps["has_wan_infinitetalk_node"]
+        and caps["supports_video"]
+        and any("wan2.1" in u.lower() and "i2v" in u.lower() for u in caps["unets"])
+        and any("infinitetalk" in m.lower() for m in caps["model_patches"])
+        and any("wav2vec2" in a.lower() for a in caps["audio_encoders"])
+        and any("umt5" in c.lower() for c in caps["single_clips"])
+        and any("clip_vision" in cv.lower() for cv in caps["clip_visions"])
+        and any("wan" in v.lower() for v in caps["vaes"])
     )
     return caps
 
@@ -748,6 +890,163 @@ def _build_minimax_h3_reference_video_workflow(
     return workflow, ref_unet
 
 
+def _build_flux_kontext_workflow(
+    caps: Dict[str, Any],
+    prompt: str,
+    width: int,
+    height: int,
+    seed: int,
+    uploaded_ref_names: List[str],
+) -> tuple[Dict[str, Any], str]:
+    """Build a Flux.1 Kontext Dev workflow for identity-locked scene keyframes."""
+    unet_name = next((u for u in (caps.get("unets") or []) if "kontext" in u.lower()), "")
+    clips = caps.get("clips") or []
+    clip_l = next((c for c in clips if "clip_l" in c.lower()), "")
+    t5xxl = next((c for c in clips if "t5xxl" in c.lower()), "")
+    vaes = caps.get("vaes") or []
+    vae_name = next((v for v in vaes if v.lower() == "ae.safetensors"), next((v for v in vaes if "ae" in v.lower() or "flux" in v.lower()), ""))
+    if not (unet_name and clip_l and t5xxl and vae_name and uploaded_ref_names):
+        raise RuntimeError("ComfyUI Flux Kontext setup is missing UNET, CLIP-L/T5XXL, VAE, or reference image.")
+
+    gen_w, gen_h = _snap_comfy_dimensions(width, height)
+    workflow: Dict[str, Any] = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}},
+        "2": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": clip_l, "clip_name2": t5xxl, "type": "flux"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+        "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": uploaded_ref_names[0]}},
+    }
+    scaled_img_ref: list[Any] = ["6", 0]
+    if len(uploaded_ref_names) >= 2:
+        workflow["7"] = {"class_type": "LoadImage", "inputs": {"image": uploaded_ref_names[1]}}
+        workflow["8"] = {
+            "class_type": "ImageStitch",
+            "inputs": {
+                "image1": ["6", 0],
+                "image2": ["7", 0],
+                "direction": "right",
+                "match_image_size": True,
+                "spacing_width": 0,
+                "spacing_color": "white",
+            },
+        }
+        scaled_img_ref = ["8", 0]
+
+    workflow["9"] = {"class_type": "FluxKontextImageScale", "inputs": {"image": scaled_img_ref}}
+    workflow["10"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["9", 0], "vae": ["3", 0]}}
+    workflow["11"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["4", 0], "latent": ["10", 0]}}
+    workflow["12"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["11", 0], "guidance": 2.5}}
+    workflow["13"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": gen_w, "height": gen_h, "batch_size": 1}}
+    workflow["14"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "seed": int(seed),
+            "steps": 20,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0,
+            "model": ["1", 0],
+            "positive": ["12", 0],
+            "negative": ["5", 0],
+            "latent_image": ["13", 0],
+        },
+    }
+    workflow["15"] = {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["3", 0]}}
+    workflow["16"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "congenai_kontext", "images": ["15", 0]}}
+    return workflow, unet_name
+
+
+def _build_wan_infinitetalk_workflow(
+    caps: Dict[str, Any],
+    prompt: str,
+    negative_prompt: str,
+    width: int,
+    height: int,
+    duration: float,
+    seed: int,
+    uploaded_image_name: str,
+    uploaded_audio_name: str,
+) -> tuple[Dict[str, Any], str]:
+    """Build a Wan 2.1 I2V + WanInfiniteTalkToVideo workflow for audio-synced talking shots."""
+    unet_name = next((u for u in (caps.get("unets") or []) if "wan2.1" in u.lower() and "i2v" in u.lower()), "")
+    patch_name = next(
+        (m for m in (caps.get("model_patches") or []) if "infinitetalk" in m.lower() and "single" in m.lower()),
+        next((m for m in (caps.get("model_patches") or []) if "infinitetalk" in m.lower()), ""),
+    )
+    clip_name = next((c for c in (caps.get("single_clips") or []) if "umt5" in c.lower()), "")
+    vae_name = next((v for v in (caps.get("vaes") or []) if "wan" in v.lower()), "")
+    cv_name = next((cv for cv in (caps.get("clip_visions") or []) if "clip_vision" in cv.lower()), "")
+    ae_name = next((a for a in (caps.get("audio_encoders") or []) if "wav2vec2" in a.lower()), "")
+    if not (unet_name and patch_name and clip_name and vae_name and cv_name and ae_name):
+        raise RuntimeError("ComfyUI Wan InfiniteTalk setup is missing required weights.")
+
+    gen_w, gen_h = _snap_comfy_dimensions(min(width, 544), min(height, 960))
+    raw_frames = max(25, int(round(max(2.0, float(duration)) * 24)))
+    frame_count = ((raw_frames - 1 + 3) // 4) * 4 + 1  # Wan 4k+1 grid
+
+    neg = negative_prompt or (
+        "static mouth, closed mouth, distorted face, extra limbs, blurry, cartoon, plastic skin, text, watermark"
+    )
+    workflow: Dict[str, Any] = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}},
+        "2": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8.0}},
+        "3": {"class_type": "ModelPatchLoader", "inputs": {"name": patch_name}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name, "type": "wan", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        "6": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": cv_name}},
+        "7": {"class_type": "AudioEncoderLoader", "inputs": {"audio_encoder_name": ae_name}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 0]}},
+        "9": {"class_type": "CLIPTextEncode", "inputs": {"text": neg, "clip": ["4", 0]}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": uploaded_image_name}},
+        "11": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["6", 0], "image": ["10", 0], "crop": "center"}},
+        "12": {"class_type": "LoadAudio", "inputs": {"audio": uploaded_audio_name}},
+        "13": {"class_type": "AudioEncoderEncode", "inputs": {"audio_encoder": ["7", 0], "audio": ["12", 0]}},
+        "14": {
+            "class_type": "WanInfiniteTalkToVideo",
+            "inputs": {
+                "mode": "single_speaker",
+                "model": ["2", 0],
+                "model_patch": ["3", 0],
+                "positive": ["8", 0],
+                "negative": ["9", 0],
+                "vae": ["5", 0],
+                "width": gen_w,
+                "height": gen_h,
+                "length": frame_count,
+                "audio_encoder_output_1": ["13", 0],
+                "motion_frame_count": 9,
+                "audio_scale": 1.0,
+                "clip_vision_output": ["11", 0],
+                "start_image": ["10", 0],
+            },
+        },
+        "15": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": int(seed),
+                "steps": 14,
+                "cfg": 5.0,
+                "sampler_name": "uni_pc",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["14", 0],
+                "positive": ["14", 1],
+                "negative": ["14", 2],
+                "latent_image": ["14", 3],
+            },
+        },
+        "16": {"class_type": "VAEDecode", "inputs": {"samples": ["15", 0], "vae": ["5", 0]}},
+        "17": {"class_type": "CreateVideo", "inputs": {"images": ["16", 0], "fps": 24.0, "audio": ["12", 0]}},
+        "18": {
+            "class_type": "SaveVideo",
+            "inputs": {"video": ["17", 0], "filename_prefix": "congenai_inftalk", "format": "mp4", "codec": "h264"},
+        },
+    }
+    return workflow, unet_name
+
+
 def get_gpu_telemetry() -> Optional[Dict[str, Any]]:
     """Query local NVIDIA GPU temperature and power status via nvidia-smi."""
     import subprocess
@@ -879,6 +1178,11 @@ class ComfyUIService:
 
         is_testing = os.getenv("TESTING", "").lower() in ("true", "1", "yes")
         if target.mode == "install_dir" and target.main_py and target.python_exe and not is_testing:
+            if not getattr(settings, "ALLOW_COMFYUI_AUTO_LAUNCH", False) or not is_approved_comfyui_install_dir(target.install_dir):
+                raise PermissionError(
+                    f"Auto-launching ComfyUI from unapproved path '{target.install_dir}' is disabled. "
+                    "Start ComfyUI manually on http://127.0.0.1:8188 or register it in APPROVED_COMFYUI_ROOTS with ALLOW_COMFYUI_AUTO_LAUNCH=true."
+                )
             await _free_local_vram_before_comfy()
             parsed = urlparse(target.base_url)
             listen_host = parsed.hostname or "127.0.0.1"
@@ -1009,6 +1313,11 @@ class ComfyUIService:
                 await asyncio.sleep(0.75)
 
             if not entry or not entry.get("outputs"):
+                try:
+                    await client.post(f"{base_url}/queue", json={"delete": [prompt_id]})
+                    await client.post(f"{base_url}/interrupt")
+                except Exception:
+                    pass
                 raise TimeoutError(f"ComfyUI workflow timed out after {self.timeout_seconds}s")
 
             chosen: Optional[Dict[str, str]] = None
@@ -1207,6 +1516,174 @@ class ComfyUIService:
         return {
             "path": vid_path,
             "provider": "comfyui",
+            "model": model_label,
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "base_url": base_url,
+        }
+
+    async def upload_audio(self, base_url: str, audio_path: str) -> str:
+        """Upload/copy an audio file into ComfyUI's input directory and return its filename."""
+        import shutil
+
+        if not os.path.isfile(audio_path):
+            raise FileNotFoundError(f"Audio file not found: {audio_path}")
+        orig_name = f"congen_aud_{uuid.uuid4().hex[:10]}{os.path.splitext(audio_path)[1] or '.mp3'}"
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                with open(audio_path, "rb") as fh:
+                    resp = await client.post(
+                        f"{base_url}/upload/image",
+                        files={"image": (orig_name, fh, "application/octet-stream")},
+                        data={"overwrite": "true"},
+                    )
+                if resp.status_code < 400:
+                    return (resp.json() or {}).get("name") or orig_name
+        except Exception:
+            pass
+
+        shared_input = os.path.join(
+            os.path.expanduser("~"), "AppData", "Local", "Comfy-Desktop", "ComfyUI-Shared", "input"
+        )
+        if os.path.isdir(shared_input):
+            dest = os.path.join(shared_input, orig_name)
+            shutil.copy2(audio_path, dest)
+            return orig_name
+        raise RuntimeError(f"Unable to upload audio '{audio_path}' to ComfyUI input directory.")
+
+    @staticmethod
+    def extract_last_frame(video_path: str) -> Optional[str]:
+        """Extract the final frame of a rendered MP4 clip for seamless scene-to-scene chaining."""
+        import subprocess
+        from app.services.video_service import resolve_ffmpeg_exe
+
+        if not video_path or not os.path.isfile(video_path):
+            return None
+        ffmpeg_exe = resolve_ffmpeg_exe()
+        out_dir = os.path.join(settings.ASSETS_DIR, "images")
+        os.makedirs(out_dir, exist_ok=True)
+        out_jpg = os.path.join(out_dir, f"lastframe_{uuid.uuid4().hex[:10]}.jpg")
+        try:
+            proc = subprocess.run(
+                [ffmpeg_exe, "-y", "-sseof", "-0.12", "-i", video_path, "-frames:v", "1", "-q:v", "2", out_jpg],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0 and os.path.isfile(out_jpg) and os.path.getsize(out_jpg) > 500:
+                return out_jpg
+        except Exception as exc:
+            logger.debug("extract_last_frame skipped (%s): %s", video_path, exc)
+        return None
+
+    async def generate_kontext_keyframe(
+        self,
+        prompt: str,
+        reference_images: List[str],
+        width: int = 544,
+        height: int = 960,
+        seed: int = 42,
+        comfyui_path: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        free_after: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Generate an identity-locked scene keyframe via Flux.1 Kontext if available."""
+        valid_refs = [p for p in (reference_images or []) if p and os.path.isfile(str(p))]
+        if not valid_refs:
+            return None
+        target = resolve_comfyui_target(comfyui_path)
+        await _free_local_vram_before_comfy()
+        base_url = await self.ensure_server_ready(target)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            caps = await _discover_server_capabilities(base_url, client)
+        if not caps.get("supports_flux_kontext"):
+            return None
+
+        uploaded_refs: List[str] = []
+        for rp in valid_refs[:2]:
+            uploaded_refs.append(await self.upload_image(base_url, rp))
+
+        workflow, model_label = _build_flux_kontext_workflow(
+            caps=caps,
+            prompt=prompt,
+            width=width,
+            height=height,
+            seed=seed,
+            uploaded_ref_names=uploaded_refs,
+        )
+        out_dir = os.path.join(settings.ASSETS_DIR, "images")
+        raw_path = await self._run_workflow_and_download(
+            base_url=base_url,
+            workflow=workflow,
+            output_dir=out_dir,
+            allowed_exts=_IMAGE_EXTS,
+            cancel_check=cancel_check,
+        )
+        jpg_path = os.path.join(out_dir, f"{uuid.uuid4().hex}.jpg")
+        try:
+            with Image.open(raw_path) as im:
+                im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS).save(jpg_path, format="JPEG", quality=95)
+            if os.path.exists(raw_path) and raw_path != jpg_path:
+                os.remove(raw_path)
+        except Exception:
+            jpg_path = raw_path
+        if free_after:
+            await self.free_vram(comfyui_path)
+        return {"path": jpg_path, "provider": "comfyui_kontext", "model": model_label, "width": width, "height": height}
+
+    async def generate_infinitetalk_video(
+        self,
+        prompt: str,
+        image_path: str,
+        audio_path: str,
+        negative_prompt: str = "",
+        width: int = 544,
+        height: int = 960,
+        duration: float = 5.0,
+        seed: int = 42,
+        comfyui_path: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        free_after: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Render a syllable-synced talking video via Wan 2.1 + WanInfiniteTalkToVideo if available."""
+        if not (image_path and os.path.isfile(image_path) and audio_path and os.path.isfile(audio_path)):
+            return None
+        target = resolve_comfyui_target(comfyui_path)
+        await _wait_for_gpu_cool_if_hot()
+        await _free_local_vram_before_comfy()
+        base_url = await self.ensure_server_ready(target)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            caps = await _discover_server_capabilities(base_url, client)
+        if not caps.get("supports_wan_infinitetalk"):
+            return None
+
+        up_img = await self.upload_image(base_url, image_path)
+        up_aud = await self.upload_audio(base_url, audio_path)
+        workflow, model_label = _build_wan_infinitetalk_workflow(
+            caps=caps,
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            width=width,
+            height=height,
+            duration=duration,
+            seed=seed,
+            uploaded_image_name=up_img,
+            uploaded_audio_name=up_aud,
+        )
+        out_dir = os.path.join(settings.ASSETS_DIR, "videos")
+        clip_path = await self._run_workflow_and_download(
+            base_url=base_url,
+            workflow=workflow,
+            output_dir=out_dir,
+            allowed_exts=_VIDEO_EXTS,
+            cancel_check=cancel_check,
+        )
+        if free_after:
+            await self.free_vram(comfyui_path)
+        return {
+            "path": clip_path,
+            "provider": "comfyui_infinitetalk",
             "model": model_label,
             "width": width,
             "height": height,

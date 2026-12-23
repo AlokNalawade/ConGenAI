@@ -343,12 +343,17 @@ class VideoService:
 
         scene_audio_streams = []
         if has_voice:
-            voice_a = ffmpeg.input(audio_path).audio.filter("volume", 1.5)
+            voice_a = (
+                ffmpeg.input(audio_path).audio
+                .filter("highpass", f=80)
+                .filter("acompressor", threshold="-18dB", ratio=3, attack=10, release=120)
+                .filter("volume", 1.5)
+            )
             if (duration and float(duration) > 0) or has_sfx or has_music:
                 voice_a = voice_a.filter("apad")
             scene_audio_streams.append(voice_a)
         if has_sfx:
-            sfx_vol = float(sfx_volume) if has_voice else min(0.85, float(sfx_volume) * 1.65)
+            sfx_vol = min(float(sfx_volume), 0.16) if has_voice else min(0.85, float(sfx_volume) * 1.65)
             sfx_a = ffmpeg.input(sfx_path).audio.filter("volume", sfx_vol)
             if has_voice or has_music or (duration and float(duration) > 0):
                 sfx_a = sfx_a.filter("apad")
@@ -451,15 +456,25 @@ class VideoService:
 
         try:
             if has_existing_audio:
-                voice_a = input_vid.audio.filter("apad")
+                voice_split = input_vid.audio.filter("apad").filter_multi_output("asplit")
+                voice_main = voice_split[0]
+                voice_sc = voice_split[1]
+                ducked_bgm = ffmpeg.filter(
+                    [bgm_a, voice_sc],
+                    "sidechaincompress",
+                    threshold=0.03,
+                    ratio=6,
+                    attack=40,
+                    release=350,
+                )
                 mixed_a = ffmpeg.filter(
-                    [voice_a, bgm_a],
+                    [voice_main, ducked_bgm],
                     "amix",
                     inputs=2,
                     duration="first",
                     dropout_transition=0,
                     normalize=0,
-                )
+                ).filter("alimiter", limit=0.95)
                 stream = ffmpeg.output(input_vid.video, mixed_a, filepath, **out_kwargs)
             else:
                 stream = ffmpeg.output(input_vid.video, bgm_a, filepath, **out_kwargs)

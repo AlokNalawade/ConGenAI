@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+ <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -18,6 +18,7 @@
             </div>
             <nav>
                 <a href="#" id="nav-dashboard" class="active" onclick="switchTab(this, 'dashboard')"><i class="ri-dashboard-line"></i> Dashboard</a>
+                <a href="#" id="nav-qwen" onclick="switchTab(this, 'qwen')"><i class="ri-sparkling-2-line"></i> Qwen Agent</a>
                 <a href="#" id="nav-channels" onclick="switchTab(this, 'channels')"><i class="ri-tv-2-line"></i> Channels</a>
                 <a href="#" id="nav-studio" onclick="switchTab(this, 'studio')"><i class="ri-movie-2-line"></i> Studio</a>
                 <a href="#" id="nav-ideas" onclick="switchTab(this, 'ideas')"><i class="ri-lightbulb-line"></i> Ideas</a>
@@ -82,6 +83,19 @@
                     </div>
                 </div>
 
+                <!-- Compact Runtime Strip on Dashboard (links to dedicated Qwen Agent page) -->
+                <div class="glass" id="qwenDashboardStrip" style="margin-bottom: 24px; padding: 12px 18px; border: 1px solid rgba(162, 155, 254, 0.25); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <i class="ri-sparkling-2-fill" style="color: #a29bfe; font-size: 16px;"></i>
+                        <strong style="font-size: 13px; color: #fff;">Runtime Monitor</strong>
+                        <span id="qwenDashStatusPill" style="padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(0, 184, 148, 0.18); color: #00b894; border: 1px solid rgba(0, 184, 148, 0.35);">Monitoring</span>
+                        <span id="qwenDashSummaryText" style="font-size: 12px; color: var(--text-muted);">Checking GPU &amp; runtime...</span>
+                    </div>
+                    <button type="button" class="btn btn-primary" style="padding: 6px 12px; font-size: 12px;" onclick="switchTab(document.getElementById('nav-qwen'), 'qwen')">
+                        <i class="ri-chat-3-line"></i> Open Qwen Agent
+                    </button>
+                </div>
+
                 <!-- Pipeline Kanban -->
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
                     <h2 class="section-title" style="margin-bottom: 0;">Production Pipeline</h2>
@@ -129,6 +143,78 @@
                             <span class="count" id="count-assembly">0</span>
                         </div>
                         <div class="column-content" id="col-assembly"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB: DEDICATED QWEN AGENT PAGE -->
+            <div class="dashboard-content" id="view-qwen" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;"><i class="ri-sparkling-2-fill" style="color: #a29bfe;"></i> Qwen Studio Agent</h2>
+                        <p style="font-size: 13px; color: var(--text-muted); margin: 0;">Interactive co-pilot monitoring live GPU, jobs, channels, and failures — ask questions or trigger studio actions.</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted);">
+                        <span id="qwenMonitorStatusPill" style="padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(0, 184, 148, 0.18); color: #00b894; border: 1px solid rgba(0, 184, 148, 0.35);">Monitoring</span>
+                        <span id="qwenMonitorGpuBadge" style="padding: 4px 10px; border-radius: 8px; background: rgba(255,255,255,0.05);">GPU: checking...</span>
+                        <span id="qwenMonitorComfyBadge" style="padding: 4px 10px; border-radius: 8px; background: rgba(255,255,255,0.05);">ComfyUI: --</span>
+                        <span id="qwenMonitorJobsBadge" style="padding: 4px 10px; border-radius: 8px; background: rgba(255,255,255,0.05);">Jobs: 0 active</span>
+                        <button type="button" class="btn btn-secondary" style="padding: 5px 11px; font-size: 12px;" onclick="clearQwenMonitorChat()">
+                            <i class="ri-delete-bin-line"></i> Clear Chat
+                        </button>
+                        <button type="button" class="btn btn-secondary" style="padding: 5px 11px; font-size: 12px;" onclick="refreshQwenRuntimeMonitor(true)">
+                            <i class="ri-refresh-line"></i> Refresh
+                        </button>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 18px; align-items: start;">
+                    <div class="glass" style="padding: 16px 18px; border: 1px solid rgba(162, 155, 254, 0.25); border-radius: 14px; display: flex; flex-direction: column;">
+                        <div id="qwenMonitorChatLog" style="display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 340px); min-height: 360px; overflow-y: auto; padding: 12px; margin-bottom: 12px; border-radius: 10px; background: rgba(10, 13, 24, 0.58); border: 1px solid rgba(255,255,255,0.06);">
+                            <div style="font-size: 12.5px; color: var(--text-muted);">Chat with Qwen to diagnose runs, update channels, or queue new reels directly.</div>
+                        </div>
+
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <input type="file" id="qwenMonitorFileInput" accept="image/*,audio/*" multiple style="display: none;" onchange="uploadQwenMonitorImages(this.files)">
+                            <select id="qwenMonitorUploadRole" title="Image / audio role" style="padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.35); color: #e2e8f0; font-size: 12px;">
+                                <option value="hero">Hero Sheet</option>
+                                <option value="villain">Villain / Co-star</option>
+                                <option value="environment">Environment</option>
+                                <option value="reference">Reference Image</option>
+                                <option value="music">Music Track</option>
+                                <option value="sfx">SFX Audio</option>
+                            </select>
+                            <button type="button" class="btn btn-secondary" style="padding: 9px 12px; font-size: 12px;" onclick="document.getElementById('qwenMonitorFileInput').click()" title="Upload character sheet, reference image, or audio">
+                                <i class="ri-attachment-2"></i> Upload
+                            </button>
+                            <button type="button" id="qwenMonitorMicBtn" class="btn btn-secondary" style="padding: 9px 11px; font-size: 12px;" onclick="toggleQwenMic()" title="Voice input (Mic)">
+                                <i class="ri-mic-line"></i>
+                            </button>
+                            <input type="text" id="qwenMonitorQuestion" placeholder="Tell Qwen what to do — e.g. 'Switch @KartikInternational to ComfyUI + Comedy and make a 15s funny couple reel'..." style="flex: 1; min-width: 220px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.3); color: #fff; font-size: 13px;" onkeydown="if(event.key==='Enter'){askQwenRuntimeMonitor();}">
+                            <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
+                                <input type="checkbox" id="qwenMonitorAutoApply" checked> Auto-apply
+                            </label>
+                            <button type="button" id="qwenMonitorAskBtn" class="btn btn-primary" style="padding: 9px 16px; font-size: 13px;" onclick="askQwenRuntimeMonitor()">
+                                <i class="ri-send-plane-2-fill"></i> Send
+                            </button>
+                        </div>
+
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
+                            <button type="button" onclick="quickAskQwenMonitor('I want to create a new video — walk me through channel, character/environment sheets, scenes, and video step by step.')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(0,184,148,0.4); background: rgba(0,184,148,0.14); color: #55efc4; font-size: 11px; font-weight: 600; cursor: pointer;">+ Start new video (guided)</button>
+                            <button type="button" onclick="quickAskQwenMonitor('Diagnose the latest failure or warning in the runtime')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(162,155,254,0.25); background: rgba(162,155,254,0.08); color: #c7c2ff; font-size: 11px; cursor: pointer;">Diagnose latest run</button>
+                            <button type="button" onclick="quickAskQwenMonitor('Check GPU thermal/power safety and active jobs')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(162,155,254,0.25); background: rgba(162,155,254,0.08); color: #c7c2ff; font-size: 11px; cursor: pointer;">GPU &amp; stability</button>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; flex-direction: column; gap: 14px;">
+                        <div class="glass" style="padding: 14px 16px; border-radius: 12px;">
+                            <h4 style="margin: 0 0 10px 0; font-size: 13px; color: #fff;"><i class="ri-alarm-warning-line" style="color: #fdcb6e;"></i> Watchdog Alerts</h4>
+                            <div id="qwenMonitorAlerts" style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;"></div>
+                        </div>
+                        <div class="glass" style="padding: 14px 16px; border-radius: 12px;">
+                            <h4 style="margin: 0 0 10px 0; font-size: 13px; color: #fff;"><i class="ri-tv-2-line" style="color: #74b9ff;"></i> Channels &amp; Recent Runs</h4>
+                            <div id="qwenAgentContextPanel" style="display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-muted);">Loading context...</div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -418,6 +504,21 @@
                             <option value="1080x1920">1080x1920 (Vertical 9:16 - Shorts / TikTok / Reels)</option>
                         </select>
                     </div>
+                    <div style="margin-top: 24px; padding: 16px; border-radius: 14px; background: rgba(108, 92, 231, 0.09); border: 1px solid rgba(162, 155, 254, 0.25);">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <div>
+                                <h4 style="color: #a29bfe; margin-bottom: 2px;"><i class="ri-sparkling-2-line"></i> Qwen Live Rule Studio (On-the-Fly Prompt &amp; Style Tuning)</h4>
+                                <p style="font-size: 12px; color: var(--text-muted); margin: 0;">Tell local Qwen how to change visual style, wardrobe/glamour, dialogue tone, negative prompts, or cooldowns — applies immediately to future reels &amp; episodes without restarting.</p>
+                            </div>
+                            <button type="button" class="btn-sm" onclick="resetStudioRules()" style="padding: 6px 10px; font-size: 11px; border-radius: 8px; border: 1px solid rgba(255,118,117,0.35); background: rgba(255,118,117,0.12); color: #ff7675; cursor: pointer;">Reset Defaults</button>
+                        </div>
+                        <div style="display: flex; gap: 8px; margin-top: 10px;">
+                            <input type="text" id="qwenRuleInstruction" placeholder="e.g. Focus on evening glamour dresses, 85mm close-ups, warm golden rim light, and sharp dramatic lines" style="flex: 1;">
+                            <button type="button" id="askQwenRulesBtn" class="btn btn-primary" onclick="askQwenStudioRules()" style="white-space: nowrap;">✨ Apply with Qwen</button>
+                        </div>
+                        <div id="qwenRulesStatus" style="font-size: 12px; color: var(--text-muted); margin-top: 8px; display: none;"></div>
+                        <pre id="qwenRulesPreview" style="margin-top: 10px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.28); font-size: 11px; color: #dfe6e9; overflow-x: auto; max-height: 180px;"></pre>
+                    </div>
                     <div style="margin-top: 30px; padding-top: 20px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
                         <div>
                             <h4 style="color: #ff7675; margin-bottom: 4px;">Data Reset</h4>
@@ -487,7 +588,12 @@
 
                 <div style="display: grid; grid-template-columns: 280px 1fr; gap: 18px; align-items: start;">
                     <div class="glass" style="padding: 14px; border-radius: 16px;">
-                        <h4 style="margin-bottom: 10px; font-size: 14px;">Saved Series</h4>
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
+                            <h4 style="margin: 0; font-size: 14px;">Saved Series</h4>
+                            <button type="button" id="deleteAllSeriesBtn" onclick="deleteAllDramaSeries()" class="btn-sm" style="padding: 4px 10px; font-size: 11px; background: rgba(255,118,117,0.14); color: #ff7675; border: 1px solid rgba(255,118,117,0.35); border-radius: 8px; cursor: pointer;">
+                                <i class="ri-delete-bin-line"></i> Delete All
+                            </button>
+                        </div>
                         <div id="seriesList" style="display: flex; flex-direction: column; gap: 8px;"></div>
                     </div>
                     <div id="seriesWorkspace" class="glass" style="padding: 18px; border-radius: 16px; min-height: 260px;">
@@ -941,6 +1047,18 @@
             <div class="modal-body">
                 <form id="channelForm" onsubmit="saveChannel(event)">
                     <input type="hidden" id="channelEditId" value="">
+                    <div style="margin-bottom: 14px; padding: 12px 14px; background: rgba(108, 92, 231, 0.10); border: 1px solid rgba(162, 155, 254, 0.28); border-radius: 12px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px;">
+                            <label for="channelAiPrompt" style="margin: 0; font-size: 13px; font-weight: 600; color: #a29bfe;">
+                                <i class="ri-sparkling-2-line"></i> Optional AI Channel Prompt (Qwen Builder)
+                            </label>
+                            <button type="button" id="generateChannelBlueprintBtn" class="btn-sm" onclick="generateChannelFromPrompt()" style="padding: 6px 12px; font-size: 12px; border-radius: 8px; border: 1px solid rgba(0, 206, 201, 0.45); background: rgba(0, 206, 201, 0.16); color: #00cec9; font-weight: 600; cursor: pointer; white-space: nowrap;">
+                                ✨ Generate with Qwen
+                            </button>
+                        </div>
+                        <textarea id="channelAiPrompt" rows="2" placeholder="Optional: Describe what kind of channel this is and what reels it should create. Qwen will combine this prompt + your Reference Links & Character Sheets below."></textarea>
+                        <div id="channelBlueprintStatus" style="font-size: 11px; color: var(--text-muted); margin-top: 5px; display: none;"></div>
+                    </div>
                     <div class="form-row">
                         <div class="form-group">
                             <label>Channel Name</label>
@@ -1164,6 +1282,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.10.4"></script>
+    <script src="app.js?v=2.10.5"></script>
 </body>
 </html>

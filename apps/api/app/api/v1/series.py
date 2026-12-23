@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.core.config import settings
 from app.core.logging import log_manager
+from app.core.security import require_admin_api_key
 
 from app.db.database import get_db
 from app.db.models import DramaEpisode as DBDramaEpisode, DramaSeries as DBDramaSeries
@@ -150,7 +152,7 @@ async def list_series(db: AsyncSession = Depends(get_db)):
     return [_serialize_series(s) for s in res.scalars().all()]
 
 
-@router.post("/")
+@router.post("/", dependencies=[Depends(require_admin_api_key)])
 async def create_series(req: SeriesCreateRequest, db: AsyncSession = Depends(get_db)):
     svc = DramaSeriesService()
     bible = await svc.generate_series_bible(
@@ -192,7 +194,43 @@ async def create_series(req: SeriesCreateRequest, db: AsyncSession = Depends(get
     return _serialize_series(await _get_series_or_404(db, str(series.id)))
 
 
-@router.delete("/{series_id}")
+@router.delete("/", dependencies=[Depends(require_admin_api_key)])
+async def delete_all_series(db: AsyncSession = Depends(get_db)):
+    """Delete all Drama Series, their episodes, and generated media files inside ASSETS_DIR."""
+    from app.api.v1.content import _remove_generated_file
+
+    res = await db.execute(select(DBDramaSeries).options(selectinload(DBDramaSeries.episodes)))
+    all_series = res.scalars().all()
+    if not all_series:
+        return {"status": "deleted", "deleted_series": 0, "deleted_files": 0}
+
+    paths: set[str] = set()
+    for s in all_series:
+        for ch in ((s.story_bible or {}).get("characters") or []):
+            if isinstance(ch, dict) and ch.get("image_path"):
+                paths.add(str(ch["image_path"]))
+        for ep in (s.episodes or []):
+            if ep.final_video_path:
+                paths.add(str(ep.final_video_path))
+            for item in list(ep.locations_json or []) + list(ep.props_json or []):
+                if isinstance(item, dict) and item.get("image_path"):
+                    paths.add(str(item["image_path"]))
+            for sc in ((ep.script_json or {}).get("scenes") or []):
+                if isinstance(sc, dict):
+                    for k in ("video_path", "audio_path", "keyframe_path"):
+                        if sc.get(k):
+                            paths.add(str(sc[k]))
+
+    count = len(all_series)
+    for s in all_series:
+        await db.delete(s)
+    await db.commit()
+
+    deleted_files = sum(1 for p in paths if _remove_generated_file(p))
+    return {"status": "deleted", "deleted_series": count, "deleted_files": deleted_files}
+
+
+@router.delete("/{series_id}", dependencies=[Depends(require_admin_api_key)])
 async def delete_series(series_id: str, db: AsyncSession = Depends(get_db)):
     series = await _get_series_or_404(db, series_id)
     await db.delete(series)
@@ -200,7 +238,7 @@ async def delete_series(series_id: str, db: AsyncSession = Depends(get_db)):
     return {"status": "deleted", "series_id": series_id}
 
 
-@router.put("/{series_id}/bible")
+@router.put("/{series_id}/bible", dependencies=[Depends(require_admin_api_key)])
 async def update_and_approve_bible(series_id: str, req: BibleUpdateRequest, db: AsyncSession = Depends(get_db)):
     series = await _get_series_or_404(db, series_id)
     if req.title and req.title.strip():
@@ -224,7 +262,7 @@ async def update_and_approve_bible(series_id: str, req: BibleUpdateRequest, db: 
     return _serialize_series(await _get_series_or_404(db, series_id))
 
 
-@router.post("/{series_id}/character-sheets")
+@router.post("/{series_id}/character-sheets", dependencies=[Depends(require_admin_api_key)])
 async def generate_character_sheets(series_id: str, req: CharacterSheetGenRequest, db: AsyncSession = Depends(get_db)):
     series = await _get_series_or_404(db, series_id)
     bible = dict(series.story_bible or {})
@@ -253,7 +291,7 @@ async def generate_character_sheets(series_id: str, req: CharacterSheetGenReques
     return _serialize_series(await _get_series_or_404(db, series_id))
 
 
-@router.post("/{series_id}/character-sheets/{idx}/approve")
+@router.post("/{series_id}/character-sheets/{idx}/approve", dependencies=[Depends(require_admin_api_key)])
 async def approve_character_sheet(series_id: str, idx: int, db: AsyncSession = Depends(get_db)):
     series = await _get_series_or_404(db, series_id)
     bible = dict(series.story_bible or {})
@@ -269,7 +307,7 @@ async def approve_character_sheet(series_id: str, idx: int, db: AsyncSession = D
     return _serialize_series(await _get_series_or_404(db, series_id))
 
 
-@router.post("/{series_id}/seasons")
+@router.post("/{series_id}/seasons", dependencies=[Depends(require_admin_api_key)])
 async def create_next_season(series_id: str, req: NewSeasonRequest, db: AsyncSession = Depends(get_db)):
     series = await _get_series_or_404(db, series_id)
     existing_seasons = [int(getattr(e, "season_number", 1) or 1) for e in (series.episodes or [])]
@@ -313,7 +351,7 @@ async def create_next_season(series_id: str, req: NewSeasonRequest, db: AsyncSes
     return _serialize_series(await _get_series_or_404(db, series_id))
 
 
-@router.post("/{series_id}/episodes/{ep_num}/plan")
+@router.post("/{series_id}/episodes/{ep_num}/plan", dependencies=[Depends(require_admin_api_key)])
 async def plan_episode(series_id: str, ep_num: int, season: int = 1, db: AsyncSession = Depends(get_db)):
     series, ep = await _get_episode_or_404(db, series_id, ep_num, season=season)
     svc = DramaSeriesService()
@@ -336,7 +374,7 @@ async def plan_episode(series_id: str, ep_num: int, season: int = 1, db: AsyncSe
     return _serialize_episode(ep)
 
 
-@router.put("/{series_id}/episodes/{ep_num}/script")
+@router.put("/{series_id}/episodes/{ep_num}/script", dependencies=[Depends(require_admin_api_key)])
 async def update_and_approve_episode_script(
     series_id: str,
     ep_num: int,
@@ -356,7 +394,7 @@ async def update_and_approve_episode_script(
     return _serialize_episode(ep)
 
 
-@router.post("/{series_id}/episodes/{ep_num}/sheets")
+@router.post("/{series_id}/episodes/{ep_num}/sheets", dependencies=[Depends(require_admin_api_key)])
 async def generate_episode_sheets(
     series_id: str,
     ep_num: int,
@@ -392,7 +430,7 @@ async def generate_episode_sheets(
     return _serialize_episode(ep)
 
 
-@router.post("/{series_id}/episodes/{ep_num}/sheets/approve")
+@router.post("/{series_id}/episodes/{ep_num}/sheets/approve", dependencies=[Depends(require_admin_api_key)])
 async def approve_episode_sheet(
     series_id: str,
     ep_num: int,
@@ -417,9 +455,24 @@ async def approve_episode_sheet(
     return _serialize_episode(ep)
 
 
-@router.post("/{series_id}/episodes/{ep_num}/render")
+@router.post("/{series_id}/episodes/{ep_num}/render", dependencies=[Depends(require_admin_api_key)])
 async def render_episode(series_id: str, ep_num: int, req: EpisodeRenderRequest, season: int = 1, db: AsyncSession = Depends(get_db)):
     series, ep = await _get_episode_or_404(db, series_id, ep_num, season=season)
+    if ep.status not in {"scenes_review", "rendering", "clips_review", "completed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Episode script and location/prop sheets must be approved before rendering scenes.",
+        )
+    unapproved_sheets = [
+        item.get("name")
+        for item in list(ep.locations_json or []) + list(ep.props_json or [])
+        if isinstance(item, dict) and not item.get("approved")
+    ]
+    if unapproved_sheets:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approve all location/prop sheets before rendering: {', '.join(str(x) for x in unapproved_sheets)}",
+        )
     if req.scene_numbers and req.edited_prompt and len(req.scene_numbers) == 1:
         target_sc = int(req.scene_numbers[0])
         sc_json = dict(ep.script_json or {})
@@ -442,6 +495,7 @@ async def render_episode(series_id: str, ep_num: int, req: EpisodeRenderRequest,
     try:
         updated_script = await svc.render_episode_scenes(
             series_cfg={
+                "style_theme": series.style_theme,
                 "comfyui_path": series.comfyui_path,
                 "cooldown_seconds": series.cooldown_seconds,
                 "enable_tts": bool(series.enable_tts),
@@ -467,7 +521,7 @@ async def render_episode(series_id: str, ep_num: int, req: EpisodeRenderRequest,
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@router.post("/{series_id}/episodes/{ep_num}/scenes/{scene_number}/approve")
+@router.post("/{series_id}/episodes/{ep_num}/scenes/{scene_number}/approve", dependencies=[Depends(require_admin_api_key)])
 async def approve_episode_scene(series_id: str, ep_num: int, scene_number: int, season: int = 1, db: AsyncSession = Depends(get_db)):
     _, ep = await _get_episode_or_404(db, series_id, ep_num, season=season)
     sc_json = dict(ep.script_json or {})
@@ -485,9 +539,19 @@ async def approve_episode_scene(series_id: str, ep_num: int, scene_number: int, 
     return _serialize_episode(ep)
 
 
-@router.post("/{series_id}/episodes/{ep_num}/assemble")
+@router.post("/{series_id}/episodes/{ep_num}/assemble", dependencies=[Depends(require_admin_api_key)])
 async def assemble_episode(series_id: str, ep_num: int, season: int = 1, db: AsyncSession = Depends(get_db)):
     series, ep = await _get_episode_or_404(db, series_id, ep_num, season=season)
+    scenes = [s for s in ((ep.script_json or {}).get("scenes") or []) if isinstance(s, dict)]
+    rendered = [s for s in scenes if str(s.get("video_path") or "").strip()]
+    if not rendered:
+        raise HTTPException(status_code=409, detail="Render episode scenes before assembling.")
+    unapproved_scenes = [str(s.get("scene_number")) for s in rendered if not s.get("approved")]
+    if unapproved_scenes:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approve all rendered scenes before assembly (unapproved: {', '.join(unapproved_scenes)}).",
+        )
     ep.status = "assembling"
     await db.commit()
     svc = DramaSeriesService()
@@ -516,9 +580,14 @@ async def assemble_episode(series_id: str, ep_num: int, season: int = 1, db: Asy
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@router.post("/{series_id}/episodes/{ep_num}/run-e2e")
+@router.post("/{series_id}/episodes/{ep_num}/run-e2e", dependencies=[Depends(require_admin_api_key)])
 async def run_episode_end_to_end(series_id: str, ep_num: int, season: int = 1, db: AsyncSession = Depends(get_db)):
-    """Run Plan -> Location/Prop Sheets -> ComfyUI Render (with cooldown) -> Assemble in one click."""
+    """Run Plan -> Location/Prop Sheets -> ComfyUI Render (with cooldown) -> Assemble when explicitly enabled."""
+    if not getattr(settings, "ALLOW_DRAMA_AUTO_E2E", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Automatic one-click Drama E2E is disabled (ALLOW_DRAMA_AUTO_E2E=False). Use step-by-step HITL approvals or enable ALLOW_DRAMA_AUTO_E2E=true.",
+        )
     series, ep = await _get_episode_or_404(db, series_id, ep_num, season=season)
     svc = DramaSeriesService()
 
@@ -586,6 +655,7 @@ async def run_episode_end_to_end(series_id: str, ep_num: int, season: int = 1, d
         await db.commit()
         ep.script_json = await svc.render_episode_scenes(
             series_cfg={
+                "style_theme": series.style_theme,
                 "comfyui_path": series.comfyui_path,
                 "cooldown_seconds": series.cooldown_seconds,
                 "enable_tts": bool(series.enable_tts),

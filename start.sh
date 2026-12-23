@@ -49,5 +49,5 @@ echo "⚙️  Worker PID:      $WORKER_PID"
 echo "Press Ctrl+C to stop all services."
 echo "=================================================="
 
-# 4. Start FastAPI server in foreground
-PYTHONPATH=apps/api ./apps/api/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+# 4. Start FastAPI server in foreground (loopback by default; override HOST=0.0.0.0 only if intentionally exposing)
+PYTHONPATH=apps/api ./apps/api/.venv/bin/python -m uvicorn app.main:app --host "${HOST:-127.0.0.1}" --port "${PORT:-8000}"

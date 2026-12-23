@@ -197,6 +197,10 @@ Return ONLY valid JSON with this structure:
                 context_lines.append(f"Visual/Format Guidelines: {json.dumps(guidelines)}")
         if editorial_guidelines:
             context_lines.append(editorial_guidelines)
+        from app.services.studio_rules_service import get_studio_rules
+        studio_rules = get_studio_rules()
+        if studio_rules.get("visual_style_directive"):
+            context_lines.append(f"Global Visual Style Directive: {studio_rules['visual_style_directive']}")
         context_lines.append(f"Script Data: {json.dumps(script_data)}")
         user_prompt = "\n".join(context_lines)
         last_err: Optional[Exception] = None
@@ -226,6 +230,8 @@ Return ONLY valid JSON with this structure:
                             sc.onscreen_text = cleaned_overlay or sc.onscreen_text
                 if target_duration and target_duration > 0:
                     validated = self._normalize_target_duration(validated, int(target_duration))
+                validated.validate_story_structure()
+                coverage = validated.validate_script_coverage(script_data)
                 last_err = None
                 break
             except ValueError as exc:
@@ -233,8 +239,6 @@ Return ONLY valid JSON with this structure:
                 if attempt == 2:
                     raise
         assert validated is not None
-        validated.validate_story_structure()
-        coverage = validated.validate_script_coverage(script_data)
         await log_manager.broadcast(f"Planned {len(validated.scenes)} scenes successfully; narration sequence coverage {coverage:.0%}.", agent="SceneAgent")
         return validated
 
