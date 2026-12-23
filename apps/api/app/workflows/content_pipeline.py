@@ -723,6 +723,11 @@ class ContentPipeline:
 
                 if ctx.scene_plan:
                     has_scenes = True
+                    c_meta = content.metadata_json if isinstance(content.metadata_json, dict) else {}
+                    if isinstance(c_meta.get("scene_directions"), dict):
+                        ctx.scene_directions = {int(k): v for k, v in c_meta["scene_directions"].items() if str(k).isdigit()}
+                    if isinstance(c_meta.get("reel_direction"), dict):
+                        ctx.reel_direction = c_meta["reel_direction"]
                     await log_manager.broadcast(f"⏩ [Resume] {len(ctx.scene_plan.scenes)} Scenes loaded. Skipping Scene Planning step.", agent="ContentPipeline")
 
                 # Check final video asset — strictly scoped to this pipeline run
