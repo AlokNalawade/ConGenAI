@@ -488,6 +488,8 @@ async def apply_monitor_actions(
             strategy_payload["music_track"] = plan.create_reel.music_track
         if plan.draft_direction:
             strategy_payload["approved_reel_direction"] = plan.draft_direction
+        if ch and getattr(ch, "visual_style_pack", None):
+            strategy_payload["visual_style_pack"] = ch.visual_style_pack
         content = DBContent(
             id=uuid.uuid4(),
             channel_id=ch.id if ch else None,
@@ -495,7 +497,6 @@ async def apply_monitor_actions(
             description=plan.create_reel.description.strip(),
             platform=(ch.platform if ch else "Reels") or "Reels",
             content_type=(ch.content_type if ch else "Comedy") or "Comedy",
-            visual_style_pack=ch.visual_style_pack if ch else None,
             target_duration=plan.create_reel.target_duration,
             metadata_json={"strategy_dna": strategy_payload},
             status="pending",
