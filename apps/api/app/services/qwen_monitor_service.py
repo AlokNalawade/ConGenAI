@@ -366,7 +366,21 @@ Return ONLY valid JSON matching:
             parts.append("CONVERSATION HISTORY:\n" + "\n".join(history_lines))
         parts.append(f"USER MESSAGE:\n{question.strip()}")
 
-        raw = await self.run(self.SYSTEM_PROMPT, "\n\n".join(parts), json_mode=True, temperature=0.25)
+        try:
+            raw = await self.run(self.SYSTEM_PROMPT, "\n\n".join(parts), json_mode=True, temperature=0.25)
+        except Exception as primary_exc:
+            fallback_model = "qwen2.5-coder:14b"
+            if (self.model or "") != fallback_model and not os.getenv("TESTING"):
+                logger.warning("Primary Qwen model %s failed (%s); retrying with %s", self.model, primary_exc, fallback_model)
+                raw = await self.llm.generate(
+                    self.SYSTEM_PROMPT,
+                    "\n\n".join(parts),
+                    model=fallback_model,
+                    json_mode=True,
+                    temperature=0.25,
+                )
+            else:
+                raise
         return validate_ai_response(raw, QwenMonitorResponse)
 
 

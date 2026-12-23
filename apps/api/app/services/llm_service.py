@@ -91,7 +91,7 @@ class LLMService:
         except Exception as exc:
             if not settings.ALLOW_QA_FALLBACK:
                 raise RuntimeError(
-                    f"Ollama generation failed for model {model_to_use} at {self.host}"
+                    f"Ollama generation failed for model {model_to_use} at {self.host}: {type(exc).__name__}: {exc}"
                 ) from exc
             mock_res = self._get_mock_response(system_prompt, json_mode)
             mock_str = json.dumps(mock_res, indent=2) if isinstance(mock_res, dict) else str(mock_res)
