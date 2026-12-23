@@ -2280,7 +2280,7 @@ class ContentPipeline:
                                     scene_sfx_path = None
 
                             try:
-                                sc_dir = (ctx.scene_directions or {}).get(scene_num) or {}
+                                sc_dir = (ctx.scene_directions or {}).get(sc_num) or {}
                                 scene_vid = await asyncio.to_thread(
                                     video_agent.service.mux_audio,
                                     scene_vid,
@@ -2398,7 +2398,13 @@ class ContentPipeline:
                     or data.get("narration")
                     or ""
                 )
-                current_path = data.get("video_path") or scene_video_paths[idx]
+                current_path = data.get("video_path") or (
+                    scene_video_paths[idx] if idx < len(scene_video_paths) else None
+                )
+                if not current_path or not os.path.exists(current_path):
+                    raise RuntimeError(
+                        f"Scene {sc_num} video path is missing before rendered-scene review."
+                    )
                 review = await reviewer.review_clip(
                     video_path=current_path,
                     scene_number=int(sc_num),

@@ -465,6 +465,8 @@ class VideoService:
                     cue_expr_parts.append(f"if(between(t,{st},{en}),0.85+0.55*((t-{st})/{dur_beat}),1.0)")
                 elif cue_name == "tension_pulse":
                     cue_expr_parts.append(f"if(between(t,{st},{en}),1.0+0.25*sin(2*PI*2.0*(t-{st})),1.0)")
+                elif cue_name == "warm_groove":
+                    cue_expr_parts.append(f"if(between(t,{st},{en}),1.08+0.08*sin(2*PI*0.75*(t-{st})),1.0)")
                 elif cue_name == "sting":
                     sting_hits.append(st)
                     # Brief dip right after the hit so the reveal impact pops
