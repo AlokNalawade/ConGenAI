@@ -52,6 +52,11 @@ def sanitize_video_prompt(prompt: str, aspect_ratio: str = "9:16", is_animated: 
         r"\bnear[- ]silhouette\b",
         r"\bdeep\s+crushed\s+black\s+surrounds\s+all\b",
         r"\brooster[- ]tail\b",
+        # Strip high-failure ballistic/explosion clutter that freezes or teleports in 5B TI2V
+        r"\b(?:flaming\s+|burning\s+|raining\s+|volley\s+of\s+)?arrows?\s*(?:flying|raining|swarms?|in\s+mid[- ]air)?\b",
+        r"\bexploding\s+(?:castle|building|fort|gate)\b",
+        r"\bfireball\s+eruption\b",
+        r"\bmud\s+splashes?\b",
     ]
     if is_animated is False:
         patterns.extend([
