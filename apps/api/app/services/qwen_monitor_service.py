@@ -110,12 +110,15 @@ class MonitorGenerateSheetAction(BaseModel):
     channel_id: Optional[str] = None
     role: str = "hero"
     description: str = ""
-    prompt: str = Field(..., min_length=3, max_length=1000)
+    prompt: str = ""
     width: int = 1024
     height: int = 1024
 
     def normalized_role(self) -> str:
         return _normalize_sheet_role(self.role)
+
+    def resolved_prompt(self) -> str:
+        return (self.prompt or self.description or f"{self.normalized_role()} reference sheet").strip()
 
 
 class MonitorAttachSheetAction(BaseModel):
@@ -123,7 +126,7 @@ class MonitorAttachSheetAction(BaseModel):
     channel_handle_or_name: Optional[str] = None
     channel_id: Optional[str] = None
     role: str = "hero"
-    image_path: str
+    image_path: str = ""
     description: str = ""
 
     def normalized_role(self) -> str:
@@ -131,8 +134,9 @@ class MonitorAttachSheetAction(BaseModel):
 
 
 class MonitorCreateReelAction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     title: str = Field(..., min_length=2, max_length=160)
-    description: str = Field(..., min_length=3, max_length=1000)
+    description: str = ""
     channel_handle_or_name: Optional[str] = None
     target_duration: int = Field(default=15, ge=5, le=60)
     audio_mode: Optional[Literal["voice", "music", "silent"]] = "voice"
@@ -447,11 +451,12 @@ async def apply_monitor_actions(
             if not target:
                 continue
             norm_role = sh.normalized_role()
+            raw_sh_prompt = sh.resolved_prompt()
             sheet_prompt = (
                 f"Character/location turnaround reference sheet, clean neutral studio backdrop, "
-                f"sharp focus, photorealistic: {sh.prompt.strip()}"
+                f"sharp focus, photorealistic: {raw_sh_prompt}"
                 if norm_role != "environment"
-                else f"Consistent interior/environment reference sheet, wide establishing shot, photorealistic: {sh.prompt.strip()}"
+                else f"Consistent interior/environment reference sheet, wide establishing shot, photorealistic: {raw_sh_prompt}"
             )
             res = await comfy.generate_image(
                 prompt=sheet_prompt,
@@ -470,7 +475,7 @@ async def apply_monitor_actions(
                 sheets[norm_role] = {
                     "image_path": img_path,
                     "url": rel_url,
-                    "description": (sh.description or sh.prompt[:120]).strip(),
+                    "description": (sh.description or raw_sh_prompt[:120]).strip(),
                 }
                 meta["reference_sheets"] = sheets
                 target.metadata_json = meta
@@ -528,7 +533,7 @@ async def apply_monitor_actions(
             id=uuid.uuid4(),
             channel_id=ch.id if ch else None,
             title=plan.create_reel.title.strip(),
-            description=plan.create_reel.description.strip(),
+            description=(plan.create_reel.description or plan.create_reel.title).strip(),
             platform=(ch.platform if ch else "Reels") or "Reels",
             content_type=(ch.content_type if ch else "Comedy") or "Comedy",
             target_duration=plan.create_reel.target_duration,
