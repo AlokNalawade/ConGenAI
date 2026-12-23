@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -76,12 +76,15 @@ def clear_chat_history() -> None:
 
 
 class MonitorChannelAction(BaseModel):
-    channel_handle_or_name: str
+    model_config = ConfigDict(extra="ignore")
+    channel_handle_or_name: Optional[str] = None
+    channel_id: Optional[str] = None
     video_engine: Optional[Literal["wan", "comfyui"]] = None
     content_type: Optional[str] = None
 
 
 class MonitorCreateChannelAction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     name: str = Field(..., min_length=2, max_length=120)
     brand_handle: Optional[str] = None
     niche: Optional[str] = "Entertainment"
@@ -92,14 +95,31 @@ class MonitorCreateChannelAction(BaseModel):
     channel_prompt: Optional[str] = None
 
 
+def _normalize_sheet_role(role: Optional[str]) -> str:
+    r = (role or "hero").strip().lower()
+    if r in {"villain", "co_star", "co-star", "costar", "partner", "supporting"}:
+        return "villain"
+    if r in {"environment", "location", "setting", "bg", "background"}:
+        return "environment"
+    return "hero"
+
+
 class MonitorGenerateSheetAction(BaseModel):
-    channel_handle_or_name: str
-    role: Literal["hero", "villain", "environment"] = "hero"
-    description: str = Field(..., min_length=3, max_length=500)
-    prompt: str = Field(..., min_length=5, max_length=1000)
+    model_config = ConfigDict(extra="ignore")
+    channel_handle_or_name: Optional[str] = None
+    channel_id: Optional[str] = None
+    role: str = "hero"
+    description: str = ""
+    prompt: str = Field(..., min_length=3, max_length=1000)
+    width: int = 1024
+    height: int = 1024
+
+    def normalized_role(self) -> str:
+        return _normalize_sheet_role(self.role)
 
 
 class MonitorAttachSheetAction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     channel_handle_or_name: Optional[str] = None
     channel_id: Optional[str] = None
     role: str = "hero"
@@ -107,12 +127,7 @@ class MonitorAttachSheetAction(BaseModel):
     description: str = ""
 
     def normalized_role(self) -> str:
-        r = (self.role or "hero").strip().lower()
-        if r in {"villain", "co_star", "co-star", "costar", "partner", "supporting"}:
-            return "villain"
-        if r in {"environment", "location", "setting", "bg", "background"}:
-            return "environment"
-        return "hero"
+        return _normalize_sheet_role(self.role)
 
 
 class MonitorCreateReelAction(BaseModel):
@@ -401,7 +416,7 @@ async def apply_monitor_actions(
 
     if plan.channel_updates:
         for upd in plan.channel_updates:
-            target = _match_channel(channels, upd.channel_handle_or_name)
+            target = _match_channel(channels, upd.channel_handle_or_name or upd.channel_id)
             if not target:
                 continue
             changed = []
@@ -425,20 +440,24 @@ async def apply_monitor_actions(
         from app.services.comfyui_service import ComfyUIService
         comfy = ComfyUIService(timeout_seconds=180.0)
         for idx, sh in enumerate(plan.generate_sheets):
-            target = _match_channel(channels, sh.channel_handle_or_name) or (channels[-1] if channels else None)
+            target = (
+                _match_channel(channels, sh.channel_handle_or_name or sh.channel_id)
+                or (channels[-1] if channels else None)
+            )
             if not target:
                 continue
+            norm_role = sh.normalized_role()
             sheet_prompt = (
                 f"Character/location turnaround reference sheet, clean neutral studio backdrop, "
                 f"sharp focus, photorealistic: {sh.prompt.strip()}"
-                if sh.role != "environment"
+                if norm_role != "environment"
                 else f"Consistent interior/environment reference sheet, wide establishing shot, photorealistic: {sh.prompt.strip()}"
             )
             res = await comfy.generate_image(
                 prompt=sheet_prompt,
                 negative_prompt="blurry, distorted, watermark, text, collage artifacts, deformed",
-                width=1024,
-                height=1024,
+                width=max(512, min(1280, int(sh.width or 1024))),
+                height=max(512, min(1280, int(sh.height or 1024))),
                 seed=100 + idx,
                 comfyui_path=target.comfyui_path,
                 free_after=(idx == len(plan.generate_sheets) - 1),
@@ -448,18 +467,18 @@ async def apply_monitor_actions(
                 meta = dict(target.metadata_json) if isinstance(target.metadata_json, dict) else {}
                 sheets = dict(meta.get("reference_sheets") or {})
                 rel_url = "/assets/images/" + os.path.basename(img_path)
-                sheets[sh.role] = {
+                sheets[norm_role] = {
                     "image_path": img_path,
                     "url": rel_url,
-                    "description": sh.description.strip(),
+                    "description": (sh.description or sh.prompt[:120]).strip(),
                 }
                 meta["reference_sheets"] = sheets
                 target.metadata_json = meta
                 flag_modified(target, "metadata_json")
                 await db.commit()
-                detail = f"{target.brand_handle or target.name} [{sh.role}]"
+                detail = f"{target.brand_handle or target.name} [{norm_role}]"
                 applied["sheets_generated"].append(detail)
-                applied["preview_images"].append({"role": sh.role, "url": rel_url})
+                applied["preview_images"].append({"role": norm_role, "url": rel_url})
                 applied["actions_taken"].append({"tool": "generate_sheet", "detail": detail})
 
     if plan.attach_sheets:
