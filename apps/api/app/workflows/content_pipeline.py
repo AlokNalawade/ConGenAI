@@ -1714,7 +1714,10 @@ class ContentPipeline:
                         inferred_voice = ctx.voice_name
                         if not inferred_voice:
                             dir_speaker = str(sc_dir.get("speaker") or "").lower()
-                            if dir_speaker == "she" or _re.match(r"^\s*(?:\[(?:she|her|woman|girl|female)[^\]]*\]|(?:she|her|woman|girl|female)\s*:)", raw_narration, _re.IGNORECASE):
+                            voice_map = (ctx.strategy_dna or {}).get("voice_map") if isinstance(ctx.strategy_dna, dict) else None
+                            if isinstance(voice_map, dict) and dir_speaker and voice_map.get(dir_speaker):
+                                inferred_voice = str(voice_map[dir_speaker])
+                            elif dir_speaker == "she" or _re.match(r"^\s*(?:\[(?:she|her|woman|girl|female)[^\]]*\]|(?:she|her|woman|girl|female)\s*:)", raw_narration, _re.IGNORECASE):
                                 inferred_voice = "af_heart"
                             elif dir_speaker == "he" or _re.match(r"^\s*(?:\[(?:he|him|man|boy|male)[^\]]*\]|(?:he|him|man|boy|male)\s*:)", raw_narration, _re.IGNORECASE):
                                 inferred_voice = "am_michael"

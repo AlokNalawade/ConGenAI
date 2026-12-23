@@ -142,21 +142,30 @@ class MonitorCreateReelAction(BaseModel):
     description: str = ""
     channel_handle_or_name: Optional[str] = None
     channel_id: Optional[str] = None
-    target_duration: int = 15
-    audio_mode: str = "voice"
-    voice_name: Optional[str] = None
-    music_style: Optional[str] = "auto"
-    music_track: Optional[str] = None
+    target_duration: Any = 15
+    audio_mode: Any = "voice"
+    voice_name: Optional[Any] = None
+    music_style: Optional[Any] = "auto"
+    music_track: Optional[Any] = None
     beats: Optional[List[Dict[str, Any]]] = None
     start_pipeline: bool = True
 
     def normalized_audio_mode(self) -> str:
-        am = (self.audio_mode or "voice").strip().lower()
+        am = str(self.audio_mode or "voice").strip().lower()
         if am in {"music", "bgm", "instrumental", "music-led"}:
             return "music"
         if am in {"silent", "mute", "none"}:
             return "silent"
         return "voice"
+
+    def resolved_voice(self) -> tuple[Optional[str], Optional[Dict[str, str]]]:
+        if isinstance(self.voice_name, dict):
+            vmap = {str(k).lower(): str(v) for k, v in self.voice_name.items() if v}
+            primary = next(iter(vmap.values()), None)
+            return primary, vmap
+        if isinstance(self.voice_name, str) and self.voice_name.strip():
+            return self.voice_name.strip(), None
+        return None, None
 
 
 class QwenMonitorResponse(BaseModel):
@@ -552,12 +561,15 @@ async def apply_monitor_actions(
         reel_desc = (cr.description or reel_title).strip()
         strategy_payload = {
             "audio_mode": cr.normalized_audio_mode(),
-            "music_style": cr.music_style or "auto",
+            "music_style": str(cr.music_style or "auto"),
         }
-        if cr.voice_name:
-            strategy_payload["voice_name"] = cr.voice_name
+        v_primary, v_map = cr.resolved_voice()
+        if v_map:
+            strategy_payload["voice_map"] = v_map
+        elif v_primary:
+            strategy_payload["voice_name"] = v_primary
         if cr.music_track:
-            strategy_payload["music_track"] = cr.music_track
+            strategy_payload["music_track"] = str(cr.music_track)
         if plan.draft_direction:
             strategy_payload["approved_reel_direction"] = plan.draft_direction
         elif cr.beats:
