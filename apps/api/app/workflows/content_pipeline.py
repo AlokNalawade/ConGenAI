@@ -2191,6 +2191,7 @@ class ContentPipeline:
                                 pass
 
                         total_scenes = max(1, len(sorted_scenes))
+                        anchor_ref_image: Optional[str] = None
                         for idx, sc_num in enumerate(sorted_scenes):
                             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
                             scene_pct_start = 35 + int((idx / total_scenes) * 45)
@@ -2206,6 +2207,8 @@ class ContentPipeline:
                                 if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
                                 else None
                             )
+                            if idx == 0 and cond_img_path and not anchor_ref_image:
+                                anchor_ref_image = cond_img_path
                             display_text = self._resolve_scene_display_text(ctx, data, is_first_scene=(idx == 0))
                             brand_overlay = ctx.brand_handle or None
                             is_animated = VisualDNAService.is_animated_pack(style_pack.name)
@@ -2277,6 +2280,8 @@ class ContentPipeline:
                                     ctx.reference_sheets,
                                     f"{raw_prompt} {data.get('visual_description') or ''} {data.get('narration') or ''}",
                                 )
+                                if not scene_refs and anchor_ref_image and idx > 0:
+                                    scene_refs = [anchor_ref_image]
                                 h3_prompt = VisualDNAService.append_minimax_audio_line(
                                     sanitized_prompt,
                                     dialogue_line=(data.get("narration") or ""),
