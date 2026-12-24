@@ -2207,7 +2207,7 @@ class ContentPipeline:
             )
             await log_manager.broadcast(
                 f"❄️ {label}: GPU/PSU cooldown pause ({cooldown_secs:.0f}s)...",
-                agent="WanVideoAgent",
+                agent=video_agent_label,
             )
             remaining = float(cooldown_secs)
             while remaining > 0:
@@ -2233,10 +2233,13 @@ class ContentPipeline:
         elif ctx.comfyui_path and comfy_service is not None:
             use_comfy_video = workflow_has_video_output(ctx.comfyui_path) or await comfy_service.supports_video_generation(ctx.comfyui_path)
 
+        video_agent_label = "ComfyUIVideoAgent" if use_comfy_video else "WanVideoAgent"
+        video_engine_label = "ComfyUI MiniMax H3" if use_comfy_video else "Wan 2.2"
+
         try:
             async with self.semaphores.image_gpu:
                 async with self.semaphores.ffmpeg:
-                    async with AgentTracker(db, ctx.content_id, "RENDER", "WanVideoAgent", provider=("comfyui" if use_comfy_video else "wan-diffusers"), model=("comfyui-minimax-h3" if use_comfy_video else service.model_id), pipeline_run_id=ctx.pipeline_run_id):
+                    async with AgentTracker(db, ctx.content_id, "RENDER", video_agent_label, provider=("comfyui" if use_comfy_video else "wan-diffusers"), model=("comfyui-minimax-h3" if use_comfy_video else service.model_id), pipeline_run_id=ctx.pipeline_run_id):
                         if not use_comfy_video and (ctx.comfyui_path or any(ctx.scene_assets[s].get("image_provider") == "comfyui" for s in sorted_scenes)):
                             try:
                                 await ComfyUIService().free_vram(ctx.comfyui_path)
@@ -2299,8 +2302,8 @@ class ContentPipeline:
                                     f"RENDER · Scene {idx + 1}/{total_scenes} (cached)",
                                 )
                                 await log_manager.broadcast(
-                                    f"⏩ Scene {sc_num}: reusing verified Wan 2.2 clip (prompt/model match)",
-                                    agent="WanVideoAgent",
+                                    f"⏩ Scene {sc_num}: reusing verified {video_engine_label} clip (prompt/model match)",
+                                    agent=video_agent_label,
                                 )
                                 scene_video_paths.append(existing_scene_vid)
                                 continue
@@ -2311,22 +2314,22 @@ class ContentPipeline:
                             if existing_scene_vid:
                                 await log_manager.broadcast(
                                     f"♻️ Scene {sc_num}: cached clip is stale or lacks provenance; regenerating.",
-                                    agent="WanVideoAgent",
+                                    agent=video_agent_label,
                                 )
                             if _is_verbose_dev_logs():
                                 mode_label = "ComfyUI MiniMax H3" if use_comfy_video else ("Wan 2.2 TI2V (ComfyUI keyframe)" if cond_img_path else "Wan 2.2")
                                 await log_manager.broadcast(
                                     f"🎞️ Scene {sc_num}: {mode_label} render starting (style={style_pack.name}, seed={scene_seed}, {aspect_ratio}, dur={min(duration, 5.0):.1f}s)\n"
                                     f"  Raw Visual Prompt: {raw_prompt}\n"
-                                    f"  Final Wan Prompt: {sanitized_prompt}\n"
+                                    f"  Final Video Prompt: {sanitized_prompt}\n"
                                     f"  Negative Prompt: {neg_prompt}\n"
                                     f"  Overlay Text: {display_text or '(none)'}",
-                                    agent="WanVideoAgent",
+                                    agent=video_agent_label,
                                 )
                             else:
                                 await log_manager.broadcast(
                                     f"🎞️ Scene {sc_num}: generating clip (seed={scene_seed}, {aspect_ratio})",
-                                    agent="WanVideoAgent",
+                                    agent=video_agent_label,
                                 )
                             if use_comfy_video and comfy_service is not None:
                                 scene_refs = _select_scene_reference_images(
@@ -2382,16 +2385,17 @@ class ContentPipeline:
                             try:
                                 from app.services.video_service import extract_video_frame
                                 from app.core.config import settings
+                                preview_prefix = "comfy_sc" if use_comfy_video else "wan_sc"
                                 preview_path = os.path.join(
                                     settings.ASSETS_DIR,
                                     "thumbnails",
-                                    f"wan_sc{sc_num}_{uuid.uuid4().hex[:6]}.jpg",
+                                    f"{preview_prefix}{sc_num}_{uuid.uuid4().hex[:6]}.jpg",
                                 )
                                 extracted = extract_video_frame(scene_vid, preview_path, timestamp_seconds=0.5)
                                 if extracted:
                                     await log_manager.broadcast(
-                                        f"✅ Scene {sc_num} Wan 2.2 keyframe ({os.path.basename(scene_vid)}, {result.get('width')}x{result.get('height')})",
-                                        agent="WanVideoAgent",
+                                        f"✅ Scene {sc_num} {video_engine_label} keyframe ({os.path.basename(scene_vid)}, {result.get('width')}x{result.get('height')})",
+                                        agent=video_agent_label,
                                         media_url=asset_url_for_path(extracted),
                                         media_type="image",
                                     )
@@ -2587,7 +2591,7 @@ class ContentPipeline:
                     retry_seed = base_seed + 7919 * (int(sc_num) + 1)
                     await _pause_gpu_cooldown(f"Scene {sc_num} retry", rev_pct)
                     await log_manager.broadcast(
-                        f"♻️ Scene {sc_num}: selective Wan retry 1/1 ({repair_prompt[:110]}...)",
+                        f"♻️ Scene {sc_num}: selective {video_engine_label} retry 1/1 ({repair_prompt[:110]}...)",
                         agent="RenderedSceneReview",
                     )
                     await self._update_job_progress(
