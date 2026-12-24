@@ -159,7 +159,7 @@ Return ONLY valid JSON with the following structure:
             + format_rule
             + "5. Never fabricate fake academic statistics or citations.\n"
             + diversity_rule
-            "Return ONLY valid JSON matching:\n"
+            + "Return ONLY valid JSON matching:\n"
             "{\n"
             "  \"videos\": [\n"
             "    {\n"
