@@ -15,7 +15,7 @@ import json
 import logging
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.agents.base import BaseAgent
 from app.models.ai_contracts import Scene, ScenePlan, ScriptResult, validate_ai_response
@@ -24,32 +24,126 @@ logger = logging.getLogger(__name__)
 
 
 class ReelBeatDirection(BaseModel):
-    beat_number: int = Field(..., ge=1)
-    duration: float = Field(default=4.0, ge=2.5, le=8.0)
-    beat_type: Literal["hook", "escalation", "reaction", "reveal", "payoff"] = "escalation"
-    visual_action: str = Field(..., min_length=5)
-    camera_direction: str = Field(default="Medium shot, 35mm lens, subtle handheld")
-    visual_prompt: str = Field(..., min_length=10)
-    speech_type: Literal["none", "dialogue", "narration"] = "none"
-    speaker: Literal["none", "she", "he", "narrator"] = "none"
+    model_config = ConfigDict(extra="ignore")
+    beat_number: int = Field(default=1, ge=1)
+    duration: float = 4.0
+    beat_type: str = "escalation"
+    visual_action: str = "Subject reacts on camera"
+    camera_direction: str = "Medium shot, 35mm lens, subtle handheld"
+    visual_prompt: str = "Photorealistic cinematic scene"
+    speech_type: str = "none"
+    speaker: str = "none"
     spoken_line: str = ""
-    delivery: Literal["neutral", "deadpan", "whisper", "sarcastic", "excited", "tense", "warm"] = "neutral"
-    pause_before_ms: int = Field(default=0, ge=0, le=1500)
-    pause_after_ms: int = Field(default=0, ge=0, le=1500)
+    delivery: str = "neutral"
+    pause_before_ms: int = 0
+    pause_after_ms: int = 0
     onscreen_text: str = ""
     sound_cue: str = ""
-    sfx_offset_s: float = Field(default=0.0, ge=0.0, le=6.0)
-    sfx_volume: float = Field(default=0.32, ge=0.0, le=1.0)
-    music_cue: Literal["none", "build", "drop_silence", "sting", "warm_groove", "tension_pulse"] = "warm_groove"
+    sfx_offset_s: float = 0.0
+    sfx_volume: float = 0.32
+    music_cue: str = "warm_groove"
+
+    @field_validator("duration", mode="before")
+    @classmethod
+    def _clamp_dur(cls, v: Any) -> float:
+        try:
+            return max(2.5, min(8.0, float(v or 4.0)))
+        except Exception:
+            return 4.0
+
+    @field_validator("beat_type", mode="before")
+    @classmethod
+    def _norm_beat_type(cls, v: Any) -> str:
+        s = str(v or "escalation").strip().lower()
+        if s in {"hook", "opening", "intro"}:
+            return "hook"
+        if s in {"reaction", "glance", "pause"}:
+            return "reaction"
+        if s in {"reveal", "twist", "discovery"}:
+            return "reveal"
+        if s in {"payoff", "punchline", "ending", "outro", "climax"}:
+            return "payoff"
+        return "escalation"
+
+    @field_validator("speech_type", mode="before")
+    @classmethod
+    def _norm_speech_type(cls, v: Any) -> str:
+        s = str(v or "none").strip().lower()
+        if s in {"none", "silent", "quiet", "no_speech", ""}:
+            return "none"
+        if s in {"narration", "narrator", "voiceover", "vo"}:
+            return "narration"
+        return "dialogue"
+
+    @field_validator("speaker", mode="before")
+    @classmethod
+    def _norm_speaker(cls, v: Any) -> str:
+        s = str(v or "none").strip().lower()
+        if s in {"none", "", "silent"}:
+            return "none"
+        if s in {"she", "her", "hers", "woman", "girl", "female", "wife", "girlfriend"}:
+            return "she"
+        if s in {"he", "him", "his", "man", "boy", "guy", "male", "husband", "boyfriend"}:
+            return "he"
+        if "female" in s or "woman" in s or "girl" in s:
+            return "she"
+        if "male" in s or "man" in s or "boy" in s:
+            return "he"
+        return "narrator"
+
+    @field_validator("delivery", mode="before")
+    @classmethod
+    def _norm_delivery(cls, v: Any) -> str:
+        s = str(v or "neutral").strip().lower()
+        if s in {"neutral", "deadpan", "whisper", "sarcastic", "excited", "tense", "warm"}:
+            return s
+        if "whisper" in s or "soft" in s:
+            return "whisper"
+        if "sarcas" in s or "teas" in s or "playful" in s:
+            return "sarcastic"
+        if "deadpan" in s or "dry" in s or "flat" in s:
+            return "deadpan"
+        if "excit" in s or "happy" in s or "laugh" in s:
+            return "excited"
+        if "tens" in s or "nervous" in s or "panic" in s:
+            return "tense"
+        if "warm" in s or "flirt" in s or "gentle" in s:
+            return "warm"
+        return "neutral"
+
+    @field_validator("music_cue", mode="before")
+    @classmethod
+    def _norm_music_cue(cls, v: Any) -> str:
+        s = str(v or "warm_groove").strip().lower()
+        if s in {"none", "build", "drop_silence", "sting", "warm_groove", "tension_pulse"}:
+            return s
+        if any(k in s for k in ("drop", "silence", "mute", "stop")):
+            return "drop_silence"
+        if any(k in s for k in ("sting", "hit", "impact", "punch")):
+            return "sting"
+        if any(k in s for k in ("build", "swell", "rise", "crescendo")):
+            return "build"
+        if any(k in s for k in ("tension", "pulse", "suspense")):
+            return "tension_pulse"
+        return "warm_groove"
+
+    @field_validator("pause_before_ms", "pause_after_ms", mode="before")
+    @classmethod
+    def _clamp_pause(cls, v: Any) -> int:
+        try:
+            return max(0, min(1500, int(v or 0)))
+        except Exception:
+            return 0
 
 
 class ReelDirectionPlan(BaseModel):
-    concept_hook: str = Field(..., min_length=3)
-    emotional_payoff: str = Field(..., min_length=3)
-    story_arc: str = Field(..., min_length=5)
-    continuity_anchor: str = Field(..., min_length=5)
-    music_mood: str = Field(default="warm_groove")
-    beats: List[ReelBeatDirection] = Field(..., min_length=2)
+    model_config = ConfigDict(extra="ignore")
+    concept_hook: str = "Visual hook"
+    emotional_payoff: str = "Satisfying payoff"
+    story_arc: str = "Hook -> escalation -> payoff"
+    continuity_anchor: str = "Consistent characters and setting"
+    music_mood: str = "warm_groove"
+    beats: List[ReelBeatDirection] = Field(..., min_length=1)
 
 
 class ReelDirectorAgent(BaseAgent):

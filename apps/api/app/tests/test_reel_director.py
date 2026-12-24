@@ -167,3 +167,34 @@ def test_mux_audio_respects_zero_sfx_volume(tmp_path):
     finally:
         if os.path.isfile(sfx):
             os.remove(sfx)
+
+
+def test_reel_direction_plan_normalizes_llm_aliases():
+    raw = {
+        "concept_hook": "Caught looking",
+        "emotional_payoff": "Funny bust",
+        "story_arc": "Look -> bust",
+        "continuity_anchor": "Living room couple",
+        "beats": [
+            {
+                "beat_number": 1,
+                "duration": 12.0,
+                "beat_type": "punchline",
+                "visual_action": "He looks surprised",
+                "visual_prompt": "Young man looking surprised on couch",
+                "speech_type": "spoken",
+                "speaker": "him",
+                "spoken_line": "I was just checking the time!",
+                "delivery": "panicked",
+                "music_cue": "swell",
+            }
+        ],
+    }
+    plan = ReelDirectionPlan.model_validate(raw)
+    b = plan.beats[0]
+    assert b.duration == 8.0
+    assert b.beat_type == "payoff"
+    assert b.speech_type == "dialogue"
+    assert b.speaker == "he"
+    assert b.delivery == "tense"
+    assert b.music_cue == "build"
