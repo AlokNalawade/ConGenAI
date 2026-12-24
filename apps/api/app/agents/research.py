@@ -117,11 +117,9 @@ Return ONLY valid JSON with the following structure:
             if requested_armor:
                 visual_subject_rule = (
                     "Each 'description' MUST honor the creator's exact setting, mood, and action from 'channel_brief'. "
-                    "When 'channel_brief' asks for a war, battle, castle battle, or game-style combat, pitch REAL EPIC MEDIEVAL WARFARE SCENES: "
-                    "e.g. 1-2 clearly separated hero knights in heavy forged steel plate armor clashing swords on stone castle battlements with flaming arrows and distant armies in smoke behind them, "
-                    "an armored warrior raising a battered shield against a volley of arrows at a breached castle gate, or a knight leading a charging shield-wall across a muddy siege battlefield with war banners and siege fire. "
-                    "Use hero-foreground + epic-battle-background framing so foreground warriors stay crisp and readable while delivering true war scale. "
-                    "NEVER replace requested war/battle scenes with quiet chapels, polishing armor, kneeling alone, modern rooms, or sci-fi/cyberpunk corridors, and NEVER pitch tangled gore piles, skulls, or horror monsters.\n"
+                    "Pitch DIVERSE, CINEMATIC WARRIOR & ACTION SEQUENCES across varied eras (e.g. Samurai, Spartan, Viking, Maratha, Roman, Medieval Knight — unless the brief locks one era) and varied environments (misty cliff ridge, breached stone gate, torchlit war tent, storm-lashed wooden bridge, pine forest in fog, dusty canyon pass, warship deck, sunlit training yard). "
+                    "Write concrete camera + physical action direction (e.g. slow deliberate sword draw, planting a war banner in gale wind, bracing a shield wall, sharpening a blade by firelight, striding through drifting smoke, surveying distant campfires from a ridge). "
+                    "Keep 1-2 clearly separated foreground subjects with ONE clean physical motion per clip; NEVER pitch mid-air flying arrow swarms, exploding buildings, mud-splash tangles, skulls, or sci-fi/cyberpunk corridors.\n"
                 )
             else:
                 visual_subject_rule = (
@@ -141,6 +139,15 @@ Return ONLY valid JSON with the following structure:
                 "Tailor each concept's 'description' to match this exact story depth—tight 1-turn punch for <=15s, full cause-and-effect + midpoint turn for 30s-60s+.\n"
             )
 
+        diversity_rule = (
+            f"6. BATCH VISUAL & ACTION DIVERSITY (CRITICAL FOR {target_count} VIDEOS): Do NOT repeat the same setting, pose, lighting, or camera shot across videos! "
+            "Assign EACH video a distinct combination of: "
+            "(a) Environment (rotate mountain ridge, stone bridge, torchlit camp, forest mist, desert canyon, coastal cliff, training courtyard, city rooftop, modern room, etc.), "
+            "(b) Action Sequence (rotate slow walk, weapon/prop draw, quiet preparation, tense standoff, aftermath stride, banner/object reveal, dialogue exchange, etc.), and "
+            "(c) Camera & Lighting (rotate 24mm wide establishing, 35mm tracking, 50mm medium, 85mm close-up; golden hour rim light, blue-hour fog, warm torchlight, overcast daylight).\n"
+            if target_count > 1
+            else ""
+        )
         system_prompt = (
             "You are an expert YouTube Shorts / Reels Trend Researcher & Channel Programmer.\n"
             "Given a channel's niche, creative brief, saved reference channels, and current trend context, "
@@ -151,6 +158,7 @@ Return ONLY valid JSON with the following structure:
             "3. Match the channel's exact genre (e.g. dark stoic motivation, satirical cartoon news, bizarre true history).\n"
             + format_rule
             + "5. Never fabricate fake academic statistics or citations.\n"
+            + diversity_rule
             "Return ONLY valid JSON matching:\n"
             "{\n"
             "  \"videos\": [\n"
