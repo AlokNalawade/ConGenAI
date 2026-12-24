@@ -16,8 +16,9 @@ DEFAULT_WAN_MODEL_ID = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 DEFAULT_NEGATIVE_PROMPT = (
     "split-screen, collage, side-by-side, vs badge, text overlay, subtitle text, "
     "pitch black, crushed shadows, underexposed, horror, scary, demonic, skull face, monster, zombie, gore, bloodied, "
-    "glowing red eyes, melted face, fused armor, extra weapons, floating sword, tangled limbs, duplicate clones, "
-    "distorted face, extra limbs, deformed hands, blurry, low quality, distorted, watermark, static frame, flicker"
+    "glowing red eyes, melted face, fused armor, hole in chest armor, fire inside armor, "
+    "six fingers, extra fingers, extra weapons, two swords in one hand, crossed blades in one hand, floating sword, "
+    "tangled limbs, duplicate clones, distorted face, extra limbs, deformed hands, blurry, low quality, distorted, watermark, static frame, flicker"
 )
 
 _MOTION_CUES = (
