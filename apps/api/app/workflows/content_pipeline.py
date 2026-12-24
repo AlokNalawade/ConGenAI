@@ -1640,6 +1640,7 @@ class ContentPipeline:
 
         is_vertical_assets = str(ctx.platform or "shorts").lower() in {"shorts", "reels", "tiktok"}
         asset_w, asset_h = (1080, 1920) if is_vertical_assets else (1920, 1080)
+        anchor_keyframe_path: Optional[str] = None
 
         async def _process_scene_assets(scene_num: int, scene_db_id: uuid.UUID, prompt: str, narration: str, scene_dur: float):
             await ensure_not_cancelled(str(ctx.content_id), db, ctx.pipeline_run_id)
@@ -1675,21 +1676,54 @@ class ContentPipeline:
                                 f"  Decorated Prompt: {enhanced_prompt}",
                                 agent="ImageAgent",
                             )
-                        if ctx.comfyui_path or neg_prompt or (asset_w, asset_h) != (1080, 1920):
-                            img_path = await image_agent.generate_image(
-                                prompt=enhanced_prompt,
-                                width=asset_w,
-                                height=asset_h,
-                                comfyui_path=ctx.comfyui_path,
-                                negative_prompt=neg_prompt,
-                                seed=scene_seed,
-                            )
-                        else:
-                            img_path = await image_agent.generate_image(prompt=enhanced_prompt)
-                        raw_provider = getattr(getattr(image_agent, "service", None), "last_provider", None)
-                        raw_model = getattr(getattr(image_agent, "service", None), "last_model", None)
-                        img_provider = raw_provider if isinstance(raw_provider, str) and raw_provider else compute_config.image.provider
-                        img_model = raw_model if isinstance(raw_model, str) and raw_model else compute_config.image.model
+                        kontext_refs = _select_scene_reference_images(
+                            ctx.reference_sheets,
+                            f"{prompt} {narration}",
+                        )
+                        if not kontext_refs and scene_num > 1 and anchor_keyframe_path and os.path.isfile(anchor_keyframe_path):
+                            kontext_refs = [anchor_keyframe_path]
+
+                        img_path = None
+                        img_provider = None
+                        img_model = None
+                        if kontext_refs and not os.getenv("TESTING"):
+                            try:
+                                from app.services.comfyui_service import ComfyUIService
+                                k_res = await ComfyUIService(timeout_seconds=180.0).generate_kontext_keyframe(
+                                    prompt=enhanced_prompt,
+                                    reference_images=kontext_refs,
+                                    width=asset_w,
+                                    height=asset_h,
+                                    seed=scene_seed,
+                                    comfyui_path=ctx.comfyui_path,
+                                )
+                                if k_res and k_res.get("path") and os.path.isfile(str(k_res["path"])):
+                                    img_path = k_res["path"]
+                                    img_provider = k_res.get("provider") or "comfyui_kontext"
+                                    img_model = k_res.get("model") or "flux1-dev-kontext"
+                                    await log_manager.broadcast(
+                                        f"🎨 Scene {scene_num}: Identity-locked Flux.1 Kontext keyframe ({os.path.basename(img_path)})",
+                                        agent="ImageAgent",
+                                    )
+                            except Exception as k_exc:
+                                logger.warning("Flux Kontext keyframe fallback to default ImageAgent for Scene %s: %s", scene_num, k_exc)
+
+                        if not img_path:
+                            if ctx.comfyui_path or neg_prompt or (asset_w, asset_h) != (1080, 1920):
+                                img_path = await image_agent.generate_image(
+                                    prompt=enhanced_prompt,
+                                    width=asset_w,
+                                    height=asset_h,
+                                    comfyui_path=ctx.comfyui_path,
+                                    negative_prompt=neg_prompt,
+                                    seed=scene_seed,
+                                )
+                            else:
+                                img_path = await image_agent.generate_image(prompt=enhanced_prompt)
+                            raw_provider = getattr(getattr(image_agent, "service", None), "last_provider", None)
+                            raw_model = getattr(getattr(image_agent, "service", None), "last_model", None)
+                            img_provider = raw_provider if isinstance(raw_provider, str) and raw_provider else compute_config.image.provider
+                            img_model = raw_model if isinstance(raw_model, str) and raw_model else compute_config.image.model
                         # Ensure vertical saliency framing for non-ComfyUI fallback images
                         if img_path and os.path.exists(img_path) and img_provider != "comfyui":
                             try:
@@ -1762,17 +1796,36 @@ class ContentPipeline:
 
             return scene_num, scene_db_id, prompt, img_path, img_provider, img_model, audio_path, actual_duration, existing_img is not None, existing_aud is not None
 
-        tasks = [
-            _process_scene_assets(
-                sc.scene_number,
-                sc.id,
-                sc.visual_prompt or f"Scene {sc.scene_number} for video about {ctx.title}",
-                sc.narration or ctx.title,
-                sc.duration
+        media_results = []
+        if db_scenes:
+            first_sc = db_scenes[0]
+            first_res = await asyncio.gather(
+                _process_scene_assets(
+                    first_sc.scene_number,
+                    first_sc.id,
+                    first_sc.visual_prompt or f"Scene {first_sc.scene_number} for video about {ctx.title}",
+                    first_sc.narration or ctx.title,
+                    first_sc.duration,
+                ),
+                return_exceptions=True,
             )
-            for sc in db_scenes
-        ]
-        media_results = await asyncio.gather(*tasks, return_exceptions=True)
+            media_results.extend(first_res)
+            if first_res and not isinstance(first_res[0], Exception):
+                first_img = first_res[0][3]
+                if first_img and os.path.isfile(str(first_img)):
+                    anchor_keyframe_path = str(first_img)
+            if len(db_scenes) > 1:
+                rest_tasks = [
+                    _process_scene_assets(
+                        sc.scene_number,
+                        sc.id,
+                        sc.visual_prompt or f"Scene {sc.scene_number} for video about {ctx.title}",
+                        sc.narration or ctx.title,
+                        sc.duration,
+                    )
+                    for sc in db_scenes[1:]
+                ]
+                media_results.extend(await asyncio.gather(*rest_tasks, return_exceptions=True))
 
         first_error = None
         for res in media_results:
@@ -2204,7 +2257,7 @@ class ContentPipeline:
                             scene_seed = int(dna.get("seed", 42)) + int(sc_num) + total_seed_offset
                             cond_img_path = (
                                 data.get("image_path")
-                                if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
+                                if data.get("image_provider") in {"comfyui", "comfyui_kontext"} and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
                                 else None
                             )
                             if idx == 0 and cond_img_path and not anchor_ref_image:
