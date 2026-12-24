@@ -19,10 +19,11 @@ _AI_SLOP_QUOTE_MARKERS = (
 )
 
 
-def _brief_has_explicit_quote_or_overlay(description: Optional[str]) -> bool:
+def _brief_has_explicit_quote_or_overlay(description: Optional[str], title: Optional[str] = None) -> bool:
     """Detect whether a user/channel brief already supplies explicit quote or overlay lines."""
     desc = str(description or "").strip()
-    if not desc:
+    ttl = str(title or "").strip()
+    if not desc and not ttl:
         return False
     desc_lower = desc.lower()
     quoted_segments = [
@@ -31,9 +32,27 @@ def _brief_has_explicit_quote_or_overlay(description: Optional[str]) -> bool:
     ]
     has_overlay_directive = any(
         marker in desc_lower
-        for marker in ("text overlay", "on-screen text", "on screen text", "ends on", "line 1", "line 2", "quote:")
+        for marker in (
+            "text overlay",
+            "on-screen text",
+            "on screen text",
+            "on-screen quote",
+            "on screen quote",
+            "ends on",
+            "line 1",
+            "line 2",
+            "quote:",
+            "overlay:",
+            "caption:",
+        )
     )
-    return bool(quoted_segments and (has_overlay_directive or "quote" in desc_lower or len(quoted_segments) >= 2))
+    has_clip_script = any(m in desc_lower for m in ("clip 1", "scene 1", "shot 1"))
+    title_words = [w for w in re.sub(r"\([^)]*\)", "", ttl).split() if w]
+    if has_overlay_directive or quoted_segments:
+        return True
+    if has_clip_script and len(title_words) >= 4:
+        return True
+    return False
 
 
 def _split_quote_two_lines(quote_text: str) -> tuple[str, str]:
@@ -116,7 +135,7 @@ Return ONLY valid JSON with the following structure:
                 "Use an unsentimental observation about price, patience, or unseen preparation.",
             ])
             has_batch_quote = any(c.get("source") == "channel-batch" for c in (candidate_quotes or []))
-            explicit_brief_quote = False if has_batch_quote else _brief_has_explicit_quote_or_overlay(description)
+            explicit_brief_quote = False if has_batch_quote else _brief_has_explicit_quote_or_overlay(description, title=topic)
             quote_rules = (
                 f"REEL FORMAT: ORIGINAL SHORT QUOTE REEL ({q_dur}s · {blueprint.target_clips} clip(s) · ON-SCREEN TEXT ONLY — ZERO VOICEOVER, ZERO CTA).\n"
                 f"- Write ONE vivid 2-line quote ({blueprint.quote_word_min}-{blueprint.quote_word_max} words total across hook + body) rooted in the Topic and User Brief.\n"

@@ -1031,9 +1031,9 @@ class ContentPipeline:
             from app.agents.script import _brief_has_explicit_quote_or_overlay
             has_batch_quote = bool(
                 isinstance(ctx.strategy_dna, dict)
-                and (ctx.strategy_dna.get("selected_quote") or ctx.strategy_dna.get("batch_sequence"))
+                and ctx.strategy_dna.get("selected_quote")
             )
-            if has_batch_quote or not _brief_has_explicit_quote_or_overlay(ctx.description):
+            if has_batch_quote or not _brief_has_explicit_quote_or_overlay(ctx.description, title=ctx.title):
                 pq = ctx.candidate_quotes[0]
                 pq_text = str(pq.get("quote") or "").strip()
                 pq_author = str(pq.get("author") or "").strip()
@@ -1104,7 +1104,7 @@ class ContentPipeline:
         strategy_desc = ctx.description
         if ctx.reel_format == "quote_reel" and ctx.candidate_quotes:
             from app.agents.script import _brief_has_explicit_quote_or_overlay
-            if not _brief_has_explicit_quote_or_overlay(ctx.description):
+            if not _brief_has_explicit_quote_or_overlay(ctx.description, title=ctx.title):
                 pq = ctx.candidate_quotes[0]
                 pq_text = str(pq.get("quote") or "").strip()
                 pq_author = str(pq.get("author") or "").strip()
