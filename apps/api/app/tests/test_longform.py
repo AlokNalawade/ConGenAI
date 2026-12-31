@@ -371,6 +371,13 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         return {}  # invalid/empty schema
 
     monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", partial_invalid_review)
+    audit_calls = []
+
+    async def fake_audit_final(*args, **kwargs):
+        audit_calls.append(kwargs)
+        return {"passed": True, "summary": "Story coherent"}
+
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.audit_final_video", fake_audit_final)
     final_mp4 = _write_mp4(str(tmp_path / "final_420.mp4"), duration=1.0)
     monkeypatch.setattr("app.services.longform_qa.probe_media_duration", lambda p: 420.0)
     report = await LongformQAService.evaluate_async(
@@ -379,20 +386,23 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         YouTubeExportPackage(video_path=final_mp4, title="T", description="D", total_duration_s=420.0),
         require_visual_qa=True,
     )
+    assert len(audit_calls) == 1
     assert report.qa_status == "incomplete"
     assert report.passed is False
     assert report.approval_required is True
     assert report.export_approved is False
 
-    # Test approve-export blocks incomplete QA without explicit override + reason
+    # Test approve-export blocks incomplete AND failed QA without explicit audit reason
     from app.services.longform_visuals import LongformVisualGenerator
     LongformVisualGenerator.save_checkpoint(
         "lf_inc_guard",
-        {
-            "project_id": "lf_inc_guard",
-            "status": "awaiting_approval",
-            "qa_report": report.model_dump(),
-        },
+        {"project_id": "lf_inc_guard", "status": "awaiting_approval", "qa_report": report.model_dump()},
+    )
+    failed_report = report.model_copy(deep=True)
+    failed_report.qa_status = "failed"
+    LongformVisualGenerator.save_checkpoint(
+        "lf_fail_guard",
+        {"project_id": "lf_fail_guard", "status": "awaiting_approval", "qa_report": failed_report.model_dump()},
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -405,13 +415,55 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         assert with_override.status_code == 200
         assert with_override.json()["qa_report"]["override_audit"]["type"] == "incomplete_qa_override"
 
-    # Test _split_oversized_shots splits an 11s shot into <=6s sub-shots
-    from app.services.longform_audio import LongformAudioProducer
+        fail_no_reason = await client.post("/api/v1/longform/lf_fail_guard/approve-export", json={"reason": "ok"})
+        assert fail_no_reason.status_code == 400
+        fail_with_reason = await client.post(
+            "/api/v1/longform/lf_fail_guard/approve-export",
+            json={"reason": "Minor lighting shift accepted by editor"},
+        )
+        assert fail_with_reason.status_code == 200
+        assert fail_with_reason.json()["qa_report"]["override_audit"]["type"] == "failed_qa_override"
+
+    # Stronger shot-splitting test: narration partitioning, cue-sheet IDs, continuity, and xfade timeline
+    from app.services.longform_audio import AudioCueItem, LongformAudioProducer
+    from app.services.longform_renderer import LongformRenderer
+
+    orig_narr = "Merchant ships unload copper ingots along the stone quay at dawn."
+    shot_plan.shots[0].narration_segment = orig_narr
     shot_plan.shots[0].actual_duration_s = 11.0
+    old_id = shot_plan.shots[0].shot_id
+    audio_p = LongformAudioPlan(
+        cue_sheet=[AudioCueItem(cue_id="c1", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, start_s=0.0, end_s=11.0)]
+    )
     before_count = len(shot_plan.shots)
-    LongformAudioProducer._split_oversized_shots(shot_plan, max_clip_s=6.0)
+    LongformAudioProducer._split_oversized_shots(shot_plan, audio_p, max_clip_s=6.0)
     assert len(shot_plan.shots) == before_count + 1
     assert all((s.actual_duration_s or s.target_duration_s) <= 6.0 for s in shot_plan.shots)
+    # Sub-shots must partition narration without duplicating it
+    sub0, sub1 = shot_plan.shots[0], shot_plan.shots[1]
+    assert sub0.narration_segment != sub1.narration_segment
+    assert f"{sub0.narration_segment} {sub1.narration_segment}".strip() == orig_narr
+    assert sub0.camera_direction != sub1.camera_direction
+    assert sub1.character_state
+    assert audio_p.cue_sheet[0].shot_id == sub0.shot_id
+
+    # Verify xfade + setpts duration reconciliation on a 2-scene mini timeline
+    sp_xf = _sample_screenplay()
+    sp_xf.scenes = sp_xf.scenes[:2]
+    sp_xf.scenes[0].transition_to_next = "fade"
+    sp_xf.scenes[0].estimated_duration_s = 2.0
+    sp_xf.scenes[1].estimated_duration_s = 2.0
+    mini_plan = LongformShotPlanner.build_shot_plan("lf_xf", cfg, sp_xf)
+    for idx, sh in enumerate(mini_plan.shots):
+        sh.actual_duration_s = 2.0
+        sh.video_path = _write_mp4(str(tmp_path / f"xf_{idx}.mp4"), duration=1.2)
+    monkeypatch.setattr("app.services.longform_renderer.probe_media_duration", probe_media_duration)
+    tl, pkg = LongformRenderer.render_final_package(
+        LongformConfig(topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p"),
+        sp_xf, mini_plan, LongformAudioPlan(),
+    )
+    assert os.path.isfile(pkg.video_path)
+    assert abs(probe_media_duration(pkg.video_path) - tl.total_duration_s) <= 0.4
 
 
 @pytest.mark.asyncio

@@ -290,13 +290,17 @@ class LongformAudioProducer:
             sfx_segments=sfx_segs,
             total_audio_duration_s=round(cursor_s, 3),
         )
-        self._split_oversized_shots(shot_plan, max_clip_s=6.0)
+        self._split_oversized_shots(shot_plan, plan, max_clip_s=6.0)
         plan.mixed_audio_path = self.mix_tracks(plan, out_dir)
         return plan
 
     @staticmethod
-    def _split_oversized_shots(shot_plan: LongformShotPlan, max_clip_s: float = 6.0) -> None:
-        """Split any shot whose audio duration exceeds max_clip_s into independently directed sub-shots."""
+    def _split_oversized_shots(
+        shot_plan: LongformShotPlan,
+        audio_plan: Optional[LongformAudioPlan] = None,
+        max_clip_s: float = 6.0,
+    ) -> None:
+        """Split any shot whose audio duration exceeds max_clip_s into independently directed sub-shots without duplicating narration."""
         import math
         from app.services.longform_shot_planner import LongformShotPlanner
 
@@ -305,27 +309,49 @@ class LongformAudioProducer:
         for sh in shot_plan.shots:
             shots_by_scene.setdefault(sh.scene_number, []).append(sh)
 
+        # Map old shot_id -> list of new sub-shot IDs (in chronological order)
+        id_remap: Dict[str, List[str]] = {}
+
         for sc_num in sorted(shots_by_scene.keys()):
             running_idx = 1
             for sh in shots_by_scene[sc_num]:
+                old_id = sh.shot_id
                 dur = float(sh.actual_duration_s or sh.target_duration_s)
                 if dur <= max_clip_s:
                     sh.shot_index = running_idx
                     sh.shot_id = f"S{sc_num:02d}_SH{running_idx:02d}"
+                    id_remap[old_id] = [sh.shot_id]
                     new_shots.append(sh)
                     running_idx += 1
                     continue
 
                 parts = max(2, int(math.ceil(dur / max_clip_s)))
                 sub_dur = round(dur / parts, 2)
+                narr_words = (sh.narration_segment or "").split()
+                word_chunk = max(1, math.ceil(len(narr_words) / parts)) if narr_words else 0
+                orig_dials = list(sh.dialogue_indices or [])
+                sub_ids: List[str] = []
+
                 for p_idx in range(parts):
                     cam, act_verb, state_desc, _ = LongformShotPlanner.SHOT_GRAMMAR[(running_idx + p_idx) % len(LongformShotPlanner.SHOT_GRAMMAR)]
                     sub = sh.model_copy(deep=True)
                     sub.shot_index = running_idx
                     sub.shot_id = f"S{sc_num:02d}_SH{running_idx:02d}"
+                    sub_ids.append(sub.shot_id)
                     sub.target_duration_s = min(max_clip_s, sub_dur)
                     sub.actual_duration_s = sub_dur
                     sub.camera_direction = cam if p_idx > 0 else sh.camera_direction
+                    # Partition narration words so sub-shots never duplicate the full narration
+                    if narr_words:
+                        sub.narration_segment = " ".join(
+                            narr_words[p_idx * word_chunk : (p_idx + 1) * word_chunk]
+                        )
+                    else:
+                        sub.narration_segment = ""
+                    # Partition dialogue indices across sub-shots
+                    sub.dialogue_indices = [
+                        d_i for idx_d, d_i in enumerate(orig_dials) if (idx_d % parts) == p_idx
+                    ]
                     if p_idx > 0:
                         sub.character_action = f"Continuation ({p_idx + 1}/{parts}): Subject {act_verb} — {sh.character_action}"
                         sub.character_state = f"{state_desc}; {sh.character_state}".strip("; ")
@@ -334,7 +360,25 @@ class LongformAudioProducer:
                     new_shots.append(sub)
                     running_idx += 1
 
+                id_remap[old_id] = sub_ids
+
         shot_plan.shots = new_shots
+
+        # Update audio_plan cue_sheet and track segments to reference the new sub-shot IDs
+        if audio_plan is not None and id_remap:
+            for cue in audio_plan.cue_sheet:
+                if cue.shot_id and cue.shot_id in id_remap:
+                    mapped = id_remap[cue.shot_id]
+                    if len(mapped) == 1:
+                        cue.shot_id = mapped[0]
+                    else:
+                        # Assign to matching sub-shot based on track type / order
+                        cue.shot_id = mapped[0] if cue.track_type in {"narration", "sfx"} else mapped[-1]
+            for seg_list in (audio_plan.narration_segments, audio_plan.dialogue_segments, audio_plan.sfx_segments):
+                for seg in seg_list:
+                    if seg.shot_id and seg.shot_id in id_remap:
+                        mapped = id_remap[seg.shot_id]
+                        seg.shot_id = mapped[0] if seg.track_type in {"narration", "sfx"} else mapped[-1]
 
     @staticmethod
     def mix_tracks(plan: LongformAudioPlan, output_dir: str) -> Optional[str]:

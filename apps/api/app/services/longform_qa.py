@@ -130,6 +130,36 @@ class LongformQAService:
                             report.failed_shot_ids.append(sh.shot_id)
                         elif sh.shot_id not in report.questionable_shot_ids:
                             report.questionable_shot_ids.append(sh.shot_id)
+                # Final story-level audit on assembled video
+                audit_res = await reviewer.audit_final_video(
+                    final_video_path=export_pkg.video_path,
+                    topic=screenplay.title,
+                    story_arc=screenplay.logline,
+                    scenes_summary=[
+                        {"scene_number": s.scene_number, "beat": s.story_beat, "narration": s.narration}
+                        for s in screenplay.scenes
+                    ],
+                    total_duration=timeline.total_duration_s,
+                )
+                if not isinstance(audit_res, dict) or not isinstance(audit_res.get("passed"), bool):
+                    invalid_review = True
+                    report.findings.append(
+                        QAFinding(
+                            check_name="final_story_audit_invalid",
+                            severity="warning",
+                            message="Final story-level audit returned an empty or invalid schema.",
+                        )
+                    )
+                elif not audit_res["passed"]:
+                    sev = "critical" if audit_res.get("severity") == "critical" else "warning"
+                    report.findings.append(
+                        QAFinding(
+                            check_name="final_story_audit",
+                            severity=sev,
+                            message=str(audit_res.get("summary") or audit_res.get("reason") or "Final story audit flagged coherence issues."),
+                        )
+                    )
+
                 vision_completed = (
                     len(expected_shots) > 0
                     and reviewed_shots == len(expected_shots)

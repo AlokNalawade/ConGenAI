@@ -268,7 +268,12 @@ async def approve_longform_export(
             "reason": req.reason.strip(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-    elif qa_report.qa_status == "failed" and req.reason.strip():
+    elif qa_report.qa_status == "failed":
+        if len(req.reason.strip()) < 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot approve failed QA without an audit reason (>= 8 chars).",
+            )
         qa_report.override_audit = {
             "type": "failed_qa_override",
             "reason": req.reason.strip(),
