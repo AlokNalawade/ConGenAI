@@ -273,6 +273,11 @@ async def test_rendered_scene_review_includes_continuity_contract_and_audits_fin
         "passed": False,
         "summary": "Character changed into modern hiker in scene 2 and ocean disappeared.",
         "story_gaps": ["Missing leap over the ocean", "Clothing inconsistency in beat 2"],
+        "character_visual_continuity": False,
+        "scene_progression_advances_story": False,
+        "dialogue_visual_match": True,
+        "climax_resolves_setup": False,
+        "narration_visual_alignment": False,
     }
     response = MagicMock()
     response.status_code = 200

@@ -663,6 +663,28 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     # Downstream scene 3 narration start_time_s must have shifted earlier from 4.5s after shots 0 & 1 shrank!
     assert rec_state["audio_plan"]["narration_segments"][0]["start_time_s"] < 4.5
 
+    # Verify rendered mixed audio is physically trimmed by FFmpeg atrim when a shot shrinks
+    long_5s_wav = _write_wav(str(tmp_path / "long_5s.wav"), duration=5.0)
+    trim_plan = LongformShotPlan(
+        project_id="lf_trim_check",
+        shots=[mini_plan.shots[0].model_copy(update={"shot_id": "S01_SH01", "actual_duration_s": 5.0})],
+    )
+    trim_audio = LongformAudioPlan(
+        narration_segments=[
+            AudioTrackSegment(
+                segment_id="narr_trim", track_type="narration", scene_number=1,
+                shot_id="S01_SH01", text="Long speech.", audio_path=long_5s_wav,
+                start_time_s=0.0, actual_duration_s=5.0,
+            )
+        ],
+        total_audio_duration_s=5.0,
+    )
+    LongformAudioProducer.resync_audio_after_shot_resize(
+        trim_plan, trim_audio, "S01_SH01", new_duration_s=1.2, output_dir=str(tmp_path / "trim_out")
+    )
+    assert trim_audio.mixed_audio_path and os.path.isfile(trim_audio.mixed_audio_path)
+    assert probe_media_duration(trim_audio.mixed_audio_path) <= 1.35
+
 
 @pytest.mark.asyncio
 async def test_seven_minute_420s_audio_loop_and_timeline_plan(tmp_path, monkeypatch):

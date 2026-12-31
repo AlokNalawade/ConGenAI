@@ -619,6 +619,15 @@ class LongformAudioProducer:
                         f"afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_st}:d=0.6,"
                         f"volume={gain * seg.volume:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
                     )
+                elif seg.actual_duration_s > 0.05:
+                    dur_s = round(float(seg.actual_duration_s), 3)
+                    fade_out_st = round(max(0.0, dur_s - 0.02), 3)
+                    filter_parts.append(
+                        f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                        f"atrim=duration={dur_s},asetpts=PTS-STARTPTS,"
+                        f"afade=t=out:st={fade_out_st}:d=0.02,"
+                        f"volume={gain * seg.volume:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
+                    )
                 else:
                     filter_parts.append(
                         f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
