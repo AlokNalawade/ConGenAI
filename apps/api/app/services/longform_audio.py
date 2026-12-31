@@ -369,6 +369,14 @@ class LongformAudioProducer:
             sub_shots_by_id = {sh.shot_id: sh for sh in shot_plan.shots}
             ffmpeg_cmd = resolve_ffmpeg_exe()
 
+            # Compute exact timeline [start, end] for every sub-shot in shot_plan
+            shot_windows: Dict[str, tuple[float, float]] = {}
+            tl_cursor = 0.0
+            for sh in shot_plan.shots:
+                d_sh = float(sh.actual_duration_s or sh.target_duration_s)
+                shot_windows[sh.shot_id] = (round(tl_cursor, 3), round(tl_cursor + d_sh, 3))
+                tl_cursor += d_sh
+
             def _slice_audio(src_path: Optional[str], start_off: float, slice_dur: float, tag: str) -> str:
                 if not src_path or not os.path.isfile(src_path):
                     raise RuntimeError(f"Cannot slice missing audio file for {tag}: {src_path}")
@@ -399,79 +407,77 @@ class LongformAudioProducer:
                     )
                 return out_wav
 
-            # Split narration segments & cues across sub-shots
-            new_narr_segs: List[AudioTrackSegment] = []
-            for seg in audio_plan.narration_segments:
-                mapped = id_remap.get(seg.shot_id or "", [])
-                if len(mapped) <= 1:
-                    if mapped:
-                        seg.shot_id = mapped[0]
-                    new_narr_segs.append(seg)
-                    continue
-                parts_n = len(mapped)
-                slice_dur = round(max(0.2, seg.actual_duration_s / parts_n), 3)
-                words = (seg.text or "").split()
-                w_chunk = max(1, (len(words) + parts_n - 1) // parts_n) if words else 0
-                for p_i, sub_id in enumerate(mapped):
-                    sub_sh = sub_shots_by_id.get(sub_id)
-                    sub_text = (sub_sh.narration_segment if sub_sh and sub_sh.narration_segment else " ".join(words[p_i * w_chunk : (p_i + 1) * w_chunk]))
-                    sub_start = round(seg.start_time_s + p_i * slice_dur, 3)
-                    sub_audio = _slice_audio(seg.audio_path, p_i * slice_dur, slice_dur, f"narr_{sub_id}")
-                    new_narr_segs.append(
-                        seg.model_copy(update={
-                            "segment_id": f"narr_{sub_id}",
-                            "shot_id": sub_id,
-                            "text": sub_text,
-                            "start_time_s": sub_start,
-                            "actual_duration_s": slice_dur,
-                            "audio_path": sub_audio,
-                        })
-                    )
-            audio_plan.narration_segments = new_narr_segs
+            def _split_segments_by_overlap(
+                segs: List[AudioTrackSegment],
+                kind: str,
+            ) -> tuple[List[AudioTrackSegment], Dict[str, List[AudioTrackSegment]]]:
+                out_segs: List[AudioTrackSegment] = []
+                remap: Dict[str, List[AudioTrackSegment]] = {}
+                for seg in segs:
+                    mapped = id_remap.get(seg.shot_id or "", [])
+                    if len(mapped) <= 1:
+                        if mapped:
+                            seg.shot_id = mapped[0]
+                        out_segs.append(seg)
+                        continue
 
-            # Synchronize dialogue segments across sub-shots (map by timing window or slice if a single line spans sub-shots)
-            new_dial_segs: List[AudioTrackSegment] = []
-            dial_remap_by_seg_id: Dict[str, List[AudioTrackSegment]] = {}
-            for seg in audio_plan.dialogue_segments:
-                mapped = id_remap.get(seg.shot_id or "", [])
-                if len(mapped) <= 1:
-                    if mapped:
-                        seg.shot_id = mapped[0]
-                    new_dial_segs.append(seg)
-                    continue
-                parts_n = len(mapped)
-                sub_dur = float(sub_shots_by_id[mapped[0]].actual_duration_s or 5.0)
-                # Anchor relative to the earliest speech/cue in this original shot
-                shot_base_start = min(
-                    [seg.start_time_s]
-                    + [ns.start_time_s for ns in new_narr_segs if ns.shot_id in mapped]
-                )
-                rel_offset = max(0.0, seg.start_time_s - shot_base_start)
-                target_sub_idx = min(parts_n - 1, int(rel_offset / max(0.5, sub_dur)))
-                if seg.actual_duration_s > sub_dur + 0.35 and parts_n - target_sub_idx > 1:
-                    # Long monologue spanning multiple sub-shots: slice its audio cleanly
-                    span_parts = parts_n - target_sub_idx
-                    d_slice = round(max(0.2, seg.actual_duration_s / span_parts), 3)
-                    created: List[AudioTrackSegment] = []
-                    for s_i in range(span_parts):
-                        sub_id = mapped[target_sub_idx + s_i]
-                        sub_audio = _slice_audio(seg.audio_path, s_i * d_slice, d_slice, f"dial_{sub_id}_{s_i + 1}")
-                        sub_seg = seg.model_copy(update={
-                            "segment_id": f"{seg.segment_id}_p{s_i + 1}",
-                            "shot_id": sub_id,
-                            "start_time_s": round(seg.start_time_s + s_i * d_slice, 3),
-                            "actual_duration_s": d_slice,
-                            "audio_path": sub_audio,
-                        })
-                        new_dial_segs.append(sub_seg)
-                        created.append(sub_seg)
-                    dial_remap_by_seg_id[seg.segment_id] = created
-                else:
-                    sub_id = mapped[target_sub_idx]
-                    sub_seg = seg.model_copy(update={"shot_id": sub_id})
-                    new_dial_segs.append(sub_seg)
-                    dial_remap_by_seg_id[seg.segment_id] = [sub_seg]
-            audio_plan.dialogue_segments = new_dial_segs
+                    seg_start = float(seg.start_time_s)
+                    seg_end = seg_start + float(seg.actual_duration_s)
+                    overlapping: List[tuple[str, float, float]] = []
+                    for sub_id in mapped:
+                        w_start, w_end = shot_windows[sub_id]
+                        ov_s = max(seg_start, w_start)
+                        ov_e = min(seg_end, w_end)
+                        if ov_e - ov_s > 0.05:
+                            overlapping.append((sub_id, ov_s, ov_e))
+
+                    if not overlapping:
+                        best_id = min(mapped, key=lambda sid: abs(shot_windows[sid][0] - seg_start))
+                        sub_seg = seg.model_copy(update={"shot_id": best_id})
+                        out_segs.append(sub_seg)
+                        remap[seg.segment_id] = [sub_seg]
+                    elif len(overlapping) == 1:
+                        sub_id = overlapping[0][0]
+                        sub_seg = seg.model_copy(update={"shot_id": sub_id})
+                        out_segs.append(sub_seg)
+                        remap[seg.segment_id] = [sub_seg]
+                    else:
+                        created: List[AudioTrackSegment] = []
+                        words = (seg.text or "").split()
+                        total_d = max(0.2, seg_end - seg_start)
+                        w_cursor = 0
+                        for ov_i, (sub_id, ov_s, ov_e) in enumerate(overlapping):
+                            ov_dur = round(max(0.2, ov_e - ov_s), 3)
+                            src_off = max(0.0, ov_s - seg_start)
+                            sub_audio = _slice_audio(seg.audio_path, src_off, ov_dur, f"{kind}_{sub_id}_{ov_i + 1}")
+                            if words:
+                                if ov_i == len(overlapping) - 1:
+                                    sub_text = " ".join(words[w_cursor:])
+                                else:
+                                    n_w = max(1, int(round(len(words) * (ov_dur / total_d))))
+                                    sub_text = " ".join(words[w_cursor : w_cursor + n_w])
+                                    w_cursor += n_w
+                            else:
+                                sub_text = seg.text
+                            sub_seg = seg.model_copy(update={
+                                "segment_id": f"{seg.segment_id}_p{ov_i + 1}",
+                                "shot_id": sub_id,
+                                "text": sub_text,
+                                "start_time_s": round(ov_s, 3),
+                                "actual_duration_s": ov_dur,
+                                "audio_path": sub_audio,
+                            })
+                            out_segs.append(sub_seg)
+                            created.append(sub_seg)
+                        remap[seg.segment_id] = created
+                return out_segs, remap
+
+            audio_plan.narration_segments, narr_remap_by_seg_id = _split_segments_by_overlap(
+                audio_plan.narration_segments, "narr"
+            )
+            audio_plan.dialogue_segments, dial_remap_by_seg_id = _split_segments_by_overlap(
+                audio_plan.dialogue_segments, "dial"
+            )
 
             new_cues: List[AudioCueItem] = []
             for cue in audio_plan.cue_sheet:
@@ -481,20 +487,15 @@ class LongformAudioProducer:
                         cue.shot_id = mapped[0]
                     new_cues.append(cue)
                     continue
-                if cue.track_type == "narration":
-                    parts_n = len(mapped)
-                    total_c_dur = max(0.2, cue.end_s - cue.start_s)
-                    c_slice = round(total_c_dur / parts_n, 3)
-                    for p_i, sub_id in enumerate(mapped):
-                        sub_sh = sub_shots_by_id.get(sub_id)
-                        st = round(cue.start_s + p_i * c_slice, 3)
+                if cue.track_type == "narration" and cue.cue_id in narr_remap_by_seg_id:
+                    for n_seg in narr_remap_by_seg_id[cue.cue_id]:
                         new_cues.append(
                             cue.model_copy(update={
-                                "cue_id": f"narr_{sub_id}",
-                                "shot_id": sub_id,
-                                "text": sub_sh.narration_segment if sub_sh else cue.text,
-                                "start_s": st,
-                                "end_s": round(st + c_slice, 3),
+                                "cue_id": n_seg.segment_id,
+                                "shot_id": n_seg.shot_id,
+                                "text": n_seg.text,
+                                "start_s": n_seg.start_time_s,
+                                "end_s": round(n_seg.start_time_s + n_seg.actual_duration_s, 3),
                             })
                         )
                 elif cue.track_type == "dialogue" and cue.cue_id in dial_remap_by_seg_id:
@@ -503,6 +504,7 @@ class LongformAudioProducer:
                             cue.model_copy(update={
                                 "cue_id": d_seg.segment_id,
                                 "shot_id": d_seg.shot_id,
+                                "text": d_seg.text,
                                 "start_s": d_seg.start_time_s,
                                 "end_s": round(d_seg.start_time_s + d_seg.actual_duration_s, 3),
                             })

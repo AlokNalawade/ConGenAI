@@ -141,6 +141,14 @@ class LongformQAService:
                     ],
                     total_duration=timeline.total_duration_s,
                 )
+                required_criteria = (
+                    "character_visual_continuity",
+                    "scene_progression_advances_story",
+                    "dialogue_visual_match",
+                    "climax_resolves_setup",
+                    "narration_visual_alignment",
+                )
+                criteria_obj = audit_res.get("criteria") if isinstance(audit_res, dict) else None
                 valid_audit_schema = (
                     isinstance(audit_res, dict)
                     and isinstance(audit_res.get("passed"), bool)
@@ -149,6 +157,8 @@ class LongformQAService:
                     and isinstance(audit_res.get("summary"), str)
                     and bool(audit_res["summary"].strip())
                     and isinstance(audit_res.get("story_gaps"), list)
+                    and isinstance(criteria_obj, dict)
+                    and all(isinstance(criteria_obj.get(k), bool) for k in required_criteria)
                 )
                 if not valid_audit_schema:
                     invalid_review = True
@@ -156,18 +166,21 @@ class LongformQAService:
                         QAFinding(
                             check_name="final_story_audit_invalid",
                             severity="warning",
-                            message="Final story-level audit returned an incomplete schema (missing score, continuity_score, summary, or story_gaps).",
+                            message="Final story-level audit returned an incomplete schema (missing score, continuity_score, summary, story_gaps, or 5 story criteria).",
                         )
                     )
-                elif not audit_res["passed"] or float(audit_res["score"]) < 60.0 or float(audit_res["continuity_score"]) < 60.0:
-                    sev = "warning" if audit_res.get("severity") == "warning" else "critical"
-                    report.findings.append(
-                        QAFinding(
-                            check_name="final_story_audit",
-                            severity=sev,
-                            message=str(audit_res.get("summary") or "Final story audit flagged coherence issues."),
+                else:
+                    failed_criteria = [k for k in required_criteria if not criteria_obj[k]]
+                    if not audit_res["passed"] or float(audit_res["score"]) < 60.0 or float(audit_res["continuity_score"]) < 60.0 or failed_criteria:
+                        sev = "warning" if audit_res.get("severity") == "warning" else "critical"
+                        detail_suffix = f" Failed criteria: {', '.join(failed_criteria)}." if failed_criteria else ""
+                        report.findings.append(
+                            QAFinding(
+                                check_name="final_story_audit",
+                                severity=sev,
+                                message=str(audit_res.get("summary") or "Final story audit flagged coherence issues.") + detail_suffix,
+                            )
                         )
-                    )
 
                 vision_completed = (
                     len(expected_shots) > 0

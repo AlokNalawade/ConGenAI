@@ -113,12 +113,34 @@ async def _run_longform_production(project_id: str) -> Dict[str, Any]:
             except ShotTooShortError as short_err:
                 if _rec_attempt >= 3:
                     raise
-                _append_job_event(
-                    state,
-                    "rendering",
-                    f"Auto-recovering short clip {short_err.shot_id} ({short_err.src_dur:.2f}s < {short_err.target_dur:.2f}s).",
-                )
-                await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
+                sh_obj = next((s for s in shot_plan.shots if s.shot_id == short_err.shot_id), None)
+                if _rec_attempt == 0:
+                    _append_job_event(
+                        state,
+                        "rendering",
+                        f"Auto-recovering short clip {short_err.shot_id} ({short_err.src_dur:.2f}s < {short_err.target_dur:.2f}s) via retry.",
+                    )
+                    await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
+                elif _rec_attempt == 1 and sh_obj is not None:
+                    next_mode = "i2v" if sh_obj.generation_mode == "r2v" else "t2v"
+                    sh_obj.generation_mode = next_mode
+                    _append_job_event(
+                        state,
+                        "rendering",
+                        f"Auto-recovering short clip {short_err.shot_id} by switching strategy to {next_mode}.",
+                    )
+                    await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
+                elif sh_obj is not None:
+                    # Final fallback: revise shot duration to fit actual generated clip within <=1.4x stretch
+                    cur_slot = float(sh_obj.actual_duration_s or sh_obj.target_duration_s)
+                    overhead = max(0.0, short_err.target_dur - cur_slot)
+                    revised_dur = round(max(0.5, short_err.src_dur * 1.38 - overhead), 2)
+                    sh_obj.actual_duration_s = revised_dur
+                    _append_job_event(
+                        state,
+                        "rendering",
+                        f"Auto-recovering short clip {short_err.shot_id} by revising slot duration to {revised_dur:.2f}s.",
+                    )
                 state["shot_plan"] = shot_plan.model_dump()
                 LongformVisualGenerator.save_checkpoint(project_id, state)
         state["timeline"] = timeline.model_dump()

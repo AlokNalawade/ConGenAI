@@ -57,6 +57,11 @@ class FinalVideoAuditResponse(BaseModel):
     passed: StrictBool
     summary: StrictStr = Field(min_length=1)
     story_gaps: List[StrictStr] = Field(default_factory=list)
+    character_visual_continuity: StrictBool = True
+    scene_progression_advances_story: StrictBool = True
+    dialogue_visual_match: StrictBool = True
+    climax_resolves_setup: StrictBool = True
+    narration_visual_alignment: StrictBool = True
 
     @field_validator("score", "continuity_score")
     @classmethod
@@ -281,7 +286,8 @@ class RenderedSceneReviewService:
                 "Do NOT fail for minor diffusion variations in armor trim, chest-plate details, silhouette thickness, or background wall/panel geometry when the protagonist, setting, and story progression clearly match. "
                 "FAIL (score < 60 or continuity_score < 60) ONLY for genuine story/continuity breaks (e.g. different person/gender/species, modern clothes replacing armor, era shift, setting teleporting from pool to street, or broken/unrelated story beats). "
                 "PASS (score >= 60 AND continuity_score >= 60) when the assembled sequence tells the requested story cohesively. "
-                "Return ONLY JSON with strict types: score (number 0-100), continuity_score (number 0-100), passed (boolean true/false), summary (string), story_gaps (array of strings).\n"
+                "Return ONLY JSON with strict types: score (number 0-100), continuity_score (number 0-100), passed (boolean true/false), summary (string), story_gaps (array of strings), "
+                "character_visual_continuity (boolean), scene_progression_advances_story (boolean), dialogue_visual_match (boolean), climax_resolves_setup (boolean), narration_visual_alignment (boolean).\n"
                 f"Frame labels: {json.dumps(labels)}\n"
                 f"Topic: {topic[:300]}\n"
                 f"Story Arc: {story_arc[:400]}\n"
@@ -307,11 +313,24 @@ class RenderedSceneReviewService:
                     f"Local vision model failed strict schema validation for final-video story audit: {exc}"
                 ) from exc
 
-            passed = validated.passed and validated.score >= self.threshold and validated.continuity_score >= self.threshold
+            criteria = {
+                "character_visual_continuity": bool(validated.character_visual_continuity),
+                "scene_progression_advances_story": bool(validated.scene_progression_advances_story),
+                "dialogue_visual_match": bool(validated.dialogue_visual_match),
+                "climax_resolves_setup": bool(validated.climax_resolves_setup),
+                "narration_visual_alignment": bool(validated.narration_visual_alignment),
+            }
+            passed = (
+                validated.passed
+                and validated.score >= self.threshold
+                and validated.continuity_score >= self.threshold
+                and all(criteria.values())
+            )
             return {
                 "passed": passed,
                 "score": validated.score,
                 "continuity_score": validated.continuity_score,
                 "summary": validated.summary[:400],
                 "story_gaps": [gap[:240] for gap in validated.story_gaps[:6]],
+                "criteria": criteria,
             }

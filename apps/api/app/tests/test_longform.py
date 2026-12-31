@@ -290,7 +290,7 @@ async def test_phases_4_to_7_end_to_end_real_signatures_reconciliation_and_retry
         # Reconciled duration must match timeline (~52s), NOT 14 * 1.4s = 19.6s!
         assert probe_media_duration(final_vid) >= 47.0
         assert len(data["export_package"]["chapters"]) == 7
-        assert data["qa_report"]["passed"] is True
+        assert data["qa_report"]["passed"] is True, data["qa_report"]["findings"]
         assert len(data["qa_report"]["sampled_frame_paths"]) == len(data["shot_plan"]["shots"])
 
         # Resume test: calling /produce again skips all 7 already-approved shots (0 new video calls)
@@ -380,6 +380,13 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
             "continuity_score": 85,
             "summary": "Story coherent",
             "story_gaps": [],
+            "criteria": {
+                "character_visual_continuity": True,
+                "scene_progression_advances_story": True,
+                "dialogue_visual_match": True,
+                "climax_resolves_setup": True,
+                "narration_visual_alignment": True,
+            },
         }
 
     monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.audit_final_video", fake_audit_final)
@@ -437,6 +444,13 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
             "continuity_score": 45,
             "summary": "Narrative is disconnected",
             "story_gaps": ["Missing climax payoff"],
+            "criteria": {
+                "character_visual_continuity": True,
+                "scene_progression_advances_story": False,
+                "dialogue_visual_match": True,
+                "climax_resolves_setup": False,
+                "narration_visual_alignment": True,
+            },
         }
 
     # Incomplete story audit schema (missing score/continuity_score/story_gaps) -> qa_status == "incomplete"
@@ -506,15 +520,44 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     assert f"{sub0.narration_segment} {sub1.narration_segment}".strip() == orig_narr
     assert sub0.camera_direction != sub1.camera_direction
     assert sub1.character_state
-    assert len(audio_p.narration_segments) == 2
-    assert audio_p.narration_segments[0].shot_id == sub0.shot_id
-    assert audio_p.narration_segments[1].shot_id == sub1.shot_id
-    assert audio_p.narration_segments[1].start_time_s == pytest.approx(2.5, abs=0.05)
-    assert audio_p.dialogue_segments[0].shot_id == sub0.shot_id
-    assert audio_p.dialogue_segments[1].shot_id == sub1.shot_id
-    dial_cues = [c for c in audio_p.cue_sheet if c.track_type == "dialogue"]
-    assert dial_cues[0].shot_id == sub0.shot_id
-    assert dial_cues[1].shot_id == sub1.shot_id
+    # 1) Boundary-crossing narration (0.0 -> 7.0s across 5.5s boundary) splits at actual sub-shot start 5.5s
+    narr_7s = _write_wav(str(tmp_path / "narr_7s.wav"), duration=7.0)
+    audio_p_narr = LongformAudioPlan(
+        narration_segments=[
+            AudioTrackSegment(segment_id="narr_old", track_type="narration", scene_number=1, shot_id="S01_SH01", text=orig_narr, audio_path=narr_7s, start_time_s=0.0, actual_duration_s=7.0)
+        ],
+        cue_sheet=[AudioCueItem(cue_id="narr_old", track_type="narration", scene_number=1, shot_id="S01_SH01", text=orig_narr, start_s=0.0, end_s=7.0)],
+    )
+    sp_narr = shot_plan.model_copy(deep=True)
+    sp_narr.shots = [sub0.model_copy(update={"shot_id": "S01_SH01", "narration_segment": orig_narr, "actual_duration_s": 11.0})] + sp_narr.shots[2:]
+    LongformAudioProducer._split_oversized_shots(sp_narr, audio_p_narr, max_clip_s=6.0)
+    assert audio_p_narr.narration_segments[0].start_time_s == pytest.approx(0.0, abs=0.05)
+    assert audio_p_narr.narration_segments[1].start_time_s == pytest.approx(5.5, abs=0.05)
+
+    # 2) Boundary-crossing dialogue (4.5 -> 6.5s across 5.5s boundary) slices across sub0 and sub1
+    d_cross_wav = _write_wav(str(tmp_path / "d_cross.wav"), duration=2.0)
+    audio_p_cross = LongformAudioPlan(
+        narration_segments=[
+            AudioTrackSegment(segment_id="narr_old", track_type="narration", scene_number=1, shot_id="S01_SH01", text=orig_narr, audio_path=src_wav, start_time_s=0.0, actual_duration_s=4.0)
+        ],
+        dialogue_segments=[
+            AudioTrackSegment(segment_id="dial_1", track_type="dialogue", scene_number=1, shot_id="S01_SH01", speaker="Kael", text="Check the manifest.", audio_path=d1_wav, start_time_s=1.0, actual_duration_s=2.0),
+            AudioTrackSegment(segment_id="dial_cross", track_type="dialogue", scene_number=1, shot_id="S01_SH01", speaker="Messenger", text="Hold the gate right now!", audio_path=d_cross_wav, start_time_s=4.5, actual_duration_s=2.0),
+        ],
+        cue_sheet=[
+            AudioCueItem(cue_id="narr_old", track_type="narration", scene_number=1, shot_id="S01_SH01", text=orig_narr, start_s=0.0, end_s=4.0),
+            AudioCueItem(cue_id="dial_1", track_type="dialogue", scene_number=1, shot_id="S01_SH01", speaker="Kael", text="Check the manifest.", start_s=1.0, end_s=3.0),
+            AudioCueItem(cue_id="dial_cross", track_type="dialogue", scene_number=1, shot_id="S01_SH01", speaker="Messenger", text="Hold the gate right now!", start_s=4.5, end_s=6.5),
+        ],
+    )
+    shot_plan_cross = shot_plan.model_copy(deep=True)
+    shot_plan_cross.shots = [sub0.model_copy(update={"shot_id": "S01_SH01", "narration_segment": orig_narr, "actual_duration_s": 11.0})] + shot_plan_cross.shots[2:]
+    LongformAudioProducer._split_oversized_shots(shot_plan_cross, audio_p_cross, max_clip_s=6.0)
+    c_sub0, c_sub1 = shot_plan_cross.shots[0], shot_plan_cross.shots[1]
+    assert len(audio_p_cross.dialogue_segments) == 3  # dial_1 on sub0, dial_cross split into sub0 & sub1!
+    assert audio_p_cross.dialogue_segments[1].shot_id == c_sub0.shot_id
+    assert audio_p_cross.dialogue_segments[2].shot_id == c_sub1.shot_id
+    assert audio_p_cross.dialogue_segments[2].start_time_s == pytest.approx(5.5, abs=0.05)
 
     # Missing audio file must fail explicitly instead of silently reusing original
     bad_plan = LongformShotPlan(project_id="bad_slice", shots=[sub0.model_copy(update={"actual_duration_s": 10.0, "shot_id": "S01_SH01"})])
@@ -575,7 +618,8 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
 
     async def fake_rec_retry(self, cfg_r, sp_r, shot_id_r, prompt_override=None):
         sh_t = next(s for s in sp_r.shots if s.shot_id == shot_id_r)
-        sh_t.video_path = _write_mp4(str(tmp_path / "rec_fixed.mp4"), duration=2.1)
+        # Keep returning 0.9s clip to verify strategy-switch + duration-revision fallback recovers!
+        sh_t.video_path = _write_mp4(str(tmp_path / "rec_still_short.mp4"), duration=0.9)
         sh_t.approved = True
         return sh_t
 
@@ -586,7 +630,7 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     monkeypatch.setattr(LongformVisualGenerator, "retry_single_shot", fake_rec_retry)
     rec_state = await _run_longform_production(rec_id)
     assert os.path.isfile(rec_state["export_package"]["video_path"])
-    assert any("Auto-recovering short clip" in ev.get("detail", "") for ev in rec_state.get("job_history", []))
+    assert any("revising slot duration" in ev.get("detail", "") for ev in rec_state.get("job_history", []))
 
 
 @pytest.mark.asyncio
