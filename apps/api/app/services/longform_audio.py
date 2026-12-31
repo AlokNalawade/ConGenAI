@@ -290,8 +290,51 @@ class LongformAudioProducer:
             sfx_segments=sfx_segs,
             total_audio_duration_s=round(cursor_s, 3),
         )
+        self._split_oversized_shots(shot_plan, max_clip_s=6.0)
         plan.mixed_audio_path = self.mix_tracks(plan, out_dir)
         return plan
+
+    @staticmethod
+    def _split_oversized_shots(shot_plan: LongformShotPlan, max_clip_s: float = 6.0) -> None:
+        """Split any shot whose audio duration exceeds max_clip_s into independently directed sub-shots."""
+        import math
+        from app.services.longform_shot_planner import LongformShotPlanner
+
+        new_shots: List[LongformShot] = []
+        shots_by_scene: Dict[int, List[LongformShot]] = {}
+        for sh in shot_plan.shots:
+            shots_by_scene.setdefault(sh.scene_number, []).append(sh)
+
+        for sc_num in sorted(shots_by_scene.keys()):
+            running_idx = 1
+            for sh in shots_by_scene[sc_num]:
+                dur = float(sh.actual_duration_s or sh.target_duration_s)
+                if dur <= max_clip_s:
+                    sh.shot_index = running_idx
+                    sh.shot_id = f"S{sc_num:02d}_SH{running_idx:02d}"
+                    new_shots.append(sh)
+                    running_idx += 1
+                    continue
+
+                parts = max(2, int(math.ceil(dur / max_clip_s)))
+                sub_dur = round(dur / parts, 2)
+                for p_idx in range(parts):
+                    cam, act_verb, state_desc, _ = LongformShotPlanner.SHOT_GRAMMAR[(running_idx + p_idx) % len(LongformShotPlanner.SHOT_GRAMMAR)]
+                    sub = sh.model_copy(deep=True)
+                    sub.shot_index = running_idx
+                    sub.shot_id = f"S{sc_num:02d}_SH{running_idx:02d}"
+                    sub.target_duration_s = min(max_clip_s, sub_dur)
+                    sub.actual_duration_s = sub_dur
+                    sub.camera_direction = cam if p_idx > 0 else sh.camera_direction
+                    if p_idx > 0:
+                        sub.character_action = f"Continuation ({p_idx + 1}/{parts}): Subject {act_verb} — {sh.character_action}"
+                        sub.character_state = f"{state_desc}; {sh.character_state}".strip("; ")
+                        sub.visual_prompt = f"{cam}, {sub.character_action}, {sh.lighting}"
+                        sub.sfx_prompt = ""
+                    new_shots.append(sub)
+                    running_idx += 1
+
+        shot_plan.shots = new_shots
 
     @staticmethod
     def mix_tracks(plan: LongformAudioPlan, output_dir: str) -> Optional[str]:

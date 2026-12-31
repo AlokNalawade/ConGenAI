@@ -3,7 +3,7 @@
 import os
 import re
 import subprocess
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -42,6 +42,7 @@ class LongformQAReport(BaseModel):
     findings: List[QAFinding] = Field(default_factory=list)
     max_audio_db: Optional[float] = None
     mean_audio_db: Optional[float] = None
+    override_audit: Optional[Dict[str, Any]] = None
 
 
 class LongformQAService:
@@ -86,14 +87,14 @@ class LongformQAService:
         )
         vision_completed = False
         if vision_required:
+            expected_shots = [sh for sh in shot_plan.shots if sh.video_path and os.path.isfile(sh.video_path)]
+            reviewed_shots = 0
+            invalid_review = False
             try:
                 from app.services.rendered_scene_review import RenderedSceneReviewService
                 reviewer = RenderedSceneReviewService()
                 prev_vid = None
-                reviewed_any = False
-                for sh in shot_plan.shots:
-                    if not sh.video_path or not os.path.isfile(sh.video_path):
-                        continue
+                for sh in expected_shots:
                     res = await reviewer.review_clip(
                         video_path=sh.video_path,
                         scene_number=sh.scene_number,
@@ -102,9 +103,20 @@ class LongformQAService:
                         previous_video_path=prev_vid,
                         topic=screenplay.title,
                     )
-                    reviewed_any = True
+                    if not isinstance(res, dict) or not isinstance(res.get("passed"), bool):
+                        invalid_review = True
+                        report.findings.append(
+                            QAFinding(
+                                check_name="vision_review_invalid_response",
+                                severity="warning",
+                                shot_id=sh.shot_id,
+                                message="Vision QA returned an empty or invalid review schema.",
+                            )
+                        )
+                        continue
+                    reviewed_shots += 1
                     prev_vid = sh.video_path
-                    if isinstance(res, dict) and not res.get("passed", True):
+                    if not res["passed"]:
                         sev: Severity = "critical" if res.get("severity") == "critical" else "warning"
                         report.findings.append(
                             QAFinding(
@@ -118,7 +130,11 @@ class LongformQAService:
                             report.failed_shot_ids.append(sh.shot_id)
                         elif sh.shot_id not in report.questionable_shot_ids:
                             report.questionable_shot_ids.append(sh.shot_id)
-                vision_completed = reviewed_any
+                vision_completed = (
+                    len(expected_shots) > 0
+                    and reviewed_shots == len(expected_shots)
+                    and not invalid_review
+                )
             except Exception as exc:
                 report.findings.append(
                     QAFinding(check_name="vision_review_incomplete", severity="warning", message=f"Vision QA could not complete: {exc}")

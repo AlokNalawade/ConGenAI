@@ -1,10 +1,11 @@
 """API router for Long-form Video Production (Phases 1-7)."""
 
+from datetime import datetime, timezone
 import asyncio
 import os
 import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Body, APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -23,6 +24,20 @@ _ACTIVE_LONGFORM_TASKS: Dict[str, asyncio.Task] = {}
 
 class RetryShotRequest(BaseModel):
     prompt_override: Optional[str] = None
+
+
+class ApproveExportRequest(BaseModel):
+    override_incomplete: bool = False
+    reason: str = ""
+
+
+def _append_job_event(state: Dict[str, Any], status: str, detail: str = "") -> None:
+    history = state.setdefault("job_history", [])
+    history.append({
+        "status": status,
+        "detail": detail,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
 
 
 def _load_or_404(project_id: str) -> Dict[str, Any]:
@@ -141,10 +156,12 @@ async def plan_longform_project(
     director = LongformStoryDirector()
     try:
         screenplay = await director.generate_screenplay(config)
+        shot_plan = await LongformShotPlanner.build_shot_plan_with_llm(
+            project_id, config, screenplay, strict=True
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    shot_plan = await LongformShotPlanner.build_shot_plan_with_llm(project_id, config, screenplay)
     runtime_plan = _compute_runtime_plan(config, screenplay, shot_plan)
     if not runtime_plan.within_tolerance and not allow_runtime_mismatch:
         raise HTTPException(status_code=400, detail=runtime_plan.recommendation)
@@ -178,15 +195,26 @@ async def produce_longform_project(
         if existing and not existing.done():
             return state
         state["status"] = "queued"
+        state["execution_mode"] = "arq_worker"
+        _append_job_event(state, "queued", "Persisted queued state before ARQ enqueue.")
+        LongformVisualGenerator.save_checkpoint(project_id, state)
+
         from app.workflows.task_queue import enqueue_longform_job
         arq_job_id = await enqueue_longform_job(project_id)
         if arq_job_id:
             state["arq_job_id"] = arq_job_id
-            state["execution_mode"] = "arq_worker"
             LongformVisualGenerator.save_checkpoint(project_id, state)
             return state
 
+        if settings.ENV.lower() == "production":
+            state["status"] = "failed"
+            state["error"] = "Durable Redis/ARQ worker is unavailable in production."
+            _append_job_event(state, "failed", state["error"])
+            LongformVisualGenerator.save_checkpoint(project_id, state)
+            raise HTTPException(status_code=503, detail=state["error"])
+
         state["execution_mode"] = "in_process_fallback"
+        _append_job_event(state, "queued", "Redis unavailable in dev; using in-process fallback.")
         LongformVisualGenerator.save_checkpoint(project_id, state)
         _ACTIVE_LONGFORM_TASKS[project_id] = asyncio.create_task(_run_longform_production(project_id))
         return state
@@ -220,14 +248,36 @@ async def retry_longform_shot(project_id: str, shot_id: str, req: RetryShotReque
 
 
 @router.post("/{project_id}/approve-export", dependencies=[Depends(require_admin_api_key)])
-async def approve_longform_export(project_id: str):
-    """Explicitly approve final export when QA flagged critical issues."""
+async def approve_longform_export(
+    project_id: str,
+    req: ApproveExportRequest = Body(default_factory=ApproveExportRequest),
+):
+    """Approve final export, blocking incomplete QA unless explicitly overridden with an audit reason."""
     state = _load_or_404(project_id)
     if not state.get("qa_report"):
         raise HTTPException(status_code=400, detail="Project has not been rendered/evaluated yet.")
     qa_report = LongformQAReport.model_validate(state["qa_report"])
+    if qa_report.qa_status == "incomplete":
+        if not req.override_incomplete or len(req.reason.strip()) < 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot approve incomplete QA without override_incomplete=true and an audit reason (>= 8 chars).",
+            )
+        qa_report.override_audit = {
+            "type": "incomplete_qa_override",
+            "reason": req.reason.strip(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    elif qa_report.qa_status == "failed" and req.reason.strip():
+        qa_report.override_audit = {
+            "type": "failed_qa_override",
+            "reason": req.reason.strip(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
     qa_report.export_approved = True
     state["qa_report"] = qa_report.model_dump()
     state["status"] = "completed"
+    _append_job_event(state, "completed", f"Export approved (qa_status={qa_report.qa_status}).")
     LongformVisualGenerator.save_checkpoint(project_id, state)
     return state

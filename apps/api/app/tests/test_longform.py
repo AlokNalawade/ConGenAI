@@ -216,7 +216,31 @@ async def test_phases_4_to_7_end_to_end_real_signatures_reconciliation_and_retry
         # Deliberately return a shorter 1.4s clip so Phase 6 must reconcile/pad it to >= 2.5s!
         return {"path": _write_mp4(p, duration=1.4)}
 
+    async def fake_llm_storyboard(self, system_prompt, user_prompt, model=None, json_mode=False, temperature=None):
+        import json as _json
+        return _json.dumps({
+            "shots": [
+                {
+                    "camera_direction": "24mm wide establishing shot",
+                    "character_action": "Kael surveys Ugarit harbor docks at dawn as copper arrives",
+                    "character_state": "alert, scanning the pier",
+                    "visual_prompt": "24mm wide establishing shot of Ugarit harbor docks at dawn",
+                    "sfx_prompt": "harbor waves and gull cries",
+                    "sfx_trigger_offset_s": 0.2,
+                },
+                {
+                    "camera_direction": "50mm medium tracking shot",
+                    "character_action": "Kael inspects the bronze ledger by the stone quay",
+                    "character_state": "focused, frowning at missing entries",
+                    "visual_prompt": "50mm medium shot of Ugarit harbor quay ledger inspection",
+                    "sfx_prompt": "parchment rustle and footsteps",
+                    "sfx_trigger_offset_s": 0.3,
+                },
+            ]
+        })
+
     monkeypatch.setattr(LongformStoryDirector, "generate_screenplay", fake_generate_screenplay)
+    monkeypatch.setattr("app.services.llm_service.LLMService.generate", fake_llm_storyboard)
     monkeypatch.setattr("app.services.tts_service.TTSService.generate_voice", fake_tts)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_image", fake_gen_image)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_kontext_keyframe", fake_gen_kontext)
@@ -337,8 +361,16 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         entries.append(TimelineEntry(shot_id=sh.shot_id, scene_number=sh.scene_number, start_s=t, end_s=t + 5.0, duration_s=5.0, video_path=sh.video_path))
         t += 5.0
 
-    # Patch RenderedSceneReviewService.review_clip to raise -> incomplete QA
-    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", broken_llm)
+    # Patch RenderedSceneReviewService.review_clip to return invalid schema on 2nd shot -> incomplete QA
+    call_n = {"i": 0}
+
+    async def partial_invalid_review(*args, **kwargs):
+        call_n["i"] += 1
+        if call_n["i"] == 1:
+            return {"passed": True, "summary": "ok"}
+        return {}  # invalid/empty schema
+
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", partial_invalid_review)
     final_mp4 = _write_mp4(str(tmp_path / "final_420.mp4"), duration=1.0)
     monkeypatch.setattr("app.services.longform_qa.probe_media_duration", lambda p: 420.0)
     report = await LongformQAService.evaluate_async(
@@ -351,6 +383,35 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     assert report.passed is False
     assert report.approval_required is True
     assert report.export_approved is False
+
+    # Test approve-export blocks incomplete QA without explicit override + reason
+    from app.services.longform_visuals import LongformVisualGenerator
+    LongformVisualGenerator.save_checkpoint(
+        "lf_inc_guard",
+        {
+            "project_id": "lf_inc_guard",
+            "status": "awaiting_approval",
+            "qa_report": report.model_dump(),
+        },
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        no_override = await client.post("/api/v1/longform/lf_inc_guard/approve-export", json={})
+        assert no_override.status_code == 400
+        with_override = await client.post(
+            "/api/v1/longform/lf_inc_guard/approve-export",
+            json={"override_incomplete": True, "reason": "Manually verified all 84 shots in preview"},
+        )
+        assert with_override.status_code == 200
+        assert with_override.json()["qa_report"]["override_audit"]["type"] == "incomplete_qa_override"
+
+    # Test _split_oversized_shots splits an 11s shot into <=6s sub-shots
+    from app.services.longform_audio import LongformAudioProducer
+    shot_plan.shots[0].actual_duration_s = 11.0
+    before_count = len(shot_plan.shots)
+    LongformAudioProducer._split_oversized_shots(shot_plan, max_clip_s=6.0)
+    assert len(shot_plan.shots) == before_count + 1
+    assert all((s.actual_duration_s or s.target_duration_s) <= 6.0 for s in shot_plan.shots)
 
 
 @pytest.mark.asyncio
