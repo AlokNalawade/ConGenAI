@@ -46,8 +46,9 @@ class LongformVisualGenerator:
         self,
         config: LongformConfig,
         shot_plan: LongformShotPlan,
+        on_checkpoint: Optional[Callable[[LongformShotPlan], None]] = None,
     ) -> LongformShotPlan:
-        """Generate character & environment reference images before shot rendering (resumable)."""
+        """Generate character & environment reference images before shot rendering (resumable per ref)."""
         comfy = ComfyUIService(timeout_seconds=180.0)
         w, h = config.target_dimensions
         all_refs: List[ReferenceAssetSpec] = shot_plan.character_refs + shot_plan.environment_refs
@@ -62,6 +63,8 @@ class LongformVisualGenerator:
                 comfyui_path=self.comfyui_path,
             )
             ref.image_path = res.get("path")
+            if on_checkpoint:
+                on_checkpoint(shot_plan)
         return shot_plan
 
     async def _generate_shot_clip(
@@ -91,7 +94,7 @@ class LongformVisualGenerator:
             if prev_keyframe and os.path.isfile(prev_keyframe):
                 kf_res = await comfy.generate_kontext_keyframe(
                     prompt=f"{shot.visual_prompt}. Continuity: {shot.continuity_instructions}",
-                    reference_image_path=prev_keyframe,
+                    reference_images=[prev_keyframe],
                     width=w,
                     height=h,
                     seed=seed,
@@ -105,7 +108,7 @@ class LongformVisualGenerator:
                     seed=seed,
                     comfyui_path=self.comfyui_path,
                 )
-            shot.keyframe_path = kf_res.get("path")
+            shot.keyframe_path = (kf_res or {}).get("path")
 
         # Determine video generation mode: r2v, i2v, or t2v
         use_comfy = self.backend == "comfyui" or (
@@ -153,9 +156,7 @@ class LongformVisualGenerator:
         on_checkpoint: Optional[Callable[[LongformShotPlan], None]] = None,
     ) -> LongformShotPlan:
         """Generate all shots sequentially, skipping already-approved shots on resume."""
-        await self.generate_reference_assets(config, shot_plan)
-        if on_checkpoint:
-            on_checkpoint(shot_plan)
+        await self.generate_reference_assets(config, shot_plan, on_checkpoint=on_checkpoint)
 
         ref_map: Dict[str, str] = {
             r.ref_id: r.image_path
@@ -176,6 +177,10 @@ class LongformVisualGenerator:
                 shot.last_error = str(exc)
             if on_checkpoint:
                 on_checkpoint(shot_plan)
+
+        failed = [f"{s.shot_id} ({s.last_error or 'missing video'})" for s in shot_plan.shots if not s.approved or not s.video_path or not os.path.isfile(s.video_path)]
+        if failed:
+            raise RuntimeError("Shot generation blocked by failed shots: " + "; ".join(failed))
         return shot_plan
 
     async def retry_single_shot(

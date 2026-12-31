@@ -163,17 +163,25 @@ class LongformRenderer:
         final_mp4 = os.path.join(settings.ASSETS_DIR, "videos", f"longform_{shot_plan.project_id}_{uuid.uuid4().hex[:6]}.mp4")
         os.makedirs(os.path.dirname(final_mp4), exist_ok=True)
 
-        # Build normalized video stream across all timeline entries
+        # Build normalized video stream across all timeline entries, reconciling actual clip duration
         filter_parts: List[str] = []
         v_labels: List[str] = []
         cmd: List[str] = [ffmpeg_cmd, "-y"]
         for idx, ent in enumerate(timeline.entries):
             cmd.extend(["-i", ent.video_path])
-            pad_filter = f",tpad=stop_mode=clone:stop_duration={ent.pause_after_s:.3f}" if ent.pause_after_s > 0 else ""
+            src_dur = probe_media_duration(ent.video_path) or ent.duration_s
+            target_clip_dur = ent.duration_s + ent.pause_after_s
+            if src_dur + 0.05 < target_clip_dur:
+                pad_s = max(0.05, target_clip_dur - src_dur)
+                dur_filter = f",tpad=stop_mode=clone:stop_duration={pad_s:.3f},trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
+            elif src_dur - 0.05 > target_clip_dur:
+                dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
+            else:
+                dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
             filter_parts.append(
                 f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps},format=yuv420p"
-                f"{pad_filter}[v{idx}]"
+                f"{dur_filter}[v{idx}]"
             )
             v_labels.append(f"[v{idx}]")
 
@@ -201,8 +209,7 @@ class LongformRenderer:
             "-preset", "medium",
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
-            "-shortest" if has_mix else "-t",
-            *([] if has_mix else [f"{timeline.total_duration_s:.3f}"]),
+            "-t", f"{timeline.total_duration_s:.3f}",
             final_mp4,
         ])
         subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)

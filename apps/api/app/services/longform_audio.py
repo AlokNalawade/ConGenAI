@@ -1,4 +1,4 @@
-"""Phase 4: Long-form audio production (separate narration & dialogue tracks, SFX triggers, music, and ducked mix)."""
+"""Phase 4: Long-form audio cue sheet, shot-synchronized narration/dialogue, ComfyUI music, SFX, and ducked mix."""
 
 import os
 import subprocess
@@ -8,10 +8,26 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.services.audio_design_service import render_scene_sfx
+from app.services.comfyui_service import ComfyUIService
 from app.services.longform_director import LongformScreenplay
 from app.services.longform_shot_planner import LongformShot, LongformShotPlan
 from app.services.tts_service import TTSService
 from app.services.video_service import probe_media_duration, resolve_background_music, resolve_ffmpeg_exe
+
+
+class AudioCueItem(BaseModel):
+    cue_id: str
+    track_type: Literal["narration", "dialogue", "music", "sfx"]
+    scene_number: int
+    shot_id: Optional[str] = None
+    speaker: Optional[str] = None
+    voice_profile: Optional[str] = None
+    emotion: str = "neutral"
+    text: str = ""
+    prompt: str = ""
+    start_s: float = 0.0
+    end_s: float = 0.0
+    pause_after_s: float = 0.0
 
 
 class AudioTrackSegment(BaseModel):
@@ -21,6 +37,7 @@ class AudioTrackSegment(BaseModel):
     shot_id: Optional[str] = None
     speaker: Optional[str] = None
     voice_profile: Optional[str] = None
+    emotion: str = "neutral"
     text: str = ""
     prompt: str = ""
     audio_path: Optional[str] = None
@@ -30,6 +47,7 @@ class AudioTrackSegment(BaseModel):
 
 
 class LongformAudioPlan(BaseModel):
+    cue_sheet: List[AudioCueItem] = Field(default_factory=list)
     narration_segments: List[AudioTrackSegment] = Field(default_factory=list)
     dialogue_segments: List[AudioTrackSegment] = Field(default_factory=list)
     music_segments: List[AudioTrackSegment] = Field(default_factory=list)
@@ -39,15 +57,38 @@ class LongformAudioPlan(BaseModel):
 
 
 class LongformAudioProducer:
-    """Produces independent narration, dialogue, music, and SFX tracks and adjusts shot timing."""
+    """Produces shot-synchronized narration, dialogue, music, and SFX tracks from an audio cue sheet."""
 
-    def __init__(self, narrator_voice: str = "af_heart"):
+    def __init__(self, narrator_voice: str = "af_heart", comfyui_path: Optional[str] = None):
         self.narrator_voice = narrator_voice
+        self.comfyui_path = comfyui_path or getattr(settings, "COMFYUI_HOST", "http://127.0.0.1:8188")
         self.tts = TTSService()
 
     @staticmethod
     def _build_voice_map(screenplay: LongformScreenplay) -> Dict[str, str]:
         return {c.name.lower(): c.voice_profile for c in screenplay.characters}
+
+    async def _generate_scene_music(self, prompt: str, duration: float, seed: int) -> Optional[str]:
+        """Try ComfyUI music generation with constructed prompt first; fall back to local library/pulse."""
+        try:
+            comfy = ComfyUIService(timeout_seconds=180.0)
+            res = await comfy.generate_music(
+                prompt=prompt,
+                duration=min(30.0, max(4.0, float(duration))),
+                seed=seed,
+                comfyui_path=self.comfyui_path,
+                free_after=False,
+            )
+            path = (res or {}).get("path")
+            if path and os.path.isfile(path):
+                return path
+        except Exception:
+            pass
+        return resolve_background_music(
+            preferred_track=prompt,
+            duration=duration,
+            generate_fallback_pulse=True,
+        )
 
     async def produce_audio(
         self,
@@ -59,6 +100,7 @@ class LongformAudioProducer:
         os.makedirs(out_dir, exist_ok=True)
         voice_map = self._build_voice_map(screenplay)
 
+        cue_sheet: List[AudioCueItem] = []
         narration_segs: List[AudioTrackSegment] = []
         dialogue_segs: List[AudioTrackSegment] = []
         music_segs: List[AudioTrackSegment] = []
@@ -72,104 +114,152 @@ class LongformAudioProducer:
         for sc in sorted(screenplay.scenes, key=lambda s: s.scene_number):
             sc_start_s = cursor_s
             sc_shots = shots_by_scene.get(sc.scene_number, [])
-            speech_cursor = sc_start_s
-
-            # 1. Narration track (independent of dialogue)
-            if sc.narration.strip():
-                narr_path = await self.tts.generate_voice(
-                    text=sc.narration.strip(),
-                    voice=self.narrator_voice,
-                    emotion="calm",
-                )
-                narr_dur = max(0.5, probe_media_duration(narr_path) or 2.0)
-                narration_segs.append(
-                    AudioTrackSegment(
-                        segment_id=f"narr_s{sc.scene_number:02d}",
-                        track_type="narration",
-                        scene_number=sc.scene_number,
-                        speaker="Narrator",
-                        voice_profile=self.narrator_voice,
-                        text=sc.narration.strip(),
-                        audio_path=narr_path,
-                        start_time_s=round(speech_cursor, 3),
-                        actual_duration_s=round(narr_dur, 3),
-                        volume=1.0,
-                    )
-                )
-                speech_cursor += narr_dur + 0.3
-
-            # 2. Dialogue track with per-character consistent voice profiles
-            for d_idx, dl in enumerate(sc.dialogue):
-                char_voice = voice_map.get(dl.speaker.lower(), "am_michael")
-                dl_path = await self.tts.generate_voice(
-                    text=dl.line.strip(),
-                    voice=char_voice,
-                    emotion=dl.emotion or "auto",
-                    pause_after_ms=int(round(dl.pause_after_s * 1000)),
-                )
-                dl_dur = max(0.4, probe_media_duration(dl_path) or 1.5)
-                dialogue_segs.append(
-                    AudioTrackSegment(
-                        segment_id=f"dial_s{sc.scene_number:02d}_{d_idx + 1:02d}",
-                        track_type="dialogue",
-                        scene_number=sc.scene_number,
-                        speaker=dl.speaker,
-                        voice_profile=char_voice,
-                        text=dl.line.strip(),
-                        audio_path=dl_path,
-                        start_time_s=round(speech_cursor, 3),
-                        actual_duration_s=round(dl_dur, 3),
-                        volume=1.05,
-                    )
-                )
-                speech_cursor += dl_dur + float(dl.pause_after_s)
-
-            # 3. Adjust shot durations in this scene to fit actual generated speech duration
-            actual_spoken_dur = max(0.0, speech_cursor - sc_start_s)
-            planned_shot_sum = sum(float(sh.target_duration_s) for sh in sc_shots) or 1.0
-            effective_scene_dur = max(planned_shot_sum, actual_spoken_dur)
-            scale_factor = effective_scene_dur / planned_shot_sum
-
             shot_cursor = sc_start_s
+
+            # Interleave narration & dialogue per shot using shot.narration_segment and shot.dialogue_indices
             for sh in sc_shots:
-                adj_dur = round(max(1.5, float(sh.target_duration_s) * scale_factor), 2)
-                sh.actual_duration_s = adj_dur
+                sh_start = shot_cursor
+                speech_cursor = sh_start
+
+                if sh.narration_segment.strip():
+                    narr_path = await self.tts.generate_voice(
+                        text=sh.narration_segment.strip(),
+                        voice=self.narrator_voice,
+                        emotion="calm",
+                    )
+                    narr_dur = max(0.4, probe_media_duration(narr_path) or 1.5)
+                    seg_id = f"narr_{sh.shot_id}"
+                    narration_segs.append(
+                        AudioTrackSegment(
+                            segment_id=seg_id,
+                            track_type="narration",
+                            scene_number=sc.scene_number,
+                            shot_id=sh.shot_id,
+                            speaker="Narrator",
+                            voice_profile=self.narrator_voice,
+                            emotion="calm",
+                            text=sh.narration_segment.strip(),
+                            audio_path=narr_path,
+                            start_time_s=round(speech_cursor, 3),
+                            actual_duration_s=round(narr_dur, 3),
+                            volume=1.0,
+                        )
+                    )
+                    cue_sheet.append(
+                        AudioCueItem(
+                            cue_id=seg_id,
+                            track_type="narration",
+                            scene_number=sc.scene_number,
+                            shot_id=sh.shot_id,
+                            speaker="Narrator",
+                            voice_profile=self.narrator_voice,
+                            emotion="calm",
+                            text=sh.narration_segment.strip(),
+                            start_s=round(speech_cursor, 3),
+                            end_s=round(speech_cursor + narr_dur, 3),
+                            pause_after_s=0.2,
+                        )
+                    )
+                    speech_cursor += narr_dur + 0.2
+
+                for d_idx in sh.dialogue_indices:
+                    if d_idx < 0 or d_idx >= len(sc.dialogue):
+                        continue
+                    dl = sc.dialogue[d_idx]
+                    char_voice = voice_map.get(dl.speaker.lower(), "am_michael")
+                    dl_path = await self.tts.generate_voice(
+                        text=dl.line.strip(),
+                        voice=char_voice,
+                        emotion=dl.emotion or "auto",
+                        pause_after_ms=int(round(dl.pause_after_s * 1000)),
+                    )
+                    dl_dur = max(0.4, probe_media_duration(dl_path) or 1.5)
+                    seg_id = f"dial_{sh.shot_id}_{d_idx + 1:02d}"
+                    dialogue_segs.append(
+                        AudioTrackSegment(
+                            segment_id=seg_id,
+                            track_type="dialogue",
+                            scene_number=sc.scene_number,
+                            shot_id=sh.shot_id,
+                            speaker=dl.speaker,
+                            voice_profile=char_voice,
+                            emotion=dl.emotion or "neutral",
+                            text=dl.line.strip(),
+                            audio_path=dl_path,
+                            start_time_s=round(speech_cursor, 3),
+                            actual_duration_s=round(dl_dur, 3),
+                            volume=1.05,
+                        )
+                    )
+                    cue_sheet.append(
+                        AudioCueItem(
+                            cue_id=seg_id,
+                            track_type="dialogue",
+                            scene_number=sc.scene_number,
+                            shot_id=sh.shot_id,
+                            speaker=dl.speaker,
+                            voice_profile=char_voice,
+                            emotion=dl.emotion or "neutral",
+                            text=dl.line.strip(),
+                            start_s=round(speech_cursor, 3),
+                            end_s=round(speech_cursor + dl_dur, 3),
+                            pause_after_s=float(dl.pause_after_s),
+                        )
+                    )
+                    speech_cursor += dl_dur + float(dl.pause_after_s)
+
+                # Fit shot duration to actual spoken audio in this shot
+                spoken_dur = max(0.0, speech_cursor - sh_start)
+                sh_dur = round(max(float(sh.target_duration_s), spoken_dur), 2)
+                sh.actual_duration_s = sh_dur
+
                 if sh.sfx_prompt:
                     sfx_path = render_scene_sfx(
                         sound_effect=sh.sfx_prompt,
                         visual_prompt=sh.visual_prompt,
-                        duration=min(adj_dur, 3.0),
+                        duration=min(sh_dur, 3.0),
                         seed=sh.scene_number * 100 + sh.shot_index,
                     )
                     if sfx_path and os.path.isfile(sfx_path):
                         sfx_dur = max(0.3, probe_media_duration(sfx_path) or 1.0)
+                        sfx_start = round(sh_start + float(sh.sfx_trigger_offset_s), 3)
+                        seg_id = f"sfx_{sh.shot_id}"
                         sfx_segs.append(
                             AudioTrackSegment(
-                                segment_id=f"sfx_{sh.shot_id}",
+                                segment_id=seg_id,
                                 track_type="sfx",
                                 scene_number=sc.scene_number,
                                 shot_id=sh.shot_id,
                                 prompt=sh.sfx_prompt,
                                 audio_path=sfx_path,
-                                start_time_s=round(shot_cursor + float(sh.sfx_trigger_offset_s), 3),
+                                start_time_s=sfx_start,
                                 actual_duration_s=round(sfx_dur, 3),
                                 volume=0.35,
                             )
                         )
-                shot_cursor += adj_dur
+                        cue_sheet.append(
+                            AudioCueItem(
+                                cue_id=seg_id,
+                                track_type="sfx",
+                                scene_number=sc.scene_number,
+                                shot_id=sh.shot_id,
+                                prompt=sh.sfx_prompt,
+                                start_s=sfx_start,
+                                end_s=round(sfx_start + sfx_dur, 3),
+                            )
+                        )
 
-            # 4. Scene-specific music track
-            scene_total_dur = max(effective_scene_dur, shot_cursor - sc_start_s)
-            music_prompt = f"{sc.music_mood}, {sc.story_beat} underscore for {sc.location}"
-            bgm_path = resolve_background_music(
-                preferred_track=sc.music_mood,
-                duration=scene_total_dur,
-                generate_fallback_pulse=True,
-            )
+                shot_cursor += sh_dur
+
+            # Scene-specific music generated from constructed music_prompt
+            scene_total_dur = max(0.5, shot_cursor - sc_start_s)
+            music_prompt = f"{sc.music_mood}, {sc.story_beat} instrumental underscore for {sc.location} ({sc.time_of_day})"
+            bgm_path = await self._generate_scene_music(music_prompt, scene_total_dur, seed=sc.scene_number * 31)
             if bgm_path and os.path.isfile(bgm_path):
+                seg_id = f"mus_s{sc.scene_number:02d}"
                 music_segs.append(
                     AudioTrackSegment(
-                        segment_id=f"mus_s{sc.scene_number:02d}",
+                        segment_id=seg_id,
                         track_type="music",
                         scene_number=sc.scene_number,
                         prompt=music_prompt,
@@ -179,10 +269,21 @@ class LongformAudioProducer:
                         volume=0.22,
                     )
                 )
+                cue_sheet.append(
+                    AudioCueItem(
+                        cue_id=seg_id,
+                        track_type="music",
+                        scene_number=sc.scene_number,
+                        prompt=music_prompt,
+                        start_s=round(sc_start_s, 3),
+                        end_s=round(sc_start_s + scene_total_dur, 3),
+                    )
+                )
 
             cursor_s = sc_start_s + scene_total_dur
 
         plan = LongformAudioPlan(
+            cue_sheet=cue_sheet,
             narration_segments=narration_segs,
             dialogue_segments=dialogue_segs,
             music_segments=music_segs,

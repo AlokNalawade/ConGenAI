@@ -119,6 +119,14 @@ class LongformStoryDirector:
         missing_beats = [b for b in REQUIRED_NARRATIVE_BEATS if b not in present_beats]
         if missing_beats:
             errors.append(f"Screenplay missing required narrative beats: {', '.join(missing_beats)}.")
+        else:
+            beat_positions = [present_beats.index(b) for b in REQUIRED_NARRATIVE_BEATS]
+            if beat_positions != sorted(beat_positions):
+                errors.append(
+                    "Screenplay narrative beats are out of canonical order "
+                    "(expected beginning -> character_introduction -> central_problem -> "
+                    "development -> complication -> climax -> resolution)."
+                )
 
         if present_beats and present_beats[-1] != "resolution":
             errors.append("Final scene must resolve the story (story_beat='resolution').")

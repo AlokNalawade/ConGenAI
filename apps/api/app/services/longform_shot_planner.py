@@ -1,9 +1,12 @@
-"""Phase 3: Scene-to-shot planning, unique shot IDs, continuity, and reference asset binding."""
+"""Phase 3: Scene-to-shot planning with distinct action-driven shots, continuity, and reference asset binding."""
 
+import json
 import math
+import re
 from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
+from app.services.llm_service import LLMService
 from app.services.longform_director import LongformScreenplay, ScreenplayScene, StoryBeatType
 from app.services.longform_planner import LongformConfig
 
@@ -28,6 +31,7 @@ class LongformShot(BaseModel):
     actual_duration_s: Optional[float] = None
     camera_direction: str
     character_action: str
+    character_state: str = ""
     environment: str
     lighting: str
     continuity_instructions: str
@@ -55,30 +59,59 @@ class LongformShotPlan(BaseModel):
     shots: List[LongformShot] = Field(default_factory=list)
 
 
-class LongformShotPlanner:
-    """Divides a validated LongformScreenplay into continuous, reference-bound video shots."""
+class _LLMShotItem(BaseModel):
+    camera_direction: str
+    character_action: str
+    character_state: str
+    visual_prompt: str
+    sfx_prompt: str = ""
+    sfx_trigger_offset_s: float = 0.2
 
-    CAMERA_ROTATION = (
-        "24mm wide establishing shot, gentle push-in",
-        "35mm medium tracking shot at eye level",
-        "50mm medium close-up, subtle handheld steadicam",
-        "85mm tight reaction close-up, shallow depth of field",
-        "35mm over-the-shoulder framing, slow lateral pan",
+
+class _LLMSceneStoryboard(BaseModel):
+    shots: List[_LLMShotItem] = Field(min_length=1)
+
+
+class LongformShotPlanner:
+    """Divides a validated LongformScreenplay into distinct, action-driven, reference-bound shots."""
+
+    SHOT_GRAMMAR = (
+        ("24mm wide establishing shot, gentle push-in", "arrives and surveys the surroundings", "alert, scanning the environment", "ambient spatial bed"),
+        ("35mm medium tracking shot at eye level", "moves closer to engage the focal subject", "focused, leaning forward", "footsteps and cloth movement"),
+        ("85mm tight close-up, shallow depth of field", "interacts directly with the key object or detail", "tense, concentrated expression", "crisp tactile contact sound"),
+        ("50mm reaction close-up", "reacts visibly to the unfolding shift", "emotional shift registered on face", "subtle breath or room tone shift"),
+        ("35mm over-the-shoulder framing, slow lateral pan", "turns toward the next objective or companion", "resolved, preparing next move", "directional movement cue"),
     )
 
     @staticmethod
     def _slug(value: str) -> str:
-        import re
         cleaned = re.sub(r"[^a-z0-9]+", "_", str(value or "").lower()).strip("_")
         return cleaned or "ref"
 
+    @staticmethod
+    def _match_scene_characters(sc: ScreenplayScene, char_ref_by_name: Dict[str, str]) -> List[str]:
+        """Match characters present in this scene using word boundaries and explicit dialogue speakers."""
+        matched: List[str] = []
+        # 1. Explicit speakers in dialogue
+        for dl in sc.dialogue:
+            sp_key = dl.speaker.strip().lower()
+            if sp_key in char_ref_by_name and char_ref_by_name[sp_key] not in matched:
+                matched.append(char_ref_by_name[sp_key])
+        # 2. Word-boundary mentions in description & narration
+        text = f"{sc.scene_description} {sc.narration}"
+        for cname, ref_id in char_ref_by_name.items():
+            if ref_id in matched:
+                continue
+            if re.search(rf"\b{re.escape(cname)}\b", text, re.IGNORECASE):
+                matched.append(ref_id)
+        return matched
+
     @classmethod
-    def build_shot_plan(
+    def _build_references(
         cls,
-        project_id: str,
         config: LongformConfig,
         screenplay: LongformScreenplay,
-    ) -> LongformShotPlan:
+    ) -> tuple[List[ReferenceAssetSpec], Dict[str, str], Dict[str, ReferenceAssetSpec]]:
         char_refs: List[ReferenceAssetSpec] = [
             ReferenceAssetSpec(
                 ref_id=f"char_{cls._slug(c.character_id or c.name)}",
@@ -101,7 +134,17 @@ class LongformShotPlanner:
                     name=f"{sc.location} ({sc.time_of_day})",
                     prompt=f"{config.visual_style}, wide establishing environment reference of {sc.location}, {sc.time_of_day} lighting, no people, architectural continuity",
                 )
+        return char_refs, char_ref_by_name, env_refs_map
 
+    @classmethod
+    def build_shot_plan(
+        cls,
+        project_id: str,
+        config: LongformConfig,
+        screenplay: LongformScreenplay,
+        llm_storyboards: Optional[Dict[int, List[_LLMShotItem]]] = None,
+    ) -> LongformShotPlan:
+        char_refs, char_ref_by_name, env_refs_map = cls._build_references(config, screenplay)
         shots: List[LongformShot] = []
         seen_ids: set[str] = set()
         max_clip_s = 5.0
@@ -111,18 +154,10 @@ class LongformShotPlanner:
             env_ref_id = env_refs_map[env_key].ref_id
             n_shots = max(1, int(math.ceil(float(sc.estimated_duration_s) / max_clip_s)))
             per_shot_dur = round(float(sc.estimated_duration_s) / n_shots, 2)
-
-            # Determine character refs appearing in this scene
-            sc_text_lower = f"{sc.scene_description} {sc.narration} " + " ".join(
-                f"{d.speaker} {d.line}" for d in sc.dialogue
-            )
-            sc_char_refs = [
-                ref_id for cname, ref_id in char_ref_by_name.items() if cname in sc_text_lower.lower()
-            ]
-            if not sc_char_refs and char_refs:
-                sc_char_refs = [char_refs[0].ref_id]
-
+            sc_char_refs = cls._match_scene_characters(sc, char_ref_by_name)
             narr_words = sc.narration.split()
+            sb_items = (llm_storyboards or {}).get(sc.scene_number)
+
             for sh_idx in range(n_shots):
                 shot_num = sh_idx + 1
                 shot_id = f"S{sc.scene_number:02d}_SH{shot_num:02d}"
@@ -130,31 +165,43 @@ class LongformShotPlanner:
                     raise ValueError(f"Duplicate shot ID generated: {shot_id}")
                 seen_ids.add(shot_id)
 
-                cam = cls.CAMERA_ROTATION[(sc.scene_number + sh_idx) % len(cls.CAMERA_ROTATION)]
                 lighting = f"{sc.time_of_day} natural key light, consistent color temperature"
+                if sb_items and sh_idx < len(sb_items):
+                    item = sb_items[sh_idx]
+                    cam = item.camera_direction
+                    action = item.character_action
+                    char_state = item.character_state
+                    visual_prompt = item.visual_prompt
+                    sfx_prompt = item.sfx_prompt
+                    sfx_offset = float(item.sfx_trigger_offset_s or 0.2)
+                else:
+                    cam, act_verb, state_desc, sfx_base = cls.SHOT_GRAMMAR[sh_idx % len(cls.SHOT_GRAMMAR)]
+                    dial_hint = ""
+                    assigned_dials = [sc.dialogue[d_i] for d_i in range(len(sc.dialogue)) if (d_i % n_shots) == sh_idx]
+                    if assigned_dials:
+                        dial_hint = f" while {assigned_dials[0].speaker} expresses ({assigned_dials[0].emotion}): '{assigned_dials[0].line[:60]}'"
+                    action = f"Shot {shot_num}/{n_shots}: Subject {act_verb} in {sc.location} — {sc.scene_description.strip()}{dial_hint}"
+                    char_state = f"{state_desc} (beat={sc.story_beat})"
+                    visual_prompt = (
+                        f"{config.visual_style}, {cam}, {sc.location} ({sc.time_of_day}), "
+                        f"{action}, {lighting}"
+                    )
+                    sfx_prompt = f"{sfx_base} in {sc.location}"
+                    sfx_offset = 0.25 if sh_idx == 0 else 0.35
+
                 continuity = (
                     f"Preserve {sc.location} layout and character wardrobe from previous shot; "
-                    f"screenplay beat '{sc.story_beat}'."
+                    f"state={char_state}; screenplay beat '{sc.story_beat}'."
                 )
 
-                # Distribute narration slice cleanly across shots in the scene
                 if narr_words:
                     chunk_sz = max(1, math.ceil(len(narr_words) / n_shots))
                     narr_slice = " ".join(narr_words[sh_idx * chunk_sz : (sh_idx + 1) * chunk_sz])
                 else:
                     narr_slice = ""
 
-                dial_indices = [
-                    d_idx for d_idx in range(len(sc.dialogue)) if (d_idx % n_shots) == sh_idx
-                ]
-                action = (
-                    f"{sc.scene_description.strip()} (Beat {shot_num}/{n_shots}: {sc.story_beat})"
-                )
+                dial_indices = [d_idx for d_idx in range(len(sc.dialogue)) if (d_idx % n_shots) == sh_idx]
                 gen_mode: GenerationMode = "r2v" if sc_char_refs else ("i2v" if sh_idx == 0 else "t2v")
-                visual_prompt = (
-                    f"{config.visual_style}, {cam}, {sc.location} ({sc.time_of_day}), "
-                    f"{sc.scene_description.strip()}, {lighting}"
-                )
 
                 shots.append(
                     LongformShot(
@@ -165,6 +212,7 @@ class LongformShotPlanner:
                         target_duration_s=per_shot_dur,
                         camera_direction=cam,
                         character_action=action,
+                        character_state=char_state,
                         environment=f"{sc.location} ({sc.time_of_day})",
                         lighting=lighting,
                         continuity_instructions=continuity,
@@ -175,8 +223,8 @@ class LongformShotPlanner:
                         is_key_shot=(sh_idx == 0 or sc.story_beat in {"climax", "resolution"}),
                         narration_segment=narr_slice,
                         dialogue_indices=dial_indices,
-                        sfx_prompt=f"subtle {sc.location} ambience" if sh_idx == 0 else "",
-                        sfx_trigger_offset_s=0.25 if sh_idx == 0 else 0.0,
+                        sfx_prompt=sfx_prompt,
+                        sfx_trigger_offset_s=sfx_offset,
                     )
                 )
 
@@ -186,3 +234,39 @@ class LongformShotPlanner:
             environment_refs=list(env_refs_map.values()),
             shots=shots,
         )
+
+    @classmethod
+    async def build_shot_plan_with_llm(
+        cls,
+        project_id: str,
+        config: LongformConfig,
+        screenplay: LongformScreenplay,
+        model: Optional[str] = None,
+    ) -> LongformShotPlan:
+        """Use LLM to direct distinct storyboard shots per scene, falling back cleanly if unavailable."""
+        llm = LLMService()
+        storyboards: Dict[int, List[_LLMShotItem]] = {}
+        for sc in sorted(screenplay.scenes, key=lambda s: s.scene_number):
+            n_shots = max(1, int(math.ceil(float(sc.estimated_duration_s) / 5.0)))
+            prompt = (
+                f"Break Scene {sc.scene_number} ('{sc.title}', beat={sc.story_beat}, location={sc.location}) "
+                f"into {n_shots} DISTINCT sequential shots.\n"
+                f"Scene description: {sc.scene_description}\n"
+                f"Narration: {sc.narration}\n"
+                f"Dialogue: {[d.model_dump() for d in sc.dialogue]}\n"
+                "Do NOT repeat the same action across shots. Progress visually: wide establishing -> approach -> close-up detail -> reaction -> turn.\n"
+                "Return JSON matching _LLMSceneStoryboard."
+            )
+            try:
+                raw = await llm.generate_structured_output(
+                    prompt=prompt,
+                    response_schema=_LLMSceneStoryboard,
+                    model=model,
+                )
+                sb = raw if isinstance(raw, _LLMSceneStoryboard) else _LLMSceneStoryboard.model_validate(
+                    raw if isinstance(raw, dict) else json.loads(str(raw))
+                )
+                storyboards[sc.scene_number] = sb.shots
+            except Exception:
+                continue
+        return cls.build_shot_plan(project_id, config, screenplay, llm_storyboards=storyboards)

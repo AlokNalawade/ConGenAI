@@ -1,9 +1,10 @@
 """API router for Long-form Video Production (Phases 1-7)."""
 
+import asyncio
 import os
 import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -12,11 +13,12 @@ from app.services.longform_audio import LongformAudioPlan, LongformAudioProducer
 from app.services.longform_director import LongformScreenplay, LongformStoryDirector
 from app.services.longform_planner import LongformConfig, RuntimePlanResult, RuntimePlanner, SceneTimingInput, ShotTimingInput
 from app.services.longform_qa import LongformQAReport, LongformQAService
-from app.services.longform_renderer import LongformRenderer, LongformTimeline, YouTubeExportPackage
+from app.services.longform_renderer import LongformRenderer
 from app.services.longform_shot_planner import LongformShotPlan, LongformShotPlanner
 from app.services.longform_visuals import LongformVisualGenerator
 
 router = APIRouter()
+_ACTIVE_LONGFORM_TASKS: Dict[str, asyncio.Task] = {}
 
 
 class RetryShotRequest(BaseModel):
@@ -48,6 +50,61 @@ def _compute_runtime_plan(config: LongformConfig, screenplay: LongformScreenplay
     return RuntimePlanner.calculate_plan(config, scene_inputs)
 
 
+async def _run_longform_production(project_id: str) -> Dict[str, Any]:
+    state = _load_or_404(project_id)
+    config = LongformConfig.model_validate(state["config"])
+    screenplay = LongformScreenplay.model_validate(state["screenplay"])
+    shot_plan = LongformShotPlan.model_validate(state["shot_plan"])
+
+    try:
+        state["status"] = "audio_producing"
+        state["error"] = None
+        LongformVisualGenerator.save_checkpoint(project_id, state)
+
+        if state.get("audio_plan"):
+            audio_plan = LongformAudioPlan.model_validate(state["audio_plan"])
+        else:
+            audio_plan = await LongformAudioProducer().produce_audio(screenplay, shot_plan)
+            state["audio_plan"] = audio_plan.model_dump()
+            state["shot_plan"] = shot_plan.model_dump()
+            LongformVisualGenerator.save_checkpoint(project_id, state)
+
+        total_shots = max(1, len(shot_plan.shots))
+
+        def _save_cp(sp: LongformShotPlan) -> None:
+            done_shots = sum(1 for s in sp.shots if s.approved and s.video_path)
+            state["shot_plan"] = sp.model_dump()
+            state["status"] = "rendering"
+            state["progress"] = {
+                "completed_shots": done_shots,
+                "total_shots": total_shots,
+                "percent": int(round((done_shots / total_shots) * 100)),
+            }
+            LongformVisualGenerator.save_checkpoint(project_id, state)
+
+        visual_gen = LongformVisualGenerator()
+        shot_plan = await visual_gen.generate_all_shots(config, shot_plan, on_checkpoint=_save_cp)
+        state["shot_plan"] = shot_plan.model_dump()
+        state["status"] = "assembling"
+        LongformVisualGenerator.save_checkpoint(project_id, state)
+
+        timeline, export_pkg = LongformRenderer.render_final_package(config, screenplay, shot_plan, audio_plan)
+        state["timeline"] = timeline.model_dump()
+        state["export_package"] = export_pkg.model_dump()
+
+        qa_report = await LongformQAService.evaluate_async(config, screenplay, shot_plan, audio_plan, timeline, export_pkg)
+        state["qa_report"] = qa_report.model_dump()
+        state["status"] = "awaiting_approval" if qa_report.approval_required else "completed"
+        state["progress"] = {"completed_shots": total_shots, "total_shots": total_shots, "percent": 100}
+        LongformVisualGenerator.save_checkpoint(project_id, state)
+        return state
+    except Exception as exc:
+        state["status"] = "failed"
+        state["error"] = str(exc)
+        LongformVisualGenerator.save_checkpoint(project_id, state)
+        raise
+
+
 @router.get("/")
 async def list_longform_projects():
     base_dir = os.path.join(settings.ASSETS_DIR, "longform")
@@ -75,8 +132,11 @@ async def get_longform_project(project_id: str):
 
 
 @router.post("/plan", dependencies=[Depends(require_admin_api_key)])
-async def plan_longform_project(config: LongformConfig):
-    """Phase 1-3: Validate config, direct screenplay, build shot plan, and compute runtime plan."""
+async def plan_longform_project(
+    config: LongformConfig,
+    allow_runtime_mismatch: bool = Query(default=False),
+):
+    """Phase 1-3: Validate config, direct screenplay, build action-driven shot plan, and enforce runtime tolerance."""
     project_id = f"lf_{uuid.uuid4().hex[:10]}"
     director = LongformStoryDirector()
     try:
@@ -84,8 +144,10 @@ async def plan_longform_project(config: LongformConfig):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    shot_plan = LongformShotPlanner.build_shot_plan(project_id, config, screenplay)
+    shot_plan = await LongformShotPlanner.build_shot_plan_with_llm(project_id, config, screenplay)
     runtime_plan = _compute_runtime_plan(config, screenplay, shot_plan)
+    if not runtime_plan.within_tolerance and not allow_runtime_mismatch:
+        raise HTTPException(status_code=400, detail=runtime_plan.recommendation)
 
     state = {
         "project_id": project_id,
@@ -98,54 +160,37 @@ async def plan_longform_project(config: LongformConfig):
         "timeline": None,
         "export_package": None,
         "qa_report": None,
+        "progress": {"completed_shots": 0, "total_shots": len(shot_plan.shots), "percent": 0},
     }
     LongformVisualGenerator.save_checkpoint(project_id, state)
     return state
 
 
 @router.post("/{project_id}/produce", dependencies=[Depends(require_admin_api_key)])
-async def produce_longform_project(project_id: str):
+async def produce_longform_project(
+    project_id: str,
+    background: bool = Query(default=False),
+):
     """Phase 4-7: Resumable audio production, visual generation, timeline assembly, and QA."""
     state = _load_or_404(project_id)
-    config = LongformConfig.model_validate(state["config"])
-    screenplay = LongformScreenplay.model_validate(state["screenplay"])
-    shot_plan = LongformShotPlan.model_validate(state["shot_plan"])
-
-    # Phase 4: Audio production (or reuse if already completed on resume)
-    if state.get("audio_plan"):
-        audio_plan = LongformAudioPlan.model_validate(state["audio_plan"])
-    else:
-        audio_plan = await LongformAudioProducer().produce_audio(screenplay, shot_plan)
-        state["audio_plan"] = audio_plan.model_dump()
-        state["shot_plan"] = shot_plan.model_dump()
+    if background:
+        existing = _ACTIVE_LONGFORM_TASKS.get(project_id)
+        if existing and not existing.done():
+            return state
+        state["status"] = "queued"
         LongformVisualGenerator.save_checkpoint(project_id, state)
+        _ACTIVE_LONGFORM_TASKS[project_id] = asyncio.create_task(_run_longform_production(project_id))
+        return state
 
-    # Phase 5: Visuals with per-shot checkpointing
-    def _save_cp(sp: LongformShotPlan) -> None:
-        state["shot_plan"] = sp.model_dump()
-        state["status"] = "rendering"
-        LongformVisualGenerator.save_checkpoint(project_id, state)
-
-    visual_gen = LongformVisualGenerator()
-    shot_plan = await visual_gen.generate_all_shots(config, shot_plan, on_checkpoint=_save_cp)
-    state["shot_plan"] = shot_plan.model_dump()
-
-    # Phase 6: Timeline & YouTube export
-    timeline, export_pkg = LongformRenderer.render_final_package(config, screenplay, shot_plan, audio_plan)
-    state["timeline"] = timeline.model_dump()
-    state["export_package"] = export_pkg.model_dump()
-
-    # Phase 7: QA & approval gate
-    qa_report = LongformQAService.evaluate(config, screenplay, shot_plan, audio_plan, timeline, export_pkg)
-    state["qa_report"] = qa_report.model_dump()
-    state["status"] = "awaiting_approval" if qa_report.approval_required else "completed"
-    LongformVisualGenerator.save_checkpoint(project_id, state)
-    return state
+    try:
+        return await _run_longform_production(project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post("/{project_id}/shots/{shot_id}/retry", dependencies=[Depends(require_admin_api_key)])
 async def retry_longform_shot(project_id: str, shot_id: str, req: RetryShotRequest):
-    """Retry a single shot without regenerating the rest of the episode."""
+    """Retry a single shot and invalidate stale timeline, export_package, and qa_report."""
     state = _load_or_404(project_id)
     config = LongformConfig.model_validate(state["config"])
     shot_plan = LongformShotPlan.model_validate(state["shot_plan"])
@@ -157,6 +202,10 @@ async def retry_longform_shot(project_id: str, shot_id: str, req: RetryShotReque
         raise HTTPException(status_code=404, detail=str(exc))
 
     state["shot_plan"] = shot_plan.model_dump()
+    state["timeline"] = None
+    state["export_package"] = None
+    state["qa_report"] = None
+    state["status"] = "rendering"
     LongformVisualGenerator.save_checkpoint(project_id, state)
     return updated_shot.model_dump()
 

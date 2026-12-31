@@ -1,3 +1,4 @@
+import inspect
 import os
 import subprocess
 import wave
@@ -7,6 +8,7 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 from app.core.config import settings
+from app.services.comfyui_service import ComfyUIService
 from app.services.longform_director import (
     CharacterProfile,
     DialogueLine,
@@ -15,10 +17,8 @@ from app.services.longform_director import (
     ScreenplayScene,
 )
 from app.services.longform_planner import LongformConfig, RuntimePlanner, SceneTimingInput, ShotTimingInput
-from app.services.longform_qa import LongformQAService
 from app.services.longform_shot_planner import LongformShotPlanner
-from app.services.longform_visuals import LongformVisualGenerator
-from app.services.video_service import resolve_ffmpeg_exe
+from app.services.video_service import probe_media_duration, resolve_ffmpeg_exe
 
 
 def _sample_screenplay() -> LongformScreenplay:
@@ -89,12 +89,12 @@ def _write_mp4(path: str, duration: float = 1.5) -> str:
     return path
 
 
-def test_phase1_config_bounds_and_runtime_planner():
+def test_phase1_config_bounds_and_7min_runtime_planner():
     with pytest.raises(ValueError):
         LongformConfig(topic="Too short for longform", video_format="longform", target_runtime_value=60, runtime_unit="seconds")
 
     cfg = LongformConfig(
-        title="Bronze Age",
+        title="Bronze Age 7-Min",
         topic="Collapse of the Bronze Age",
         video_format="longform",
         target_runtime_value=7,
@@ -104,23 +104,36 @@ def test_phase1_config_bounds_and_runtime_planner():
     assert cfg.target_runtime_seconds == 420.0
     assert cfg.target_dimensions == (1920, 1080)
 
+    sp = _sample_screenplay()
+    shot_plan = LongformShotPlanner.build_shot_plan("lf_420", cfg, sp)
+    shots_by_sc = {}
+    for sh in shot_plan.shots:
+        shots_by_sc.setdefault(sh.scene_number, []).append(ShotTimingInput(shot_id=sh.shot_id, duration_s=sh.target_duration_s))
     plan = RuntimePlanner.calculate_plan(
         cfg,
         [
             SceneTimingInput(
-                scene_number=1,
-                narration="One two three four five.",
-                dialogue_lines=["Hold the line."],
-                shots=[ShotTimingInput(shot_id="S01_SH01", duration_s=420.0)],
+                scene_number=sc.scene_number,
+                narration=sc.narration,
+                dialogue_lines=[d.line for d in sc.dialogue],
+                shots=shots_by_sc.get(sc.scene_number, []),
             )
+            for sc in sp.scenes
         ],
     )
     assert plan.within_tolerance is True
 
 
-def test_phase2_director_rejects_dialogue_repetition_and_filler():
+def test_phase2_director_rejects_out_of_order_beats_repetition_and_filler():
     sp = _sample_screenplay()
     assert LongformStoryDirector.validate_screenplay(sp).valid is True
+
+    # Out-of-order beats (swap climax and development)
+    oob_sp = sp.model_copy(deep=True)
+    oob_sp.scenes[3].story_beat, oob_sp.scenes[5].story_beat = "climax", "development"
+    oob_res = LongformStoryDirector.validate_screenplay(oob_sp)
+    assert oob_res.valid is False
+    assert any("canonical order" in e for e in oob_res.errors)
 
     bad_sp = sp.model_copy(deep=True)
     bad_sp.scenes[1].narration = "Half the tin shipment is missing from Cyprus."
@@ -135,30 +148,39 @@ def test_phase2_director_rejects_dialogue_repetition_and_filler():
     assert any("filler" in e for e in res2.errors)
 
 
-def test_phase3_shot_planner_unique_ids_and_refs():
+def test_phase3_shot_planner_distinct_actions_and_character_mapping():
     cfg = LongformConfig(topic="Bronze Age", video_format="longform", target_runtime_value=420, runtime_unit="seconds")
     sp = _sample_screenplay()
     shot_plan = LongformShotPlanner.build_shot_plan("lf_test", cfg, sp)
     ids = [s.shot_id for s in shot_plan.shots]
     assert len(ids) == len(set(ids))
-    assert all(s.environment_ref_id for s in shot_plan.shots)
-    assert all(s.character_ref_ids for s in shot_plan.shots)
+    # Shots inside scene 1 must NOT repeat identical character_action or visual_prompt
+    s1_shots = [s for s in shot_plan.shots if s.scene_number == 1]
+    assert len(s1_shots) > 2
+    assert len({s.character_action for s in s1_shots}) == len(s1_shots)
+    assert len({s.visual_prompt for s in s1_shots}) == len(s1_shots)
+    # Scene 1 mentions no character -> character_ref_ids should be empty (no blind fallback to char_refs[0])
+    assert s1_shots[0].character_ref_ids == []
+    # Scene 2 has Kael -> mapped to char_kael
+    s2_shots = [s for s in shot_plan.shots if s.scene_number == 2]
+    assert s2_shots[0].character_ref_ids == ["char_kael"]
 
 
 @pytest.mark.asyncio
-async def test_phases_4_to_7_end_to_end_resumable_and_qa_gate(tmp_path, monkeypatch):
+async def test_phases_4_to_7_end_to_end_real_signatures_reconciliation_and_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
     sp = _sample_screenplay()
-    # Use a 20s shorts config for fast real FFmpeg test while exercising full Phases 1-7 pipeline
+    # 7 scenes * 6.2s = 43.4s (+ transitions -> ~46s)
     for sc in sp.scenes:
-        sc.estimated_duration_s = 2.5
+        sc.estimated_duration_s = 6.2
 
     async def fake_generate_screenplay(self, config):
         return sp
 
     async def fake_tts(self, text, voice=None, emotion="auto", pause_before_ms=0, pause_after_ms=0):
         out = str(tmp_path / "audio" / f"{abs(hash(text)) % 100000}.wav")
-        return _write_wav(out, duration=0.8)
+        dur = max(0.8, round(len(text.split()) / 2.45, 2))
+        return _write_wav(out, duration=dur)
 
     async def fake_gen_image(self, prompt, width=1080, height=1920, seed=42, comfyui_path=None):
         p = str(tmp_path / "images" / f"ref_{seed}.png")
@@ -167,32 +189,64 @@ async def test_phases_4_to_7_end_to_end_resumable_and_qa_gate(tmp_path, monkeypa
             f.write(b"PNGDATA")
         return {"path": p}
 
-    async def fake_gen_kontext(self, prompt, reference_image_path, width=1080, height=1920, seed=42, comfyui_path=None):
+    # Enforce exact parameter signature of ComfyUIService.generate_kontext_keyframe
+    real_kontext_sig = inspect.signature(ComfyUIService.generate_kontext_keyframe)
+
+    async def fake_gen_kontext(self, prompt, reference_images, width=544, height=960, seed=42, comfyui_path=None, cancel_check=None, free_after=False):
+        assert isinstance(reference_images, list) and len(reference_images) >= 1
         return await fake_gen_image(self, prompt, width, height, seed, comfyui_path)
+
+    assert list(inspect.signature(fake_gen_kontext).parameters.keys()) == list(real_kontext_sig.parameters.keys())
+
+    music_prompts_seen = []
+
+    async def fake_gen_music(self, prompt, duration=12.0, seed=42, comfyui_path=None, cancel_check=None, free_after=True):
+        music_prompts_seen.append(prompt)
+        p = str(tmp_path / "audio" / f"music_{seed}.wav")
+        return {"path": _write_wav(p, duration=min(4.0, duration))}
 
     async def fake_supports_video(self, path=None):
         return True
 
+    video_calls = []
+
     async def fake_gen_video(self, prompt, width=1080, height=1920, duration=2.5, seed=42, image_path=None, reference_images=None, comfyui_path=None, **kwargs):
-        p = str(tmp_path / "videos" / f"shot_{seed}.mp4")
-        return {"path": _write_mp4(p, duration=2.5)}
+        video_calls.append(seed)
+        p = str(tmp_path / "videos" / f"shot_{seed}_{len(video_calls)}.mp4")
+        # Deliberately return a shorter 1.4s clip so Phase 6 must reconcile/pad it to >= 2.5s!
+        return {"path": _write_mp4(p, duration=1.4)}
 
     monkeypatch.setattr(LongformStoryDirector, "generate_screenplay", fake_generate_screenplay)
     monkeypatch.setattr("app.services.tts_service.TTSService.generate_voice", fake_tts)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_image", fake_gen_image)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_kontext_keyframe", fake_gen_kontext)
+    monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_music", fake_gen_music)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.supports_video_generation", fake_supports_video)
     monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_video", fake_gen_video)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Reject unsuitable runtime when target is 55s vs 17.5s planned
+        bad_plan = await client.post(
+            "/api/v1/longform/plan",
+            json={
+                "title": "Mismatch",
+                "topic": "Fall of the Bronze Age",
+                "video_format": "shorts",
+                "target_runtime_value": 16,
+                "runtime_unit": "seconds",
+                "tolerance_seconds": 3,
+            },
+        )
+        assert bad_plan.status_code == 400
+
         plan_res = await client.post(
             "/api/v1/longform/plan",
             json={
                 "title": "Bronze Age Mini",
                 "topic": "Fall of the Bronze Age",
                 "video_format": "shorts",
-                "target_runtime_value": 18,
+                "target_runtime_value": 52,
                 "runtime_unit": "seconds",
                 "tolerance_seconds": 5,
                 "aspect_ratio": "16:9",
@@ -206,12 +260,23 @@ async def test_phases_4_to_7_end_to_end_resumable_and_qa_gate(tmp_path, monkeypa
         prod_res = await client.post(f"/api/v1/longform/{project_id}/produce")
         assert prod_res.status_code == 200, prod_res.text
         data = prod_res.json()
-        assert data["export_package"]["video_path"]
-        assert os.path.isfile(data["export_package"]["video_path"])
+        assert len(music_prompts_seen) == 7
+        assert len(data["audio_plan"]["cue_sheet"]) > 0
+        final_vid = data["export_package"]["video_path"]
+        assert os.path.isfile(final_vid)
+        # Reconciled duration must match timeline (~52s), NOT 14 * 1.4s = 19.6s!
+        assert probe_media_duration(final_vid) >= 47.0
         assert len(data["export_package"]["chapters"]) == 7
         assert data["qa_report"]["passed"] is True
+        assert len(data["qa_report"]["sampled_frame_paths"]) == len(data["shot_plan"]["shots"])
 
-        # Retry single shot
+        # Resume test: calling /produce again skips all 7 already-approved shots (0 new video calls)
+        before_calls = len(video_calls)
+        resume_res = await client.post(f"/api/v1/longform/{project_id}/produce")
+        assert resume_res.status_code == 200
+        assert len(video_calls) == before_calls
+
+        # Retry single shot -> invalidates stale export_package & qa_report
         first_shot_id = data["shot_plan"]["shots"][0]["shot_id"]
         retry_res = await client.post(
             f"/api/v1/longform/{project_id}/shots/{first_shot_id}/retry",
@@ -219,3 +284,8 @@ async def test_phases_4_to_7_end_to_end_resumable_and_qa_gate(tmp_path, monkeypa
         )
         assert retry_res.status_code == 200
         assert retry_res.json()["attempts"] >= 2
+
+        state_after_retry = (await client.get(f"/api/v1/longform/{project_id}")).json()
+        assert state_after_retry["export_package"] is None
+        assert state_after_retry["qa_report"] is None
+        assert state_after_retry["status"] == "rendering"

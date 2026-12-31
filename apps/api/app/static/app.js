@@ -4556,21 +4556,38 @@ async function planLongformProject() {
     }
 }
 
+let _lfPollTimer = null;
+
 async function produceLongformProject() {
     if (!_currentLongformProjectId) return;
     const statusEl = document.getElementById('lfStatus');
     const btn = document.getElementById('lfProduceBtn');
     if (btn) btn.disabled = true;
-    if (statusEl) statusEl.textContent = 'Producing audio, visuals, timeline & QA (resumable)...';
+    if (statusEl) statusEl.textContent = 'Starting background production (resumable)...';
     try {
-        const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(_currentLongformProjectId)}/produce`, { method: 'POST' });
+        const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(_currentLongformProjectId)}/produce?background=true`, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         _renderLongformState(data);
-        if (statusEl) statusEl.textContent = `✅ Production finished (${data.status}).`;
+        if (_lfPollTimer) clearInterval(_lfPollTimer);
+        _lfPollTimer = setInterval(async () => {
+            const pRes = await fetch(`${API_BASE}/longform/${encodeURIComponent(_currentLongformProjectId)}`);
+            if (!pRes.ok) return;
+            const st = await pRes.json();
+            _renderLongformState(st);
+            const prog = st.progress || {};
+            if (statusEl) statusEl.textContent = `Status: ${st.status} (${prog.completed_shots || 0}/${prog.total_shots || 0} shots, ${prog.percent || 0}%)`;
+            if (['completed', 'awaiting_approval', 'failed'].includes(st.status)) {
+                clearInterval(_lfPollTimer);
+                _lfPollTimer = null;
+                if (btn) btn.disabled = false;
+                if (st.status === 'failed' && statusEl) {
+                    statusEl.textContent = `❌ Production failed: ${st.error || 'unknown error'}`;
+                }
+            }
+        }, 3000);
     } catch (err) {
         if (statusEl) statusEl.textContent = `❌ Production failed: ${err.message}`;
-    } finally {
         if (btn) btn.disabled = false;
     }
 }
