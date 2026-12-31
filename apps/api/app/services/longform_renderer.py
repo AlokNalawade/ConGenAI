@@ -177,8 +177,12 @@ class LongformRenderer:
             target_clip_dur = round(ent.duration_s + ent.pause_after_s + extra_overlap, 3)
             clip_durs.append(target_clip_dur)
             if src_dur + 0.05 < target_clip_dur:
-                # Smoothly stretch motion with setpts instead of cloning a frozen final frame
                 pts_mult = round(target_clip_dur / src_dur, 4)
+                if pts_mult > 1.45:
+                    raise ValueError(
+                        f"Shot {ent.shot_id} clip is {src_dur:.2f}s, too short for {target_clip_dur:.2f}s timeline slot "
+                        f"(stretch={pts_mult:.2f}x > 1.45x); regenerate or split shot."
+                    )
                 dur_filter = f",setpts={pts_mult}*PTS,trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
             else:
                 dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"

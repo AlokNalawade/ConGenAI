@@ -364,21 +364,98 @@ class LongformAudioProducer:
 
         shot_plan.shots = new_shots
 
-        # Update audio_plan cue_sheet and track segments to reference the new sub-shot IDs
+        # Update audio_plan cue_sheet and track segments to stay synchronized with each sub-shot
         if audio_plan is not None and id_remap:
+            sub_shots_by_id = {sh.shot_id: sh for sh in shot_plan.shots}
+            ffmpeg_cmd = resolve_ffmpeg_exe()
+
+            def _slice_audio(src_path: Optional[str], start_off: float, slice_dur: float, tag: str) -> Optional[str]:
+                if not src_path or not os.path.isfile(src_path):
+                    return src_path
+                base_dir = os.path.dirname(os.path.abspath(src_path))
+                out_wav = os.path.join(base_dir, f"{os.path.splitext(os.path.basename(src_path))[0]}_{tag}.wav")
+                try:
+                    subprocess.run(
+                        [
+                            ffmpeg_cmd, "-y",
+                            "-ss", f"{max(0.0, start_off):.3f}",
+                            "-t", f"{max(0.1, slice_dur):.3f}",
+                            "-i", src_path,
+                            "-c:a", "pcm_s16le", "-ar", "44100",
+                            out_wav,
+                        ],
+                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+                    )
+                    if os.path.isfile(out_wav) and os.path.getsize(out_wav) > 0:
+                        return out_wav
+                except Exception:
+                    pass
+                return src_path
+
+            # Split narration segments & cues across sub-shots
+            new_narr_segs: List[AudioTrackSegment] = []
+            for seg in audio_plan.narration_segments:
+                mapped = id_remap.get(seg.shot_id or "", [])
+                if len(mapped) <= 1:
+                    if mapped:
+                        seg.shot_id = mapped[0]
+                    new_narr_segs.append(seg)
+                    continue
+                parts_n = len(mapped)
+                slice_dur = round(max(0.2, seg.actual_duration_s / parts_n), 3)
+                words = (seg.text or "").split()
+                w_chunk = max(1, (len(words) + parts_n - 1) // parts_n) if words else 0
+                for p_i, sub_id in enumerate(mapped):
+                    sub_sh = sub_shots_by_id.get(sub_id)
+                    sub_text = (sub_sh.narration_segment if sub_sh and sub_sh.narration_segment else " ".join(words[p_i * w_chunk : (p_i + 1) * w_chunk]))
+                    sub_start = round(seg.start_time_s + p_i * slice_dur, 3)
+                    sub_audio = _slice_audio(seg.audio_path, p_i * slice_dur, slice_dur, f"p{p_i + 1}")
+                    new_narr_segs.append(
+                        seg.model_copy(update={
+                            "segment_id": f"narr_{sub_id}",
+                            "shot_id": sub_id,
+                            "text": sub_text,
+                            "start_time_s": sub_start,
+                            "actual_duration_s": slice_dur,
+                            "audio_path": sub_audio,
+                        })
+                    )
+            audio_plan.narration_segments = new_narr_segs
+
+            new_cues: List[AudioCueItem] = []
             for cue in audio_plan.cue_sheet:
-                if cue.shot_id and cue.shot_id in id_remap:
-                    mapped = id_remap[cue.shot_id]
-                    if len(mapped) == 1:
+                mapped = id_remap.get(cue.shot_id or "", [])
+                if len(mapped) <= 1:
+                    if mapped:
                         cue.shot_id = mapped[0]
-                    else:
-                        # Assign to matching sub-shot based on track type / order
-                        cue.shot_id = mapped[0] if cue.track_type in {"narration", "sfx"} else mapped[-1]
-            for seg_list in (audio_plan.narration_segments, audio_plan.dialogue_segments, audio_plan.sfx_segments):
+                    new_cues.append(cue)
+                    continue
+                if cue.track_type == "narration":
+                    parts_n = len(mapped)
+                    total_c_dur = max(0.2, cue.end_s - cue.start_s)
+                    c_slice = round(total_c_dur / parts_n, 3)
+                    for p_i, sub_id in enumerate(mapped):
+                        sub_sh = sub_shots_by_id.get(sub_id)
+                        st = round(cue.start_s + p_i * c_slice, 3)
+                        new_cues.append(
+                            cue.model_copy(update={
+                                "cue_id": f"narr_{sub_id}",
+                                "shot_id": sub_id,
+                                "text": sub_sh.narration_segment if sub_sh else cue.text,
+                                "start_s": st,
+                                "end_s": round(st + c_slice, 3),
+                            })
+                        )
+                else:
+                    cue.shot_id = mapped[0] if cue.track_type == "sfx" else mapped[-1]
+                    new_cues.append(cue)
+            audio_plan.cue_sheet = new_cues
+
+            for seg_list in (audio_plan.dialogue_segments, audio_plan.sfx_segments):
                 for seg in seg_list:
                     if seg.shot_id and seg.shot_id in id_remap:
                         mapped = id_remap[seg.shot_id]
-                        seg.shot_id = mapped[0] if seg.track_type in {"narration", "sfx"} else mapped[-1]
+                        seg.shot_id = mapped[0] if seg.track_type == "sfx" else mapped[-1]
 
     @staticmethod
     def mix_tracks(plan: LongformAudioPlan, output_dir: str) -> Optional[str]:

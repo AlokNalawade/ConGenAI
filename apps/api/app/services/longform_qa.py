@@ -151,7 +151,7 @@ class LongformQAService:
                         )
                     )
                 elif not audit_res["passed"]:
-                    sev = "critical" if audit_res.get("severity") == "critical" else "warning"
+                    sev = "warning" if audit_res.get("severity") == "warning" else "critical"
                     report.findings.append(
                         QAFinding(
                             check_name="final_story_audit",

@@ -213,8 +213,7 @@ async def test_phases_4_to_7_end_to_end_real_signatures_reconciliation_and_retry
     async def fake_gen_video(self, prompt, width=1080, height=1920, duration=2.5, seed=42, image_path=None, reference_images=None, comfyui_path=None, **kwargs):
         video_calls.append(seed)
         p = str(tmp_path / "videos" / f"shot_{seed}_{len(video_calls)}.mp4")
-        # Deliberately return a shorter 1.4s clip so Phase 6 must reconcile/pad it to >= 2.5s!
-        return {"path": _write_mp4(p, duration=1.4)}
+        return {"path": _write_mp4(p, duration=max(2.0, float(duration)))}
 
     async def fake_llm_storyboard(self, system_prompt, user_prompt, model=None, json_mode=False, temperature=None):
         import json as _json
@@ -424,30 +423,62 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         assert fail_with_reason.status_code == 200
         assert fail_with_reason.json()["qa_report"]["override_audit"]["type"] == "failed_qa_override"
 
-    # Stronger shot-splitting test: narration partitioning, cue-sheet IDs, continuity, and xfade timeline
-    from app.services.longform_audio import AudioCueItem, LongformAudioProducer
+    # Failed story audit without explicit severity must fail QA (qa_status == "failed")
+    async def failed_audit_final(*args, **kwargs):
+        return {"passed": False, "summary": "Narrative is disconnected"}
+
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", lambda *a, **k: None)
+    # Use async lambda for review_clip passing
+    async def ok_review(*args, **kwargs):
+        return {"passed": True, "summary": "ok"}
+
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", ok_review)
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.audit_final_video", failed_audit_final)
+    failed_story_rep = await LongformQAService.evaluate_async(
+        cfg, sp, shot_plan, LongformAudioPlan(),
+        LongformTimeline(entries=entries, total_duration_s=420.0),
+        YouTubeExportPackage(video_path=final_mp4, title="T", description="D", total_duration_s=420.0),
+        require_visual_qa=True,
+    )
+    assert failed_story_rep.qa_status == "failed"
+    assert failed_story_rep.passed is False
+    assert any(f.check_name == "final_story_audit" and f.severity == "critical" for f in failed_story_rep.findings)
+
+    # Stronger shot-splitting test: narration partitioning, audio segment + cue-sheet sync, continuity, and xfade timeline
+    from app.services.longform_audio import AudioCueItem, AudioTrackSegment, LongformAudioProducer
     from app.services.longform_renderer import LongformRenderer
 
     orig_narr = "Merchant ships unload copper ingots along the stone quay at dawn."
     shot_plan.shots[0].narration_segment = orig_narr
     shot_plan.shots[0].actual_duration_s = 11.0
     old_id = shot_plan.shots[0].shot_id
+    src_wav = _write_wav(str(tmp_path / "narr_src.wav"), duration=11.0)
     audio_p = LongformAudioPlan(
-        cue_sheet=[AudioCueItem(cue_id="c1", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, start_s=0.0, end_s=11.0)]
+        narration_segments=[
+            AudioTrackSegment(segment_id="narr_old", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, audio_path=src_wav, start_time_s=0.0, actual_duration_s=11.0)
+        ],
+        cue_sheet=[AudioCueItem(cue_id="c1", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, start_s=0.0, end_s=11.0)],
     )
     before_count = len(shot_plan.shots)
     LongformAudioProducer._split_oversized_shots(shot_plan, audio_p, max_clip_s=6.0)
     assert len(shot_plan.shots) == before_count + 1
     assert all((s.actual_duration_s or s.target_duration_s) <= 6.0 for s in shot_plan.shots)
-    # Sub-shots must partition narration without duplicating it
+    # Sub-shots must partition narration AND split audio segments + cue sheet with synced timing
     sub0, sub1 = shot_plan.shots[0], shot_plan.shots[1]
     assert sub0.narration_segment != sub1.narration_segment
     assert f"{sub0.narration_segment} {sub1.narration_segment}".strip() == orig_narr
     assert sub0.camera_direction != sub1.camera_direction
     assert sub1.character_state
+    assert len(audio_p.narration_segments) == 2
+    assert audio_p.narration_segments[0].shot_id == sub0.shot_id
+    assert audio_p.narration_segments[1].shot_id == sub1.shot_id
+    assert audio_p.narration_segments[1].start_time_s == pytest.approx(5.5, abs=0.05)
+    assert len(audio_p.cue_sheet) == 2
     assert audio_p.cue_sheet[0].shot_id == sub0.shot_id
+    assert audio_p.cue_sheet[1].shot_id == sub1.shot_id
+    assert audio_p.cue_sheet[1].start_s == pytest.approx(5.5, abs=0.05)
 
-    # Verify xfade + setpts duration reconciliation on a 2-scene mini timeline
+    # Verify xfade + setpts duration reconciliation on a 2-scene mini timeline (1.7s -> 2.0s, <= 1.45x)
     sp_xf = _sample_screenplay()
     sp_xf.scenes = sp_xf.scenes[:2]
     sp_xf.scenes[0].transition_to_next = "fade"
@@ -456,7 +487,7 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     mini_plan = LongformShotPlanner.build_shot_plan("lf_xf", cfg, sp_xf)
     for idx, sh in enumerate(mini_plan.shots):
         sh.actual_duration_s = 2.0
-        sh.video_path = _write_mp4(str(tmp_path / f"xf_{idx}.mp4"), duration=1.2)
+        sh.video_path = _write_mp4(str(tmp_path / f"xf_{idx}.mp4"), duration=2.1)
     monkeypatch.setattr("app.services.longform_renderer.probe_media_duration", probe_media_duration)
     tl, pkg = LongformRenderer.render_final_package(
         LongformConfig(topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p"),
@@ -464,6 +495,14 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     )
     assert os.path.isfile(pkg.video_path)
     assert abs(probe_media_duration(pkg.video_path) - tl.total_duration_s) <= 0.4
+
+    # Excessive stretch (>1.45x) must be rejected
+    mini_plan.shots[0].video_path = _write_mp4(str(tmp_path / "xf_too_short.mp4"), duration=0.9)
+    with pytest.raises(ValueError, match="1.45x"):
+        LongformRenderer.render_final_package(
+            LongformConfig(topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p"),
+            sp_xf, mini_plan, LongformAudioPlan(),
+        )
 
 
 @pytest.mark.asyncio
