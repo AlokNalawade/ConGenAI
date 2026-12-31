@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.security import require_admin_api_key
 from app.db.database import get_db
-from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels, pipeline_batch, series
+from app.api.v1 import ideas, content, research, scripts, scenes, assets, video, pipeline, experiments, channels, pipeline_batch, series, overlay, longform
 
 
 @asynccontextmanager
@@ -493,6 +493,8 @@ app.include_router(experiments.router, prefix=f"{settings.API_V1_STR}/experiment
 app.include_router(channels.router, prefix=f"{settings.API_V1_STR}/channels", tags=["channels"])
 app.include_router(pipeline_batch.router, prefix=f"{settings.API_V1_STR}", tags=["batch"])
 app.include_router(series.router, prefix=f"{settings.API_V1_STR}/series", tags=["series"])
+app.include_router(overlay.router, prefix=f"{settings.API_V1_STR}/video-overlay", tags=["overlay"])
+app.include_router(longform.router, prefix=f"{settings.API_V1_STR}/longform", tags=["longform"])
 
 
 from app.core.logging import log_manager

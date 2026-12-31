@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'series', 'settings'];
+    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'overlay', 'merge', 'longform', 'series', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -48,6 +48,12 @@ function switchTab(linkEl, tabName) {
         loadIdeasView();
     } else if (tabName === 'videos') {
         loadVideosView();
+    } else if (tabName === 'overlay') {
+        loadOverlayView();
+    } else if (tabName === 'merge') {
+        loadMergeView();
+    } else if (tabName === 'longform') {
+        loadLongformView();
     } else if (tabName === 'series') {
         loadSeriesView();
     }
@@ -4074,3 +4080,516 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }, 12000);
 });
+
+// ======================== QUOTE & CHANNEL OVERLAY TAB ========================
+let _overlaySourceUrl = '';
+
+function _setOverlaySourcePreview(url) {
+    _overlaySourceUrl = url || '';
+    const videoEl = document.getElementById('overlaySourcePreview');
+    const emptyEl = document.getElementById('overlaySourceEmpty');
+    if (!videoEl || !emptyEl) return;
+    if (_overlaySourceUrl) {
+        videoEl.src = _overlaySourceUrl;
+        videoEl.style.display = 'block';
+        emptyEl.style.display = 'none';
+    } else {
+        videoEl.removeAttribute('src');
+        videoEl.style.display = 'none';
+        emptyEl.style.display = 'block';
+    }
+}
+
+async function loadOverlayView() {
+    const vidSel = document.getElementById('overlayExistingVideo');
+    const chSel = document.getElementById('overlayChannelSelect');
+    try {
+        const [contentRes, chRes] = await Promise.all([
+            fetch(`${API_BASE}/content/?limit=60`),
+            fetch(`${API_BASE}/channels/`),
+        ]);
+        if (vidSel && contentRes.ok) {
+            const items = await contentRes.json();
+            const prev = vidSel.value;
+            vidSel.innerHTML = '<option value="">-- Select a generated video or upload below --</option>';
+            (Array.isArray(items) ? items : []).forEach(item => {
+                const assets = Array.isArray(item.assets) ? item.assets : [];
+                const vidAsset = assets.find(a => a.asset_type === 'video' && a.path) || assets.find(a => a.asset_type === 'final_video' && a.path);
+                const rawPath = item.final_video_path || (vidAsset ? vidAsset.path : '');
+                const url = rawPath ? toAssetUrl(rawPath) : '';
+                if (!url) return;
+                const opt = document.createElement('option');
+                opt.value = url;
+                opt.textContent = `${item.title || 'Untitled'} (${item.status || 'done'})`;
+                vidSel.appendChild(opt);
+            });
+            if (prev) vidSel.value = prev;
+        }
+        if (chSel && chRes.ok) {
+            const channels = await chRes.json();
+            const prevCh = chSel.value;
+            chSel.innerHTML = '<option value="">-- Pick saved channel --</option>';
+            (Array.isArray(channels) ? channels : []).forEach(ch => {
+                const opt = document.createElement('option');
+                opt.value = (ch.brand_handle || ch.name || '').trim();
+                opt.textContent = ch.brand_handle ? `${ch.name} (${ch.brand_handle})` : ch.name;
+                chSel.appendChild(opt);
+            });
+            if (prevCh) chSel.value = prevCh;
+        }
+    } catch (err) {
+        console.warn('Failed to populate overlay lists:', err);
+    }
+}
+
+function onOverlayExistingVideoChange() {
+    const sel = document.getElementById('overlayExistingVideo');
+    const statusEl = document.getElementById('overlayUploadStatus');
+    if (!sel) return;
+    if (sel.value) {
+        _setOverlaySourcePreview(sel.value);
+        if (statusEl) statusEl.textContent = '';
+    }
+}
+
+function onOverlayChannelPick() {
+    const sel = document.getElementById('overlayChannelSelect');
+    const input = document.getElementById('overlayChannelName');
+    if (sel && input && sel.value) {
+        input.value = sel.value;
+    }
+}
+
+async function uploadOverlayVideoFile(inputEl) {
+    const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+    const statusEl = document.getElementById('overlayUploadStatus');
+    if (!file) return;
+    if (statusEl) statusEl.textContent = `Uploading ${file.name}...`;
+    try {
+        const res = await fetch(`${API_BASE}/video-overlay/upload?filename=${encodeURIComponent(file.name)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: file,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const sel = document.getElementById('overlayExistingVideo');
+        if (sel) sel.value = '';
+        _setOverlaySourcePreview(data.url);
+        if (statusEl) statusEl.textContent = `✅ Uploaded (${data.duration}s): ${data.filename}`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Upload failed: ${err.message}`;
+    }
+}
+
+async function applyQuoteOverlay() {
+    const btn = document.getElementById('overlayApplyBtn');
+    const statusEl = document.getElementById('overlayApplyStatus');
+    const quoteText = (document.getElementById('overlayQuoteText')?.value || '').trim();
+    const channelName = (document.getElementById('overlayChannelName')?.value || '').trim();
+    const captionStyle = document.getElementById('overlayCaptionStyle')?.value || 'quote_minimal';
+
+    if (!_overlaySourceUrl) {
+        if (statusEl) statusEl.textContent = '❌ Please select or upload a video first.';
+        return;
+    }
+    if (!quoteText && !channelName) {
+        if (statusEl) statusEl.textContent = '❌ Enter a quote, a channel name, or both.';
+        return;
+    }
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line"></i> Rendering...';
+    }
+    if (statusEl) statusEl.textContent = 'Burning quote & channel overlay...';
+
+    try {
+        const res = await fetch(`${API_BASE}/video-overlay/apply`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                source_video_url: _overlaySourceUrl,
+                quote_text: quoteText,
+                channel_name: channelName,
+                caption_style: captionStyle,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        const resultCard = document.getElementById('overlayResultCard');
+        const resultVid = document.getElementById('overlayResultPreview');
+        const dlLink = document.getElementById('overlayDownloadLink');
+        if (resultVid) resultVid.src = data.url;
+        if (dlLink) {
+            dlLink.href = data.url;
+            dlLink.setAttribute('download', data.filename || 'overlaid_video.mp4');
+        }
+        if (resultCard) resultCard.style.display = 'block';
+        if (statusEl) statusEl.textContent = `✅ Ready: ${data.filename}`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Overlay failed: ${err.message}`;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ri-magic-line"></i> Apply Overlay';
+        }
+    }
+}
+
+// ======================== MERGE VIDEOS TAB ========================
+let _mergeClips = []; // [{ url, label }]
+let _lastMergedUrl = '';
+
+async function loadMergeView() {
+    const sel = document.getElementById('mergeExistingVideo');
+    if (!sel) return;
+    try {
+        const res = await fetch(`${API_BASE}/content/?limit=60`);
+        if (!res.ok) return;
+        const items = await res.json();
+        const prev = sel.value;
+        sel.innerHTML = '<option value="">-- Select a generated video --</option>';
+        (Array.isArray(items) ? items : []).forEach(item => {
+            const assets = Array.isArray(item.assets) ? item.assets : [];
+            const vidAsset = assets.find(a => a.asset_type === 'video' && a.path) || assets.find(a => a.asset_type === 'final_video' && a.path);
+            const rawPath = item.final_video_path || (vidAsset ? vidAsset.path : '');
+            const url = rawPath ? toAssetUrl(rawPath) : '';
+            if (!url) return;
+            const opt = document.createElement('option');
+            opt.value = url;
+            opt.textContent = `${item.title || 'Untitled'} (${item.status || 'done'})`;
+            sel.appendChild(opt);
+        });
+        if (prev) sel.value = prev;
+    } catch (err) {
+        console.warn('Failed to load videos for merge:', err);
+    }
+    renderMergeClipList();
+}
+
+function addExistingVideoToMerge() {
+    const sel = document.getElementById('mergeExistingVideo');
+    if (!sel || !sel.value) return;
+    const label = sel.options[sel.selectedIndex]?.textContent || sel.value;
+    _mergeClips.push({ url: sel.value, label });
+    renderMergeClipList();
+}
+
+async function uploadMergeVideoFiles(inputEl) {
+    const files = inputEl && inputEl.files ? Array.from(inputEl.files) : [];
+    const statusEl = document.getElementById('mergeUploadStatus');
+    if (!files.length) return;
+    let uploaded = 0;
+    for (const file of files) {
+        if (statusEl) statusEl.textContent = `Uploading ${file.name} (${uploaded + 1}/${files.length})...`;
+        try {
+            const res = await fetch(`${API_BASE}/video-overlay/upload?filename=${encodeURIComponent(file.name)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: file,
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            _mergeClips.push({ url: data.url, label: `${file.name} (${data.duration}s)` });
+            uploaded += 1;
+            renderMergeClipList();
+        } catch (err) {
+            if (statusEl) statusEl.textContent = `❌ Upload failed (${file.name}): ${err.message}`;
+            return;
+        }
+    }
+    if (statusEl) statusEl.textContent = `✅ Added ${uploaded} video(s) to merge list.`;
+    inputEl.value = '';
+}
+
+function moveMergeClip(idx, delta) {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= _mergeClips.length) return;
+    const tmp = _mergeClips[idx];
+    _mergeClips[idx] = _mergeClips[nextIdx];
+    _mergeClips[nextIdx] = tmp;
+    renderMergeClipList();
+}
+
+function removeMergeClip(idx) {
+    _mergeClips.splice(idx, 1);
+    renderMergeClipList();
+}
+
+function clearMergeClips() {
+    _mergeClips = [];
+    renderMergeClipList();
+}
+
+function renderMergeClipList() {
+    const listEl = document.getElementById('mergeClipList');
+    const countEl = document.getElementById('mergeClipCount');
+    if (countEl) countEl.textContent = String(_mergeClips.length);
+    if (!listEl) return;
+    if (!_mergeClips.length) {
+        listEl.innerHTML = '<div style="padding: 20px; text-align: center; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.1); color: var(--text-muted); font-size: 12px;">Add at least 2 videos above to build your merge sequence.</div>';
+        return;
+    }
+    listEl.innerHTML = _mergeClips.map((clip, idx) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);">
+            <div style="font-size:12px;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <strong style="color:#a29bfe;">#${idx + 1}</strong> ${escapeHtml(clip.label)}
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button type="button" onclick="moveMergeClip(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Up" style="padding:3px 7px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.05);color:#fff;font-size:11px;cursor:pointer;">↑</button>
+                <button type="button" onclick="moveMergeClip(${idx}, 1)" ${idx === _mergeClips.length - 1 ? 'disabled' : ''} title="Move Down" style="padding:3px 7px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.05);color:#fff;font-size:11px;cursor:pointer;">↓</button>
+                <button type="button" onclick="removeMergeClip(${idx})" title="Remove" style="padding:3px 7px;border-radius:6px;border:1px solid rgba(255,118,117,0.35);background:rgba(255,118,117,0.15);color:#ff7675;font-size:11px;cursor:pointer;">×</button>
+            </div>
+        </div>
+    `).join('');
+}
+
+async function mergeSelectedVideos() {
+    const btn = document.getElementById('mergeApplyBtn');
+    const statusEl = document.getElementById('mergeStatus');
+    if (_mergeClips.length < 2) {
+        if (statusEl) statusEl.textContent = '❌ Add at least 2 videos to merge.';
+        return;
+    }
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line"></i> Merging...';
+    }
+    if (statusEl) statusEl.textContent = `Merging ${_mergeClips.length} clips...`;
+    try {
+        const res = await fetch(`${API_BASE}/video-overlay/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_video_urls: _mergeClips.map(c => c.url) }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        _lastMergedUrl = data.url;
+        const vid = document.getElementById('mergeResultPreview');
+        const empty = document.getElementById('mergeResultEmpty');
+        const actions = document.getElementById('mergeResultActions');
+        const dl = document.getElementById('mergeDownloadLink');
+        if (vid) {
+            vid.src = data.url;
+            vid.style.display = 'block';
+        }
+        if (empty) empty.style.display = 'none';
+        if (actions) actions.style.display = 'flex';
+        if (dl) {
+            dl.href = data.url;
+            dl.setAttribute('download', data.filename || 'merged_video.mp4');
+        }
+        if (statusEl) statusEl.textContent = `✅ Merged (${data.duration}s): ${data.filename}`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Merge failed: ${err.message}`;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ri-stack-line"></i> Merge Videos';
+        }
+    }
+}
+
+function sendMergedToOverlay() {
+    if (!_lastMergedUrl) return;
+    switchTab(document.getElementById('nav-overlay'), 'overlay');
+    _setOverlaySourcePreview(_lastMergedUrl);
+    const statusEl = document.getElementById('overlayUploadStatus');
+    if (statusEl) statusEl.textContent = '✅ Loaded merged video from Merge Videos tab.';
+}
+
+// ======================== LONG-FORM VIDEO STUDIO ========================
+let _currentLongformProjectId = '';
+
+function onLongformFormatChange() {
+    const fmt = document.getElementById('lfFormat')?.value || 'longform';
+    const valEl = document.getElementById('lfRuntimeVal');
+    const unitEl = document.getElementById('lfRuntimeUnit');
+    if (!valEl || !unitEl) return;
+    if (fmt === 'shorts') {
+        unitEl.value = 'seconds';
+        valEl.value = 45;
+    } else if (fmt === 'standard') {
+        unitEl.value = 'minutes';
+        valEl.value = 2;
+    } else {
+        unitEl.value = 'minutes';
+        valEl.value = 7;
+    }
+}
+
+async function loadLongformView() {
+    const sel = document.getElementById('lfSavedProjects');
+    if (!sel) return;
+    try {
+        const res = await fetch(`${API_BASE}/longform/`);
+        if (!res.ok) return;
+        const items = await res.json();
+        sel.innerHTML = '<option value="">-- Load Saved Project --</option>';
+        (Array.isArray(items) ? items : []).forEach(p => {
+            const opt = document.createElement('option');
+            opt.value = p.project_id;
+            opt.textContent = `${p.title} [${p.video_format} · ${p.status}]`;
+            sel.appendChild(opt);
+        });
+    } catch (err) {
+        console.warn('Failed to load long-form projects:', err);
+    }
+}
+
+function _renderLongformState(state) {
+    _currentLongformProjectId = state.project_id || '';
+    const produceBtn = document.getElementById('lfProduceBtn');
+    if (produceBtn) produceBtn.disabled = !_currentLongformProjectId;
+
+    const summaryEl = document.getElementById('lfSummaryBox');
+    const rp = state.runtime_plan || {};
+    const sp = state.screenplay || {};
+    if (summaryEl) {
+        summaryEl.innerHTML = `
+            <div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">
+                <div><strong>${escapeHtml(sp.title || state.project_id)}</strong> · Status: <span style="color:#55efc4;">${escapeHtml(state.status)}</span></div>
+                <div style="margin-top:4px;">Planned: <strong>${rp.planned_runtime_seconds || 0}s</strong> / Target: ${rp.target_runtime_seconds || 0}s (±${rp.tolerance_seconds || 10}s)</div>
+                <div style="margin-top:4px;color:var(--text-muted);">${escapeHtml(rp.recommendation || '')}</div>
+            </div>
+        `;
+    }
+
+    const qaBox = document.getElementById('lfQaBox');
+    const qa = state.qa_report;
+    if (qaBox) {
+        if (qa) {
+            qaBox.style.display = 'block';
+            const color = qa.passed ? '#55efc4' : '#ff7675';
+            const approveBtn = (qa.approval_required && !qa.export_approved)
+                ? `<button type="button" onclick="approveLongformExport('${escapeHtml(state.project_id)}')" class="btn-sm" style="margin-top:8px;padding:6px 12px;border-radius:8px;background:rgba(253,203,110,0.2);border:1px solid rgba(253,203,110,0.5);color:#ffeaa7;cursor:pointer;">Approve Export Anyway</button>`
+                : '';
+            const findingsHtml = (qa.findings || []).map(f => `<div>• [${escapeHtml(f.severity)}] ${escapeHtml(f.check_name)}: ${escapeHtml(f.message)}</div>`).join('');
+            qaBox.innerHTML = `
+                <div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${color};font-size:12px;">
+                    <strong style="color:${color};">QA ${qa.passed ? 'PASSED' : 'FLAGGED'}</strong> · Actual: ${qa.actual_runtime_seconds}s · Export Approved: ${qa.export_approved ? 'Yes' : 'No'}
+                    ${findingsHtml}
+                    ${approveBtn}
+                </div>
+            `;
+        } else {
+            qaBox.style.display = 'none';
+        }
+    }
+
+    const expBox = document.getElementById('lfExportBox');
+    const exp = state.export_package;
+    if (expBox) {
+        if (exp && exp.video_path) {
+            expBox.style.display = 'block';
+            const vid = document.getElementById('lfResultVideo');
+            const meta = document.getElementById('lfYoutubeMeta');
+            if (vid) vid.src = toAssetUrl(exp.video_path);
+            if (meta) meta.textContent = `Title: ${exp.title}\n\n${exp.description}`;
+        } else {
+            expBox.style.display = 'none';
+        }
+    }
+
+    const shotsBox = document.getElementById('lfShotsBox');
+    const shots = (state.shot_plan && state.shot_plan.shots) || [];
+    if (shotsBox) {
+        shotsBox.innerHTML = shots.map(sh => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);font-size:12px;">
+                <div style="overflow:hidden;text-overflow:ellipsis;">
+                    <strong style="color:#a29bfe;">${escapeHtml(sh.shot_id)}</strong> [${escapeHtml(sh.screenplay_beat)}] · ${sh.actual_duration_s || sh.target_duration_s}s · ${sh.approved ? '✅' : '⏳'}
+                    <div style="color:var(--text-muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sh.camera_direction)}</div>
+                </div>
+                <button type="button" onclick="retryLongformShot('${escapeHtml(state.project_id)}', '${escapeHtml(sh.shot_id)}')" style="padding:4px 9px;border-radius:6px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);color:#fff;font-size:11px;cursor:pointer;flex-shrink:0;">Retry</button>
+            </div>
+        `).join('');
+    }
+}
+
+async function loadLongformProject(projectId) {
+    if (!projectId) return;
+    const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(projectId)}`);
+    if (res.ok) _renderLongformState(await res.json());
+}
+
+async function planLongformProject() {
+    const statusEl = document.getElementById('lfStatus');
+    const btn = document.getElementById('lfPlanBtn');
+    const payload = {
+        title: (document.getElementById('lfTitle')?.value || '').trim() || 'Untitled Long-form Project',
+        topic: (document.getElementById('lfTopic')?.value || '').trim(),
+        video_format: document.getElementById('lfFormat')?.value || 'longform',
+        target_runtime_value: Number(document.getElementById('lfRuntimeVal')?.value || 7),
+        runtime_unit: document.getElementById('lfRuntimeUnit')?.value || 'minutes',
+        tolerance_seconds: Number(document.getElementById('lfTolerance')?.value || 10),
+        aspect_ratio: document.getElementById('lfAspectRatio')?.value || '16:9',
+        resolution: document.getElementById('lfResolution')?.value || '1080p',
+        fps: Number(document.getElementById('lfFps')?.value || 24),
+        visual_style: (document.getElementById('lfStyle')?.value || 'cinematic_documentary').trim(),
+        audience: (document.getElementById('lfAudience')?.value || 'general').trim(),
+        language: (document.getElementById('lfLanguage')?.value || 'en').trim(),
+    };
+    if (!payload.topic) {
+        if (statusEl) statusEl.textContent = '❌ Enter a story/topic prompt first.';
+        return;
+    }
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Directing screenplay & planning shots...';
+    try {
+        const res = await fetch(`${API_BASE}/longform/plan`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        _renderLongformState(data);
+        loadLongformView();
+        if (statusEl) statusEl.textContent = `✅ Planned ${data.shot_plan.shots.length} shots.`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Plan failed: ${err.message}`;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function produceLongformProject() {
+    if (!_currentLongformProjectId) return;
+    const statusEl = document.getElementById('lfStatus');
+    const btn = document.getElementById('lfProduceBtn');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Producing audio, visuals, timeline & QA (resumable)...';
+    try {
+        const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(_currentLongformProjectId)}/produce`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        _renderLongformState(data);
+        if (statusEl) statusEl.textContent = `✅ Production finished (${data.status}).`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Production failed: ${err.message}`;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function retryLongformShot(projectId, shotId) {
+    const statusEl = document.getElementById('lfStatus');
+    if (statusEl) statusEl.textContent = `Retrying shot ${shotId}...`;
+    const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+    });
+    if (res.ok) {
+        await loadLongformProject(projectId);
+        if (statusEl) statusEl.textContent = `✅ Retried shot ${shotId}.`;
+    }
+}
+
+async function approveLongformExport(projectId) {
+    const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(projectId)}/approve-export`, { method: 'POST' });
+    if (res.ok) _renderLongformState(await res.json());
+}

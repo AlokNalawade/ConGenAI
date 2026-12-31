@@ -24,6 +24,9 @@
                 <a href="#" id="nav-ideas" onclick="switchTab(this, 'ideas')"><i class="ri-lightbulb-line"></i> Ideas</a>
                 <a href="#" id="nav-pipeline" onclick="switchTab(this, 'pipeline')"><i class="ri-search-eye-line"></i> Inspector</a>
                 <a href="#" id="nav-videos" onclick="switchTab(this, 'videos')"><i class="ri-video-line"></i> Videos</a>
+                <a href="#" id="nav-overlay" onclick="switchTab(this, 'overlay')"><i class="ri-text"></i> Quote Overlay</a>
+                <a href="#" id="nav-merge" onclick="switchTab(this, 'merge')"><i class="ri-stack-line"></i> Merge Videos</a>
+                <a href="#" id="nav-longform" onclick="switchTab(this, 'longform')"><i class="ri-clapperboard-line"></i> Long-Form</a>
                 <a href="#" id="nav-series" onclick="switchTab(this, 'series')"><i class="ri-film-line"></i> Drama Series</a>
                 <a href="#" id="nav-settings" onclick="switchTab(this, 'settings')"><i class="ri-settings-4-line"></i> Settings</a>
             </nav>
@@ -590,6 +593,284 @@
                     </div>
                     <div id="seriesWorkspace" class="glass" style="padding: 18px; border-radius: 16px; min-height: 260px;">
                         <p style="color: var(--text-muted); font-size: 13px;">Select or create a Drama Series to edit Story Bible, approve Character Sheets, direct Episodes, and render scenes in ComfyUI.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- QUOTE OVERLAY VIEW -->
+            <div class="dashboard-content" id="view-overlay" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">Quote &amp; Channel Overlay</h2>
+                        <p style="margin: 0; font-size: 13px; color: var(--text-muted);">Burn a quote and channel name onto any existing or uploaded video while keeping its original audio.</p>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: minmax(320px, 1.05fr) minmax(300px, 1fr); gap: 20px; align-items: start;">
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 16px;">
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">1. Pick Existing Video</label>
+                            <select id="overlayExistingVideo" onchange="onOverlayExistingVideoChange()"
+                                style="width: 100%; padding: 9px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                                <option value="">-- Select a generated video or upload below --</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">Or Upload Video (.mp4, .mov, .webm, .mkv)</label>
+                            <input type="file" id="overlayVideoFile" accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" onchange="uploadOverlayVideoFile(this)"
+                                style="width: 100%; padding: 8px 10px; background: rgba(255,255,255,0.04); border: 1px dashed rgba(162,155,254,0.45); border-radius: 10px; color: #e2e8f0; font-size: 12px; cursor: pointer;">
+                            <div id="overlayUploadStatus" style="margin-top: 6px; font-size: 12px; color: var(--text-muted);"></div>
+                        </div>
+
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">2. Quote Text</label>
+                            <textarea id="overlayQuoteText" rows="4" placeholder="Enter your quote...&#10;Optional author on a new line: — Marcus Aurelius"
+                                style="width: 100%; padding: 10px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px; resize: vertical;"></textarea>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                            <div>
+                                <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">Channel Preset (optional)</label>
+                                <select id="overlayChannelSelect" onchange="onOverlayChannelPick()"
+                                    style="width: 100%; padding: 9px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                                    <option value="">-- Pick saved channel --</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">Channel Name / Handle</label>
+                                <input type="text" id="overlayChannelName" placeholder="@YourChannel"
+                                    style="width: 100%; padding: 9px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">Overlay Style</label>
+                            <select id="overlayCaptionStyle"
+                                style="width: 100%; padding: 9px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                                <option value="quote_minimal">Editorial Quote (centered serif quote + channel handle)</option>
+                                <option value="kinetic">Kinetic Captions (bold animated text + channel handle)</option>
+                            </select>
+                        </div>
+
+                        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                            <button type="button" id="overlayApplyBtn" class="btn btn-primary" onclick="applyQuoteOverlay()" style="padding: 10px 18px;">
+                                <i class="ri-magic-line"></i> Apply Overlay
+                            </button>
+                            <span id="overlayApplyStatus" style="font-size: 12px; color: var(--text-muted);"></span>
+                        </div>
+                    </div>
+
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 16px;">
+                        <div>
+                            <h4 style="margin: 0 0 8px 0; font-size: 13px; color: var(--text-muted);">Source Video Preview</h4>
+                            <video id="overlaySourcePreview" controls style="width: 100%; max-height: 320px; border-radius: 12px; background: #000; display: none;"></video>
+                            <div id="overlaySourceEmpty" style="padding: 36px 16px; text-align: center; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.1); color: var(--text-muted); font-size: 12px;">
+                                Select or upload a video to preview it here.
+                            </div>
+                        </div>
+
+                        <div id="overlayResultCard" style="display: none; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 14px;">
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px;">
+                                <h4 style="margin: 0; font-size: 13px; color: #55efc4;"><i class="ri-check-double-line"></i> Overlaid Output</h4>
+                                <a id="overlayDownloadLink" href="#" download class="btn-sm" style="padding: 6px 12px; border-radius: 8px; background: rgba(0,184,148,0.18); border: 1px solid rgba(0,184,148,0.45); color: #55efc4; font-size: 12px; font-weight: 600; text-decoration: none;">
+                                    <i class="ri-download-2-line"></i> Download MP4
+                                </a>
+                            </div>
+                            <video id="overlayResultPreview" controls style="width: 100%; max-height: 360px; border-radius: 12px; background: #000;"></video>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MERGE VIDEOS VIEW -->
+            <div class="dashboard-content" id="view-merge" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">Merge Videos</h2>
+                        <p style="margin: 0; font-size: 13px; color: var(--text-muted);">Combine 2 or more existing or uploaded videos in order. Automatically normalizes resolution, frame rate, and audio.</p>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: minmax(320px, 1.05fr) minmax(300px, 1fr); gap: 20px; align-items: start;">
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 16px;">
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">1. Add Existing Video</label>
+                            <div style="display: flex; gap: 8px;">
+                                <select id="mergeExistingVideo"
+                                    style="flex: 1; padding: 9px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                                    <option value="">-- Select a generated video --</option>
+                                </select>
+                                <button type="button" class="btn btn-primary" onclick="addExistingVideoToMerge()" style="padding: 8px 14px; white-space: nowrap;">
+                                    <i class="ri-add-line"></i> Add
+                                </button>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label style="display: block; font-size: 12px; font-weight: 600; color: #a29bfe; margin-bottom: 6px;">Or Upload Multiple Videos (.mp4, .mov, .webm, .mkv)</label>
+                            <input type="file" id="mergeVideoFiles" multiple accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" onchange="uploadMergeVideoFiles(this)"
+                                style="width: 100%; padding: 8px 10px; background: rgba(255,255,255,0.04); border: 1px dashed rgba(162,155,254,0.45); border-radius: 10px; color: #e2e8f0; font-size: 12px; cursor: pointer;">
+                            <div id="mergeUploadStatus" style="margin-top: 6px; font-size: 12px; color: var(--text-muted);"></div>
+                        </div>
+
+                        <div>
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+                                <label style="font-size: 12px; font-weight: 600; color: #a29bfe;">2. Merge Order (<span id="mergeClipCount">0</span> clips)</label>
+                                <button type="button" onclick="clearMergeClips()" style="padding: 3px 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.12); background: transparent; color: var(--text-muted); font-size: 11px; cursor: pointer;">Clear</button>
+                            </div>
+                            <div id="mergeClipList" style="display: flex; flex-direction: column; gap: 8px; min-height: 80px;">
+                                <div style="padding: 20px; text-align: center; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.1); color: var(--text-muted); font-size: 12px;">
+                                    Add at least 2 videos above to build your merge sequence.
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                            <button type="button" id="mergeApplyBtn" class="btn btn-primary" onclick="mergeSelectedVideos()" style="padding: 10px 18px;">
+                                <i class="ri-stack-line"></i> Merge Videos
+                            </button>
+                            <span id="mergeStatus" style="font-size: 12px; color: var(--text-muted);"></span>
+                        </div>
+                    </div>
+
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 14px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                            <h4 style="margin: 0; font-size: 13px; color: var(--text-muted);">Merged Output</h4>
+                            <div id="mergeResultActions" style="display: none; gap: 8px; align-items: center;">
+                                <button type="button" onclick="sendMergedToOverlay()" class="btn-sm" style="padding: 6px 12px; border-radius: 8px; background: rgba(162,155,254,0.18); border: 1px solid rgba(162,155,254,0.45); color: #a29bfe; font-size: 12px; font-weight: 600; cursor: pointer;">
+                                    <i class="ri-text"></i> Quote Overlay &rarr;
+                                </button>
+                                <a id="mergeDownloadLink" href="#" download class="btn-sm" style="padding: 6px 12px; border-radius: 8px; background: rgba(0,184,148,0.18); border: 1px solid rgba(0,184,148,0.45); color: #55efc4; font-size: 12px; font-weight: 600; text-decoration: none;">
+                                    <i class="ri-download-2-line"></i> Download MP4
+                                </a>
+                            </div>
+                        </div>
+                        <video id="mergeResultPreview" controls style="width: 100%; max-height: 440px; border-radius: 12px; background: #000; display: none;"></video>
+                        <div id="mergeResultEmpty" style="padding: 48px 16px; text-align: center; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.1); color: var(--text-muted); font-size: 12px;">
+                            Your merged video will appear here.
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- LONG-FORM VIDEO VIEW -->
+            <div class="dashboard-content" id="view-longform" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">Long-Form Video Studio</h2>
+                        <p style="margin: 0; font-size: 13px; color: var(--text-muted);">Plan, direct, render, and QA full 5–15 minute YouTube-ready narratives with resumable shot checkpoints.</p>
+                    </div>
+                    <select id="lfSavedProjects" onchange="loadLongformProject(this.value)"
+                        style="padding: 8px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                        <option value="">-- Load Saved Project --</option>
+                    </select>
+                </div>
+
+                <div style="display: grid; grid-template-columns: minmax(340px, 1fr) minmax(360px, 1.15fr); gap: 20px; align-items: start;">
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 14px;">
+                        <h4 style="margin: 0; font-size: 14px; color: #a29bfe;">Phase 1: Project Configuration &amp; Runtime</h4>
+                        <div>
+                            <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Title</label>
+                            <input type="text" id="lfTitle" placeholder="The Fall of the Bronze Age"
+                                style="width: 100%; padding: 8px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Story / Topic Prompt</label>
+                            <textarea id="lfTopic" rows="3" placeholder="Describe the complete story, central conflict, and desired tone..."
+                                style="width: 100%; padding: 8px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px;"></textarea>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Format</label>
+                                <select id="lfFormat" onchange="onLongformFormatChange()"
+                                    style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                                    <option value="shorts">Shorts (15–60s)</option>
+                                    <option value="standard">Standard (1–3m)</option>
+                                    <option value="longform" selected>Long-form (5–15m)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Target Runtime</label>
+                                <input type="number" id="lfRuntimeVal" value="7" min="1" step="0.5"
+                                    style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Unit / ±Tol (s)</label>
+                                <div style="display: flex; gap: 4px;">
+                                    <select id="lfRuntimeUnit" style="flex: 1; padding: 8px 4px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 11px;">
+                                        <option value="minutes" selected>min</option>
+                                        <option value="seconds">sec</option>
+                                    </select>
+                                    <input type="number" id="lfTolerance" value="10" min="1" max="120" title="Runtime tolerance in seconds"
+                                        style="width: 52px; padding: 8px 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                                </div>
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Aspect Ratio</label>
+                                <select id="lfAspectRatio" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                                    <option value="16:9" selected>16:9 (YouTube)</option>
+                                    <option value="9:16">9:16 (Vertical)</option>
+                                    <option value="1:1">1:1 (Square)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Resolution</label>
+                                <select id="lfResolution" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                                    <option value="1080p" selected>1080p</option>
+                                    <option value="720p">720p</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">FPS</label>
+                                <select id="lfFps" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                                    <option value="24" selected>24 fps</option>
+                                    <option value="25">25 fps</option>
+                                    <option value="30">30 fps</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Visual Style</label>
+                                <input type="text" id="lfStyle" value="cinematic_documentary"
+                                    style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Audience</label>
+                                <input type="text" id="lfAudience" value="general"
+                                    style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Language</label>
+                                <input type="text" id="lfLanguage" value="en"
+                                    style="width: 100%; padding: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 12px;">
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                            <button type="button" id="lfPlanBtn" class="btn btn-primary" onclick="planLongformProject()" style="padding: 9px 16px;">
+                                <i class="ri-draft-line"></i> 1. Plan Screenplay &amp; Shots
+                            </button>
+                            <button type="button" id="lfProduceBtn" class="btn btn-primary" onclick="produceLongformProject()" disabled style="padding: 9px 16px; background: rgba(0,184,148,0.22); border-color: rgba(0,184,148,0.45); color: #55efc4;">
+                                <i class="ri-play-circle-line"></i> 2. Produce / Resume
+                            </button>
+                        </div>
+                        <div id="lfStatus" style="font-size: 12px; color: var(--text-muted);"></div>
+                    </div>
+
+                    <div class="glass" style="padding: 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 14px;">
+                        <h4 style="margin: 0; font-size: 14px; color: #a29bfe;">Screenplay, Shots, QA &amp; YouTube Export</h4>
+                        <div id="lfSummaryBox" style="font-size: 12px; color: var(--text-muted);">
+                            Configure your long-form project and click <strong>Plan Screenplay &amp; Shots</strong> to begin.
+                        </div>
+                        <div id="lfQaBox" style="display: none;"></div>
+                        <div id="lfExportBox" style="display: none;">
+                            <video id="lfResultVideo" controls style="width: 100%; max-height: 360px; border-radius: 12px; background: #000; margin-bottom: 10px;"></video>
+                            <div id="lfYoutubeMeta" style="font-size: 12px; color: #e2e8f0; white-space: pre-wrap;"></div>
+                        </div>
+                        <div id="lfShotsBox" style="display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto;"></div>
                     </div>
                 </div>
             </div>

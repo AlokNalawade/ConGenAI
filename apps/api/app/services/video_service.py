@@ -742,3 +742,207 @@ class VideoService:
         engine = CompositionEngine(output_dir=self.output_dir)
         return engine.render_composition(composition)
 
+    def overlay_quote_and_handle(
+        self,
+        video_path: str,
+        quote_text: str = "",
+        channel_name: str = "",
+        caption_style: str = "quote_minimal",
+    ) -> str:
+        """Burn a quote and channel name/handle onto an existing video while preserving its original audio and resolution."""
+        if not video_path or not os.path.isfile(video_path):
+            raise FileNotFoundError(f"Source video not found: {video_path}")
+
+        clean_quote = (quote_text or "").strip()
+        clean_channel = (channel_name or "").strip()
+        if not clean_quote and not clean_channel:
+            raise ValueError("Provide a quote, a channel name, or both.")
+
+        dur = probe_media_duration(video_path)
+        if dur <= 0:
+            dur = 6.0
+
+        ass_dir = os.path.join(settings.ASSETS_DIR, "subtitles")
+        os.makedirs(ass_dir, exist_ok=True)
+        ass_path = os.path.join(ass_dir, f"overlay_{uuid.uuid4().hex[:8]}.ass")
+
+        from app.services.kinetic_subtitle_service import KineticSubtitleService
+
+        if caption_style == "kinetic":
+            KineticSubtitleService.generate_kinetic_ass(
+                clean_quote, dur, ass_path, brand_handle=clean_channel or None
+            )
+        else:
+            KineticSubtitleService.generate_minimal_quote_ass(
+                clean_quote, dur, ass_path, brand_handle=clean_channel or None
+            )
+
+        if not os.path.exists(ass_path):
+            raise RuntimeError("Failed to generate ASS subtitle overlay file.")
+
+        escaped_ass = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+        filename = f"overlay_{uuid.uuid4().hex[:10]}.mp4"
+        filepath = os.path.join(self.output_dir, filename)
+
+        cmd = [
+            self.ffmpeg_cmd,
+            "-y",
+            "-i", video_path,
+            "-vf", f"subtitles='{escaped_ass}',format=yuv420p",
+            "-map", "0:v:0",
+            "-map", "0:a?",
+            "-c:v", "libx264",
+            "-crf", "18",
+            "-preset", "medium",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            filepath,
+        ]
+        try:
+            proc = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+            _ = proc
+        except subprocess.CalledProcessError as exc:
+            err_msg = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
+            raise RuntimeError(f"FFmpeg quote overlay error: {err_msg}") from exc
+
+        if not os.path.exists(filepath) or os.path.getsize(filepath) <= 0:
+            raise RuntimeError("FFmpeg produced an empty overlay output file.")
+        return filepath
+
+    def _probe_video_stream_info(self, video_path: str) -> dict:
+        """Probe width, height, duration, and audio presence of a video file."""
+        ffprobe_cmd = shutil.which("ffprobe")
+        if not ffprobe_cmd and self.ffmpeg_cmd:
+            sibling = os.path.join(
+                os.path.dirname(self.ffmpeg_cmd),
+                "ffprobe.exe" if os.name == "nt" else "ffprobe",
+            )
+            if os.path.isfile(sibling):
+                ffprobe_cmd = sibling
+        info = {"width": 1080, "height": 1920, "duration": probe_media_duration(video_path) or 5.0, "has_audio": False}
+        if ffprobe_cmd:
+            try:
+                proc = subprocess.run(
+                    [
+                        ffprobe_cmd,
+                        "-v", "error",
+                        "-show_entries", "stream=codec_type,width,height",
+                        "-of", "json",
+                        video_path,
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=15,
+                )
+                import json as _json
+                data = _json.loads(proc.stdout.decode("utf-8", errors="replace") or "{}")
+                for st in data.get("streams") or []:
+                    if st.get("codec_type") == "video" and st.get("width") and st.get("height"):
+                        info["width"] = int(st["width"])
+                        info["height"] = int(st["height"])
+                    elif st.get("codec_type") == "audio":
+                        info["has_audio"] = True
+                return info
+            except Exception:
+                pass
+        try:
+            import re as _re
+            proc = subprocess.run(
+                [self.ffmpeg_cmd, "-i", video_path],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            stderr = proc.stderr or ""
+            m_res = _re.search(r"Video:.*?\b(\d{2,5})x(\d{2,5})\b", stderr)
+            if m_res:
+                info["width"] = int(m_res.group(1))
+                info["height"] = int(m_res.group(2))
+            if "Audio:" in stderr:
+                info["has_audio"] = True
+        except Exception:
+            pass
+        return info
+
+    def merge_videos(
+        self,
+        video_paths: list[str],
+        fps: int = 25,
+    ) -> str:
+        """Merge multiple videos into one normalized MP4, handling mismatched sizes and mixed audio/silent clips."""
+        if not video_paths or len(video_paths) < 2:
+            raise ValueError("Provide at least 2 videos to merge.")
+        for vp in video_paths:
+            if not vp or not os.path.isfile(vp):
+                raise FileNotFoundError(f"Source video not found: {vp}")
+
+        infos = [self._probe_video_stream_info(vp) for vp in video_paths]
+        target_w = infos[0]["width"] or 1080
+        target_h = infos[0]["height"] or 1920
+        # Ensure even dimensions for libx264 yuv420p
+        target_w = target_w if target_w % 2 == 0 else target_w + 1
+        target_h = target_h if target_h % 2 == 0 else target_h + 1
+        any_audio = any(inf["has_audio"] for inf in infos)
+
+        filter_parts: list[str] = []
+        concat_inputs: list[str] = []
+        for idx, inf in enumerate(infos):
+            filter_parts.append(
+                f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
+                f"setsar=1,fps={int(fps)},format=yuv420p[v{idx}]"
+            )
+            concat_inputs.append(f"[v{idx}]")
+            if any_audio:
+                if inf["has_audio"]:
+                    filter_parts.append(
+                        f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
+                    )
+                else:
+                    dur = max(0.1, float(inf["duration"] or 5.0))
+                    filter_parts.append(
+                        f"anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration={dur:.3f}[a{idx}]"
+                    )
+                concat_inputs.append(f"[a{idx}]")
+
+        n_clips = len(video_paths)
+        if any_audio:
+            filter_parts.append(f"{''.join(concat_inputs)}concat=n={n_clips}:v=1:a=1[outv][outa]")
+        else:
+            filter_parts.append(f"{''.join(concat_inputs)}concat=n={n_clips}:v=1:a=0[outv]")
+
+        filename = f"merged_{uuid.uuid4().hex[:10]}.mp4"
+        filepath = os.path.join(self.output_dir, filename)
+
+        cmd: list[str] = [self.ffmpeg_cmd, "-y"]
+        for vp in video_paths:
+            cmd.extend(["-i", vp])
+        cmd.extend([
+            "-filter_complex", ";".join(filter_parts),
+            "-map", "[outv]",
+        ])
+        if any_audio:
+            cmd.extend(["-map", "[outa]", "-c:a", "aac", "-b:a", "192k"])
+        cmd.extend([
+            "-c:v", "libx264",
+            "-crf", "18",
+            "-preset", "medium",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            filepath,
+        ])
+        try:
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+        except subprocess.CalledProcessError as exc:
+            err_msg = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
+            raise RuntimeError(f"FFmpeg merge error: {err_msg}") from exc
+
+        if not os.path.exists(filepath) or os.path.getsize(filepath) <= 0:
+            raise RuntimeError("FFmpeg produced an empty merged video file.")
+        return filepath
+
+
+
