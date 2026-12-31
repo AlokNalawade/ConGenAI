@@ -14,6 +14,20 @@ from app.services.longform_shot_planner import LongformShotPlan
 from app.services.video_service import VideoService, extract_video_frame, probe_media_duration, resolve_ffmpeg_exe
 
 
+class ShotTooShortError(ValueError):
+    """Raised when a generated shot clip is too short to fit its timeline slot without >1.45x stretching."""
+
+    def __init__(self, shot_id: str, src_dur: float, target_dur: float, stretch: float):
+        self.shot_id = shot_id
+        self.src_dur = src_dur
+        self.target_dur = target_dur
+        self.stretch = stretch
+        super().__init__(
+            f"Shot {shot_id} clip is {src_dur:.2f}s, too short for {target_dur:.2f}s timeline slot "
+            f"(stretch={stretch:.2f}x > 1.45x); regenerate or split shot."
+        )
+
+
 class TimelineEntry(BaseModel):
     shot_id: str
     scene_number: int
@@ -179,10 +193,7 @@ class LongformRenderer:
             if src_dur + 0.05 < target_clip_dur:
                 pts_mult = round(target_clip_dur / src_dur, 4)
                 if pts_mult > 1.45:
-                    raise ValueError(
-                        f"Shot {ent.shot_id} clip is {src_dur:.2f}s, too short for {target_clip_dur:.2f}s timeline slot "
-                        f"(stretch={pts_mult:.2f}x > 1.45x); regenerate or split shot."
-                    )
+                    raise ShotTooShortError(ent.shot_id, src_dur, target_clip_dur, pts_mult)
                 dur_filter = f",setpts={pts_mult}*PTS,trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
             else:
                 dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"

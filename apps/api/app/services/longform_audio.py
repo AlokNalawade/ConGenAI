@@ -369,9 +369,9 @@ class LongformAudioProducer:
             sub_shots_by_id = {sh.shot_id: sh for sh in shot_plan.shots}
             ffmpeg_cmd = resolve_ffmpeg_exe()
 
-            def _slice_audio(src_path: Optional[str], start_off: float, slice_dur: float, tag: str) -> Optional[str]:
+            def _slice_audio(src_path: Optional[str], start_off: float, slice_dur: float, tag: str) -> str:
                 if not src_path or not os.path.isfile(src_path):
-                    return src_path
+                    raise RuntimeError(f"Cannot slice missing audio file for {tag}: {src_path}")
                 base_dir = os.path.dirname(os.path.abspath(src_path))
                 out_wav = os.path.join(base_dir, f"{os.path.splitext(os.path.basename(src_path))[0]}_{tag}.wav")
                 try:
@@ -386,11 +386,18 @@ class LongformAudioProducer:
                         ],
                         check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
                     )
-                    if os.path.isfile(out_wav) and os.path.getsize(out_wav) > 0:
-                        return out_wav
-                except Exception:
-                    pass
-                return src_path
+                except subprocess.CalledProcessError as exc:
+                    err = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
+                    raise RuntimeError(f"Audio slicing failed for {tag} ({src_path}): {err}") from exc
+
+                if not os.path.isfile(out_wav) or os.path.getsize(out_wav) <= 0:
+                    raise RuntimeError(f"Audio slicing produced empty file for {tag}: {out_wav}")
+                actual_slice_dur = probe_media_duration(out_wav)
+                if actual_slice_dur <= 0 or abs(actual_slice_dur - slice_dur) > 0.35:
+                    raise RuntimeError(
+                        f"Sliced audio duration mismatch for {tag}: expected ~{slice_dur:.2f}s, got {actual_slice_dur:.2f}s."
+                    )
+                return out_wav
 
             # Split narration segments & cues across sub-shots
             new_narr_segs: List[AudioTrackSegment] = []
@@ -409,7 +416,7 @@ class LongformAudioProducer:
                     sub_sh = sub_shots_by_id.get(sub_id)
                     sub_text = (sub_sh.narration_segment if sub_sh and sub_sh.narration_segment else " ".join(words[p_i * w_chunk : (p_i + 1) * w_chunk]))
                     sub_start = round(seg.start_time_s + p_i * slice_dur, 3)
-                    sub_audio = _slice_audio(seg.audio_path, p_i * slice_dur, slice_dur, f"p{p_i + 1}")
+                    sub_audio = _slice_audio(seg.audio_path, p_i * slice_dur, slice_dur, f"narr_{sub_id}")
                     new_narr_segs.append(
                         seg.model_copy(update={
                             "segment_id": f"narr_{sub_id}",
@@ -421,6 +428,50 @@ class LongformAudioProducer:
                         })
                     )
             audio_plan.narration_segments = new_narr_segs
+
+            # Synchronize dialogue segments across sub-shots (map by timing window or slice if a single line spans sub-shots)
+            new_dial_segs: List[AudioTrackSegment] = []
+            dial_remap_by_seg_id: Dict[str, List[AudioTrackSegment]] = {}
+            for seg in audio_plan.dialogue_segments:
+                mapped = id_remap.get(seg.shot_id or "", [])
+                if len(mapped) <= 1:
+                    if mapped:
+                        seg.shot_id = mapped[0]
+                    new_dial_segs.append(seg)
+                    continue
+                parts_n = len(mapped)
+                sub_dur = float(sub_shots_by_id[mapped[0]].actual_duration_s or 5.0)
+                # Anchor relative to the earliest speech/cue in this original shot
+                shot_base_start = min(
+                    [seg.start_time_s]
+                    + [ns.start_time_s for ns in new_narr_segs if ns.shot_id in mapped]
+                )
+                rel_offset = max(0.0, seg.start_time_s - shot_base_start)
+                target_sub_idx = min(parts_n - 1, int(rel_offset / max(0.5, sub_dur)))
+                if seg.actual_duration_s > sub_dur + 0.35 and parts_n - target_sub_idx > 1:
+                    # Long monologue spanning multiple sub-shots: slice its audio cleanly
+                    span_parts = parts_n - target_sub_idx
+                    d_slice = round(max(0.2, seg.actual_duration_s / span_parts), 3)
+                    created: List[AudioTrackSegment] = []
+                    for s_i in range(span_parts):
+                        sub_id = mapped[target_sub_idx + s_i]
+                        sub_audio = _slice_audio(seg.audio_path, s_i * d_slice, d_slice, f"dial_{sub_id}_{s_i + 1}")
+                        sub_seg = seg.model_copy(update={
+                            "segment_id": f"{seg.segment_id}_p{s_i + 1}",
+                            "shot_id": sub_id,
+                            "start_time_s": round(seg.start_time_s + s_i * d_slice, 3),
+                            "actual_duration_s": d_slice,
+                            "audio_path": sub_audio,
+                        })
+                        new_dial_segs.append(sub_seg)
+                        created.append(sub_seg)
+                    dial_remap_by_seg_id[seg.segment_id] = created
+                else:
+                    sub_id = mapped[target_sub_idx]
+                    sub_seg = seg.model_copy(update={"shot_id": sub_id})
+                    new_dial_segs.append(sub_seg)
+                    dial_remap_by_seg_id[seg.segment_id] = [sub_seg]
+            audio_plan.dialogue_segments = new_dial_segs
 
             new_cues: List[AudioCueItem] = []
             for cue in audio_plan.cue_sheet:
@@ -446,16 +497,24 @@ class LongformAudioProducer:
                                 "end_s": round(st + c_slice, 3),
                             })
                         )
+                elif cue.track_type == "dialogue" and cue.cue_id in dial_remap_by_seg_id:
+                    for d_seg in dial_remap_by_seg_id[cue.cue_id]:
+                        new_cues.append(
+                            cue.model_copy(update={
+                                "cue_id": d_seg.segment_id,
+                                "shot_id": d_seg.shot_id,
+                                "start_s": d_seg.start_time_s,
+                                "end_s": round(d_seg.start_time_s + d_seg.actual_duration_s, 3),
+                            })
+                        )
                 else:
-                    cue.shot_id = mapped[0] if cue.track_type == "sfx" else mapped[-1]
+                    cue.shot_id = mapped[0]
                     new_cues.append(cue)
             audio_plan.cue_sheet = new_cues
 
-            for seg_list in (audio_plan.dialogue_segments, audio_plan.sfx_segments):
-                for seg in seg_list:
-                    if seg.shot_id and seg.shot_id in id_remap:
-                        mapped = id_remap[seg.shot_id]
-                        seg.shot_id = mapped[0] if seg.track_type == "sfx" else mapped[-1]
+            for seg in audio_plan.sfx_segments:
+                if seg.shot_id and seg.shot_id in id_remap:
+                    seg.shot_id = id_remap[seg.shot_id][0]
 
     @staticmethod
     def mix_tracks(plan: LongformAudioPlan, output_dir: str) -> Optional[str]:

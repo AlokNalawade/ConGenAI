@@ -14,7 +14,7 @@ from app.services.longform_audio import LongformAudioPlan, LongformAudioProducer
 from app.services.longform_director import LongformScreenplay, LongformStoryDirector
 from app.services.longform_planner import LongformConfig, RuntimePlanResult, RuntimePlanner, SceneTimingInput, ShotTimingInput
 from app.services.longform_qa import LongformQAReport, LongformQAService
-from app.services.longform_renderer import LongformRenderer
+from app.services.longform_renderer import LongformRenderer, ShotTooShortError
 from app.services.longform_shot_planner import LongformShotPlan, LongformShotPlanner
 from app.services.longform_visuals import LongformVisualGenerator
 
@@ -103,7 +103,24 @@ async def _run_longform_production(project_id: str) -> Dict[str, Any]:
         state["status"] = "assembling"
         LongformVisualGenerator.save_checkpoint(project_id, state)
 
-        timeline, export_pkg = LongformRenderer.render_final_package(config, screenplay, shot_plan, audio_plan)
+        timeline, export_pkg = None, None
+        for _rec_attempt in range(4):
+            try:
+                timeline, export_pkg = LongformRenderer.render_final_package(
+                    config, screenplay, shot_plan, audio_plan
+                )
+                break
+            except ShotTooShortError as short_err:
+                if _rec_attempt >= 3:
+                    raise
+                _append_job_event(
+                    state,
+                    "rendering",
+                    f"Auto-recovering short clip {short_err.shot_id} ({short_err.src_dur:.2f}s < {short_err.target_dur:.2f}s).",
+                )
+                await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
+                state["shot_plan"] = shot_plan.model_dump()
+                LongformVisualGenerator.save_checkpoint(project_id, state)
         state["timeline"] = timeline.model_dump()
         state["export_package"] = export_pkg.model_dump()
 

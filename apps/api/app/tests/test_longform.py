@@ -17,7 +17,7 @@ from app.services.longform_director import (
     ScreenplayScene,
 )
 from app.services.longform_planner import LongformConfig, RuntimePlanner, SceneTimingInput, ShotTimingInput
-from app.services.longform_shot_planner import LongformShotPlanner
+from app.services.longform_shot_planner import LongformShotPlan, LongformShotPlanner
 from app.services.video_service import probe_media_duration, resolve_ffmpeg_exe
 
 
@@ -374,7 +374,13 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
 
     async def fake_audit_final(*args, **kwargs):
         audit_calls.append(kwargs)
-        return {"passed": True, "summary": "Story coherent"}
+        return {
+            "passed": True,
+            "score": 88,
+            "continuity_score": 85,
+            "summary": "Story coherent",
+            "story_gaps": [],
+        }
 
     monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.audit_final_video", fake_audit_final)
     final_mp4 = _write_mp4(str(tmp_path / "final_420.mp4"), duration=1.0)
@@ -425,7 +431,17 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
 
     # Failed story audit without explicit severity must fail QA (qa_status == "failed")
     async def failed_audit_final(*args, **kwargs):
-        return {"passed": False, "summary": "Narrative is disconnected"}
+        return {
+            "passed": False,
+            "score": 42,
+            "continuity_score": 45,
+            "summary": "Narrative is disconnected",
+            "story_gaps": ["Missing climax payoff"],
+        }
+
+    # Incomplete story audit schema (missing score/continuity_score/story_gaps) -> qa_status == "incomplete"
+    async def incomplete_audit_final(*args, **kwargs):
+        return {"passed": True, "summary": "looks fine"}
 
     monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", lambda *a, **k: None)
     # Use async lambda for review_clip passing
@@ -444,26 +460,47 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     assert failed_story_rep.passed is False
     assert any(f.check_name == "final_story_audit" and f.severity == "critical" for f in failed_story_rep.findings)
 
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.audit_final_video", incomplete_audit_final)
+    incomplete_story_rep = await LongformQAService.evaluate_async(
+        cfg, sp, shot_plan, LongformAudioPlan(),
+        LongformTimeline(entries=entries, total_duration_s=420.0),
+        YouTubeExportPackage(video_path=final_mp4, title="T", description="D", total_duration_s=420.0),
+        require_visual_qa=True,
+    )
+    assert incomplete_story_rep.qa_status == "incomplete"
+    assert incomplete_story_rep.passed is False
+
     # Stronger shot-splitting test: narration partitioning, audio segment + cue-sheet sync, continuity, and xfade timeline
     from app.services.longform_audio import AudioCueItem, AudioTrackSegment, LongformAudioProducer
     from app.services.longform_renderer import LongformRenderer
 
     orig_narr = "Merchant ships unload copper ingots along the stone quay at dawn."
     shot_plan.shots[0].narration_segment = orig_narr
+    shot_plan.shots[0].dialogue_indices = [0, 1]
     shot_plan.shots[0].actual_duration_s = 11.0
     old_id = shot_plan.shots[0].shot_id
     src_wav = _write_wav(str(tmp_path / "narr_src.wav"), duration=11.0)
+    d1_wav = _write_wav(str(tmp_path / "d1.wav"), duration=2.0)
+    d2_wav = _write_wav(str(tmp_path / "d2.wav"), duration=2.0)
     audio_p = LongformAudioPlan(
         narration_segments=[
-            AudioTrackSegment(segment_id="narr_old", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, audio_path=src_wav, start_time_s=0.0, actual_duration_s=11.0)
+            AudioTrackSegment(segment_id="narr_old", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, audio_path=src_wav, start_time_s=0.0, actual_duration_s=5.0)
         ],
-        cue_sheet=[AudioCueItem(cue_id="c1", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, start_s=0.0, end_s=11.0)],
+        dialogue_segments=[
+            AudioTrackSegment(segment_id="dial_1", track_type="dialogue", scene_number=1, shot_id=old_id, speaker="Kael", text="Check the manifest.", audio_path=d1_wav, start_time_s=1.0, actual_duration_s=2.0),
+            AudioTrackSegment(segment_id="dial_2", track_type="dialogue", scene_number=1, shot_id=old_id, speaker="Messenger", text="Ships are burning!", audio_path=d2_wav, start_time_s=7.0, actual_duration_s=2.0),
+        ],
+        cue_sheet=[
+            AudioCueItem(cue_id="c1", track_type="narration", scene_number=1, shot_id=old_id, text=orig_narr, start_s=0.0, end_s=5.0),
+            AudioCueItem(cue_id="dial_1", track_type="dialogue", scene_number=1, shot_id=old_id, speaker="Kael", text="Check the manifest.", start_s=1.0, end_s=3.0),
+            AudioCueItem(cue_id="dial_2", track_type="dialogue", scene_number=1, shot_id=old_id, speaker="Messenger", text="Ships are burning!", start_s=7.0, end_s=9.0),
+        ],
     )
     before_count = len(shot_plan.shots)
     LongformAudioProducer._split_oversized_shots(shot_plan, audio_p, max_clip_s=6.0)
     assert len(shot_plan.shots) == before_count + 1
     assert all((s.actual_duration_s or s.target_duration_s) <= 6.0 for s in shot_plan.shots)
-    # Sub-shots must partition narration AND split audio segments + cue sheet with synced timing
+    # Sub-shots must partition narration AND sync both narration & dialogue segments + cues
     sub0, sub1 = shot_plan.shots[0], shot_plan.shots[1]
     assert sub0.narration_segment != sub1.narration_segment
     assert f"{sub0.narration_segment} {sub1.narration_segment}".strip() == orig_narr
@@ -472,18 +509,29 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     assert len(audio_p.narration_segments) == 2
     assert audio_p.narration_segments[0].shot_id == sub0.shot_id
     assert audio_p.narration_segments[1].shot_id == sub1.shot_id
-    assert audio_p.narration_segments[1].start_time_s == pytest.approx(5.5, abs=0.05)
-    assert len(audio_p.cue_sheet) == 2
-    assert audio_p.cue_sheet[0].shot_id == sub0.shot_id
-    assert audio_p.cue_sheet[1].shot_id == sub1.shot_id
-    assert audio_p.cue_sheet[1].start_s == pytest.approx(5.5, abs=0.05)
+    assert audio_p.narration_segments[1].start_time_s == pytest.approx(2.5, abs=0.05)
+    assert audio_p.dialogue_segments[0].shot_id == sub0.shot_id
+    assert audio_p.dialogue_segments[1].shot_id == sub1.shot_id
+    dial_cues = [c for c in audio_p.cue_sheet if c.track_type == "dialogue"]
+    assert dial_cues[0].shot_id == sub0.shot_id
+    assert dial_cues[1].shot_id == sub1.shot_id
+
+    # Missing audio file must fail explicitly instead of silently reusing original
+    bad_plan = LongformShotPlan(project_id="bad_slice", shots=[sub0.model_copy(update={"actual_duration_s": 10.0, "shot_id": "S01_SH01"})])
+    bad_audio = LongformAudioPlan(
+        narration_segments=[
+            AudioTrackSegment(segment_id="narr_bad", track_type="narration", scene_number=1, shot_id="S01_SH01", text="One two three", audio_path=str(tmp_path / "missing.wav"), start_time_s=0.0, actual_duration_s=10.0)
+        ]
+    )
+    with pytest.raises(RuntimeError, match="Cannot slice missing audio file"):
+        LongformAudioProducer._split_oversized_shots(bad_plan, bad_audio, max_clip_s=6.0)
 
     # Verify xfade + setpts duration reconciliation on a 2-scene mini timeline (1.7s -> 2.0s, <= 1.45x)
     sp_xf = _sample_screenplay()
-    sp_xf.scenes = sp_xf.scenes[:2]
+    sp_xf.scenes = sp_xf.scenes[:3]
     sp_xf.scenes[0].transition_to_next = "fade"
-    sp_xf.scenes[0].estimated_duration_s = 2.0
-    sp_xf.scenes[1].estimated_duration_s = 2.0
+    for sc in sp_xf.scenes:
+        sc.estimated_duration_s = 2.0
     mini_plan = LongformShotPlanner.build_shot_plan("lf_xf", cfg, sp_xf)
     for idx, sh in enumerate(mini_plan.shots):
         sh.actual_duration_s = 2.0
@@ -496,13 +544,49 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     assert os.path.isfile(pkg.video_path)
     assert abs(probe_media_duration(pkg.video_path) - tl.total_duration_s) <= 0.4
 
-    # Excessive stretch (>1.45x) must be rejected
+    # Excessive stretch (>1.45x) raises ShotTooShortError AND _run_longform_production auto-recovers
+    from app.services.longform_renderer import ShotTooShortError
     mini_plan.shots[0].video_path = _write_mp4(str(tmp_path / "xf_too_short.mp4"), duration=0.9)
-    with pytest.raises(ValueError, match="1.45x"):
+    with pytest.raises(ShotTooShortError):
         LongformRenderer.render_final_package(
             LongformConfig(topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p"),
             sp_xf, mini_plan, LongformAudioPlan(),
         )
+
+    # Test automatic recovery inside _run_longform_production when 1st render hits ShotTooShortError
+    from app.api.v1.longform import _run_longform_production
+    rec_id = "lf_auto_rec"
+    for sh in mini_plan.shots:
+        sh.approved = True
+        sh.keyframe_path = None
+    mini_plan.shots[0].video_path = _write_mp4(str(tmp_path / "rec_short.mp4"), duration=0.9)
+    mini_plan.shots[1].video_path = _write_mp4(str(tmp_path / "rec_ok.mp4"), duration=2.1)
+    LongformVisualGenerator.save_checkpoint(
+        rec_id,
+        {
+            "project_id": rec_id,
+            "status": "planned",
+            "config": LongformConfig(title="Rec", topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p").model_dump(),
+            "screenplay": sp_xf.model_dump(),
+            "shot_plan": mini_plan.model_dump(),
+            "audio_plan": LongformAudioPlan().model_dump(),
+        },
+    )
+
+    async def fake_rec_retry(self, cfg_r, sp_r, shot_id_r, prompt_override=None):
+        sh_t = next(s for s in sp_r.shots if s.shot_id == shot_id_r)
+        sh_t.video_path = _write_mp4(str(tmp_path / "rec_fixed.mp4"), duration=2.1)
+        sh_t.approved = True
+        return sh_t
+
+    async def fake_rec_all(self, cfg_r, sp_r, on_checkpoint=None):
+        return sp_r
+
+    monkeypatch.setattr(LongformVisualGenerator, "generate_all_shots", fake_rec_all)
+    monkeypatch.setattr(LongformVisualGenerator, "retry_single_shot", fake_rec_retry)
+    rec_state = await _run_longform_production(rec_id)
+    assert os.path.isfile(rec_state["export_package"]["video_path"])
+    assert any("Auto-recovering short clip" in ev.get("detail", "") for ev in rec_state.get("job_history", []))
 
 
 @pytest.mark.asyncio

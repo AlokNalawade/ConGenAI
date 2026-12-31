@@ -141,22 +141,31 @@ class LongformQAService:
                     ],
                     total_duration=timeline.total_duration_s,
                 )
-                if not isinstance(audit_res, dict) or not isinstance(audit_res.get("passed"), bool):
+                valid_audit_schema = (
+                    isinstance(audit_res, dict)
+                    and isinstance(audit_res.get("passed"), bool)
+                    and isinstance(audit_res.get("score"), (int, float))
+                    and isinstance(audit_res.get("continuity_score"), (int, float))
+                    and isinstance(audit_res.get("summary"), str)
+                    and bool(audit_res["summary"].strip())
+                    and isinstance(audit_res.get("story_gaps"), list)
+                )
+                if not valid_audit_schema:
                     invalid_review = True
                     report.findings.append(
                         QAFinding(
                             check_name="final_story_audit_invalid",
                             severity="warning",
-                            message="Final story-level audit returned an empty or invalid schema.",
+                            message="Final story-level audit returned an incomplete schema (missing score, continuity_score, summary, or story_gaps).",
                         )
                     )
-                elif not audit_res["passed"]:
+                elif not audit_res["passed"] or float(audit_res["score"]) < 60.0 or float(audit_res["continuity_score"]) < 60.0:
                     sev = "warning" if audit_res.get("severity") == "warning" else "critical"
                     report.findings.append(
                         QAFinding(
                             check_name="final_story_audit",
                             severity=sev,
-                            message=str(audit_res.get("summary") or audit_res.get("reason") or "Final story audit flagged coherence issues."),
+                            message=str(audit_res.get("summary") or "Final story audit flagged coherence issues."),
                         )
                     )
 
