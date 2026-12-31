@@ -436,10 +436,11 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
         assert fail_with_reason.status_code == 200
         assert fail_with_reason.json()["qa_report"]["override_audit"]["type"] == "failed_qa_override"
 
-    # Failed story audit without explicit severity must fail QA (qa_status == "failed")
+    # Failed story audit (even if marked severity="warning") must fail QA (qa_status == "failed")
     async def failed_audit_final(*args, **kwargs):
         return {
             "passed": False,
+            "severity": "warning",
             "score": 42,
             "continuity_score": 45,
             "summary": "Narrative is disconnected",
@@ -452,6 +453,18 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
                 "narration_visual_alignment": True,
             },
         }
+
+    # FinalVideoAuditResponse must reject missing required 5-criterion fields
+    from app.services.rendered_scene_review import FinalVideoAuditResponse
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        FinalVideoAuditResponse.model_validate({
+            "score": 90,
+            "continuity_score": 90,
+            "passed": True,
+            "summary": "Missing criteria fields",
+            "story_gaps": [],
+        })
 
     # Incomplete story audit schema (missing score/continuity_score/story_gaps) -> qa_status == "incomplete"
     async def incomplete_audit_final(*args, **kwargs):
@@ -596,14 +609,31 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
             sp_xf, mini_plan, LongformAudioPlan(),
         )
 
-    # Test automatic recovery inside _run_longform_production when 1st render hits ShotTooShortError
+    # Test per-shot independent recovery + audio resync when TWO shots are short
     from app.api.v1.longform import _run_longform_production
     rec_id = "lf_auto_rec"
     for sh in mini_plan.shots:
         sh.approved = True
         sh.keyframe_path = None
-    mini_plan.shots[0].video_path = _write_mp4(str(tmp_path / "rec_short.mp4"), duration=0.9)
-    mini_plan.shots[1].video_path = _write_mp4(str(tmp_path / "rec_ok.mp4"), duration=2.1)
+    mini_plan.shots[0].video_path = _write_mp4(str(tmp_path / "rec_short0.mp4"), duration=0.9)
+    mini_plan.shots[1].video_path = _write_mp4(str(tmp_path / "rec_short1.mp4"), duration=0.9)
+    mini_plan.shots[2].video_path = _write_mp4(str(tmp_path / "rec_ok2.mp4"), duration=2.1)
+    rec_audio_plan = LongformAudioPlan(
+        narration_segments=[
+            AudioTrackSegment(
+                segment_id="narr_s3", track_type="narration", scene_number=3,
+                shot_id=mini_plan.shots[2].shot_id, text="Final scene.",
+                audio_path=d1_wav, start_time_s=4.5, actual_duration_s=1.5,
+            )
+        ],
+        cue_sheet=[
+            AudioCueItem(
+                cue_id="narr_s3", track_type="narration", scene_number=3,
+                shot_id=mini_plan.shots[2].shot_id, text="Final scene.",
+                start_s=4.5, end_s=6.0,
+            )
+        ],
+    )
     LongformVisualGenerator.save_checkpoint(
         rec_id,
         {
@@ -612,14 +642,13 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
             "config": LongformConfig(title="Rec", topic="Xfade", video_format="shorts", target_runtime_value=15, runtime_unit="seconds", aspect_ratio="16:9", resolution="720p").model_dump(),
             "screenplay": sp_xf.model_dump(),
             "shot_plan": mini_plan.model_dump(),
-            "audio_plan": LongformAudioPlan().model_dump(),
+            "audio_plan": rec_audio_plan.model_dump(),
         },
     )
 
     async def fake_rec_retry(self, cfg_r, sp_r, shot_id_r, prompt_override=None):
         sh_t = next(s for s in sp_r.shots if s.shot_id == shot_id_r)
-        # Keep returning 0.9s clip to verify strategy-switch + duration-revision fallback recovers!
-        sh_t.video_path = _write_mp4(str(tmp_path / "rec_still_short.mp4"), duration=0.9)
+        sh_t.video_path = _write_mp4(str(tmp_path / f"rec_still_short_{shot_id_r}.mp4"), duration=0.9)
         sh_t.approved = True
         return sh_t
 
@@ -630,7 +659,9 @@ async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeyp
     monkeypatch.setattr(LongformVisualGenerator, "retry_single_shot", fake_rec_retry)
     rec_state = await _run_longform_production(rec_id)
     assert os.path.isfile(rec_state["export_package"]["video_path"])
-    assert any("revising slot duration" in ev.get("detail", "") for ev in rec_state.get("job_history", []))
+    assert any("revising slot duration" in ev.get("detail", "") and "resyncing audio" in ev.get("detail", "") for ev in rec_state.get("job_history", []))
+    # Downstream scene 3 narration start_time_s must have shifted earlier from 4.5s after shots 0 & 1 shrank!
+    assert rec_state["audio_plan"]["narration_segments"][0]["start_time_s"] < 4.5
 
 
 @pytest.mark.asyncio

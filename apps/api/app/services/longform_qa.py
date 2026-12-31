@@ -172,12 +172,11 @@ class LongformQAService:
                 else:
                     failed_criteria = [k for k in required_criteria if not criteria_obj[k]]
                     if not audit_res["passed"] or float(audit_res["score"]) < 60.0 or float(audit_res["continuity_score"]) < 60.0 or failed_criteria:
-                        sev = "warning" if audit_res.get("severity") == "warning" else "critical"
                         detail_suffix = f" Failed criteria: {', '.join(failed_criteria)}." if failed_criteria else ""
                         report.findings.append(
                             QAFinding(
                                 check_name="final_story_audit",
-                                severity=sev,
+                                severity="critical",
                                 message=str(audit_res.get("summary") or "Final story audit flagged coherence issues.") + detail_suffix,
                             )
                         )

@@ -104,24 +104,28 @@ async def _run_longform_production(project_id: str) -> Dict[str, Any]:
         LongformVisualGenerator.save_checkpoint(project_id, state)
 
         timeline, export_pkg = None, None
-        for _rec_attempt in range(4):
+        shot_recovery_attempts: Dict[str, int] = {}
+        max_loop_iters = max(4, len(shot_plan.shots) * 3 + 1)
+        for _ in range(max_loop_iters):
             try:
                 timeline, export_pkg = LongformRenderer.render_final_package(
                     config, screenplay, shot_plan, audio_plan
                 )
                 break
             except ShotTooShortError as short_err:
-                if _rec_attempt >= 3:
+                attempts_for_shot = shot_recovery_attempts.get(short_err.shot_id, 0)
+                if attempts_for_shot >= 3:
                     raise
+                shot_recovery_attempts[short_err.shot_id] = attempts_for_shot + 1
                 sh_obj = next((s for s in shot_plan.shots if s.shot_id == short_err.shot_id), None)
-                if _rec_attempt == 0:
+                if attempts_for_shot == 0:
                     _append_job_event(
                         state,
                         "rendering",
                         f"Auto-recovering short clip {short_err.shot_id} ({short_err.src_dur:.2f}s < {short_err.target_dur:.2f}s) via retry.",
                     )
                     await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
-                elif _rec_attempt == 1 and sh_obj is not None:
+                elif attempts_for_shot == 1 and sh_obj is not None:
                     next_mode = "i2v" if sh_obj.generation_mode == "r2v" else "t2v"
                     sh_obj.generation_mode = next_mode
                     _append_job_event(
@@ -131,15 +135,17 @@ async def _run_longform_production(project_id: str) -> Dict[str, Any]:
                     )
                     await visual_gen.retry_single_shot(config, shot_plan, short_err.shot_id)
                 elif sh_obj is not None:
-                    # Final fallback: revise shot duration to fit actual generated clip within <=1.4x stretch
                     cur_slot = float(sh_obj.actual_duration_s or sh_obj.target_duration_s)
                     overhead = max(0.0, short_err.target_dur - cur_slot)
                     revised_dur = round(max(0.5, short_err.src_dur * 1.38 - overhead), 2)
-                    sh_obj.actual_duration_s = revised_dur
+                    audio_plan = LongformAudioProducer.resync_audio_after_shot_resize(
+                        shot_plan, audio_plan, short_err.shot_id, revised_dur
+                    )
+                    state["audio_plan"] = audio_plan.model_dump()
                     _append_job_event(
                         state,
                         "rendering",
-                        f"Auto-recovering short clip {short_err.shot_id} by revising slot duration to {revised_dur:.2f}s.",
+                        f"Auto-recovering short clip {short_err.shot_id} by revising slot duration to {revised_dur:.2f}s and resyncing audio.",
                     )
                 state["shot_plan"] = shot_plan.model_dump()
                 LongformVisualGenerator.save_checkpoint(project_id, state)

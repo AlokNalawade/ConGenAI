@@ -518,6 +518,72 @@ class LongformAudioProducer:
                 if seg.shot_id and seg.shot_id in id_remap:
                     seg.shot_id = id_remap[seg.shot_id][0]
 
+    @classmethod
+    def resync_audio_after_shot_resize(
+        cls,
+        shot_plan: LongformShotPlan,
+        audio_plan: LongformAudioPlan,
+        changed_shot_id: str,
+        new_duration_s: float,
+        output_dir: Optional[str] = None,
+    ) -> LongformAudioPlan:
+        """Shift downstream audio/cues and re-mix when a shot's duration is revised during recovery."""
+        cursor = 0.0
+        old_end = None
+        old_dur = None
+        target_shot = None
+        for sh in shot_plan.shots:
+            d = float(sh.actual_duration_s or sh.target_duration_s)
+            if sh.shot_id == changed_shot_id:
+                old_dur = d
+                old_end = cursor + d
+                sh.actual_duration_s = round(max(0.5, float(new_duration_s)), 2)
+                target_shot = sh
+                break
+            cursor += d
+
+        if target_shot is None or old_dur is None or old_end is None:
+            return audio_plan
+
+        delta = round(float(target_shot.actual_duration_s) - old_dur, 3)
+        shot_start = round(old_end - old_dur, 3)
+        new_end = round(shot_start + float(target_shot.actual_duration_s), 3)
+
+        if abs(delta) > 0.001:
+            for seg_list in (
+                audio_plan.narration_segments,
+                audio_plan.dialogue_segments,
+                audio_plan.sfx_segments,
+                audio_plan.music_segments,
+            ):
+                for seg in seg_list:
+                    if seg.shot_id == changed_shot_id:
+                        max_seg_dur = max(0.2, new_end - seg.start_time_s)
+                        if seg.actual_duration_s > max_seg_dur:
+                            seg.actual_duration_s = round(max_seg_dur, 3)
+                    elif seg.start_time_s >= old_end - 0.05:
+                        seg.start_time_s = round(max(0.0, seg.start_time_s + delta), 3)
+                    elif seg.track_type == "music" and seg.scene_number == target_shot.scene_number:
+                        seg.actual_duration_s = round(max(0.5, seg.actual_duration_s + delta), 3)
+
+            for cue in audio_plan.cue_sheet:
+                if cue.shot_id == changed_shot_id:
+                    if cue.end_s > new_end:
+                        cue.end_s = round(max(cue.start_s + 0.1, new_end), 3)
+                elif cue.start_s >= old_end - 0.05:
+                    cue.start_s = round(max(0.0, cue.start_s + delta), 3)
+                    cue.end_s = round(max(cue.start_s + 0.1, cue.end_s + delta), 3)
+                elif cue.track_type == "music" and cue.scene_number == target_shot.scene_number:
+                    cue.end_s = round(max(cue.start_s + 0.5, cue.end_s + delta), 3)
+
+            audio_plan.total_audio_duration_s = round(max(0.0, audio_plan.total_audio_duration_s + delta), 3)
+
+        out_dir = output_dir or os.path.join(settings.ASSETS_DIR, "audio", f"lf_{shot_plan.project_id}")
+        remixed = cls.mix_tracks(audio_plan, out_dir)
+        if remixed:
+            audio_plan.mixed_audio_path = remixed
+        return audio_plan
+
     @staticmethod
     def mix_tracks(plan: LongformAudioPlan, output_dir: str) -> Optional[str]:
         """Mix narration, dialogue, SFX, and music with automatic sidechain ducking on music."""

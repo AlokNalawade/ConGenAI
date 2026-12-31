@@ -57,11 +57,11 @@ class FinalVideoAuditResponse(BaseModel):
     passed: StrictBool
     summary: StrictStr = Field(min_length=1)
     story_gaps: List[StrictStr] = Field(default_factory=list)
-    character_visual_continuity: StrictBool = True
-    scene_progression_advances_story: StrictBool = True
-    dialogue_visual_match: StrictBool = True
-    climax_resolves_setup: StrictBool = True
-    narration_visual_alignment: StrictBool = True
+    character_visual_continuity: StrictBool
+    scene_progression_advances_story: StrictBool
+    dialogue_visual_match: StrictBool
+    climax_resolves_setup: StrictBool
+    narration_visual_alignment: StrictBool
 
     @field_validator("score", "continuity_score")
     @classmethod
