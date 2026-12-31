@@ -163,19 +163,20 @@ class LongformRenderer:
         final_mp4 = os.path.join(settings.ASSETS_DIR, "videos", f"longform_{shot_plan.project_id}_{uuid.uuid4().hex[:6]}.mp4")
         os.makedirs(os.path.dirname(final_mp4), exist_ok=True)
 
-        # Build normalized video stream across all timeline entries, reconciling actual clip duration
+        # Build normalized video stream across all timeline entries, reconciling actual clip duration & scene transitions
         filter_parts: List[str] = []
         v_labels: List[str] = []
+        xfade_dur = 0.35
         cmd: List[str] = [ffmpeg_cmd, "-y"]
         for idx, ent in enumerate(timeline.entries):
             cmd.extend(["-i", ent.video_path])
             src_dur = probe_media_duration(ent.video_path) or ent.duration_s
-            target_clip_dur = ent.duration_s + ent.pause_after_s
+            use_xfade = idx < len(timeline.entries) - 1 and (ent.transition or "cut").lower() != "cut"
+            extra_overlap = xfade_dur if use_xfade else 0.0
+            target_clip_dur = ent.duration_s + ent.pause_after_s + extra_overlap
             if src_dur + 0.05 < target_clip_dur:
                 pad_s = max(0.05, target_clip_dur - src_dur)
                 dur_filter = f",tpad=stop_mode=clone:stop_duration={pad_s:.3f},trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
-            elif src_dur - 0.05 > target_clip_dur:
-                dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
             else:
                 dur_filter = f",trim=duration={target_clip_dur:.3f},setpts=PTS-STARTPTS"
             filter_parts.append(
@@ -185,7 +186,25 @@ class LongformRenderer:
             )
             v_labels.append(f"[v{idx}]")
 
-        filter_parts.append(f"{''.join(v_labels)}concat=n={len(v_labels)}:v=1:a=0[vcat]")
+        if len(v_labels) == 1:
+            filter_parts.append(f"{v_labels[0]}copy[vcat]")
+        else:
+            cur_lbl = v_labels[0]
+            running_dur = timeline.entries[0].duration_s + timeline.entries[0].pause_after_s
+            for idx in range(1, len(v_labels)):
+                prev_ent = timeline.entries[idx - 1]
+                trans_name = (prev_ent.transition or "cut").lower()
+                out_lbl = "vcat" if idx == len(v_labels) - 1 else f"vx{idx}"
+                if trans_name != "cut":
+                    xf_type = trans_name if trans_name in {"fade", "dissolve", "wipeleft", "wiperight", "slideleft"} else "fade"
+                    offset_s = round(max(0.1, running_dur), 3)
+                    filter_parts.append(
+                        f"{cur_lbl}{v_labels[idx]}xfade=transition={xf_type}:duration={xfade_dur}:offset={offset_s}[{out_lbl}]"
+                    )
+                else:
+                    filter_parts.append(f"{cur_lbl}{v_labels[idx]}concat=n=2:v=1:a=0[{out_lbl}]")
+                cur_lbl = f"[{out_lbl}]"
+                running_dur += timeline.entries[idx].duration_s + timeline.entries[idx].pause_after_s
         if os.path.isfile(srt_path) and os.path.getsize(srt_path) > 0:
             esc_srt = os.path.abspath(srt_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             filter_parts.append(

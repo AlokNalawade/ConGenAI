@@ -25,7 +25,11 @@ class QAFinding(BaseModel):
     message: str
 
 
+QAStatus = Literal["passed", "failed", "incomplete"]
+
+
 class LongformQAReport(BaseModel):
+    qa_status: QAStatus = "passed"
     passed: bool
     approval_required: bool
     export_approved: bool = False
@@ -73,49 +77,65 @@ class LongformQAService:
         audio_plan: LongformAudioPlan,
         timeline: LongformTimeline,
         export_pkg: YouTubeExportPackage,
+        require_visual_qa: bool = False,
     ) -> LongformQAReport:
         report = cls.evaluate(config, screenplay, shot_plan, audio_plan, timeline, export_pkg)
 
-        # Optional local vision-model review on sampled shot frames when enabled outside tests
-        if getattr(settings, "ENABLE_RENDERED_SCENE_REVIEW", False) and not os.getenv("TESTING"):
+        vision_required = bool(
+            require_visual_qa or (getattr(settings, "ENABLE_RENDERED_SCENE_REVIEW", False) and not os.getenv("TESTING"))
+        )
+        vision_completed = False
+        if vision_required:
             try:
                 from app.services.rendered_scene_review import RenderedSceneReviewService
                 reviewer = RenderedSceneReviewService()
                 prev_vid = None
+                reviewed_any = False
                 for sh in shot_plan.shots:
                     if not sh.video_path or not os.path.isfile(sh.video_path):
                         continue
-                    res = await reviewer.review_scene(
+                    res = await reviewer.review_clip(
                         video_path=sh.video_path,
-                        visual_prompt=sh.visual_prompt,
+                        scene_number=sh.scene_number,
                         narration=sh.narration_segment,
-                        continuity_anchor=sh.continuity_instructions,
+                        visual_prompt=sh.visual_prompt,
                         previous_video_path=prev_vid,
+                        topic=screenplay.title,
                     )
+                    reviewed_any = True
                     prev_vid = sh.video_path
-                    if res and not res.passed:
-                        sev: Severity = "critical" if res.severity == "critical" else "warning"
+                    if isinstance(res, dict) and not res.get("passed", True):
+                        sev: Severity = "critical" if res.get("severity") == "critical" else "warning"
                         report.findings.append(
                             QAFinding(
                                 check_name="vision_continuity_review",
                                 severity=sev,
                                 shot_id=sh.shot_id,
-                                message=res.reason or "Visual review flagged continuity or script mismatch.",
+                                message=str(res.get("summary") or res.get("reason") or "Visual review flagged continuity or script mismatch."),
                             )
                         )
                         if sev == "critical" and sh.shot_id not in report.failed_shot_ids:
                             report.failed_shot_ids.append(sh.shot_id)
                         elif sh.shot_id not in report.questionable_shot_ids:
                             report.questionable_shot_ids.append(sh.shot_id)
+                vision_completed = reviewed_any
             except Exception as exc:
                 report.findings.append(
-                    QAFinding(check_name="vision_review_skipped", severity="warning", message=f"Vision QA skipped: {exc}")
+                    QAFinding(check_name="vision_review_incomplete", severity="warning", message=f"Vision QA could not complete: {exc}")
                 )
+                vision_completed = False
 
         has_critical = any(f.severity == "critical" for f in report.findings)
-        report.passed = not has_critical
-        report.approval_required = has_critical
-        report.export_approved = not has_critical
+        if has_critical:
+            report.qa_status = "failed"
+        elif vision_required and not vision_completed:
+            report.qa_status = "incomplete"
+        else:
+            report.qa_status = "passed"
+
+        report.passed = report.qa_status == "passed"
+        report.approval_required = report.qa_status != "passed"
+        report.export_approved = report.qa_status == "passed"
         return report
 
     @classmethod
@@ -223,10 +243,12 @@ class LongformQAService:
                 )
 
         has_critical = any(f.severity == "critical" for f in findings)
+        qa_status: QAStatus = "failed" if has_critical else "passed"
         return LongformQAReport(
-            passed=(not has_critical),
-            approval_required=has_critical,
-            export_approved=(not has_critical),
+            qa_status=qa_status,
+            passed=(qa_status == "passed"),
+            approval_required=(qa_status != "passed"),
+            export_approved=(qa_status == "passed"),
             actual_runtime_seconds=round(actual_dur, 2),
             target_runtime_seconds=target_dur,
             tolerance_seconds=tol,

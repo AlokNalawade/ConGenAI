@@ -310,7 +310,7 @@ class LongformAudioProducer:
         all_inputs: List[str] = []
         filter_parts: List[str] = []
 
-        def _add_delayed_bus(segs: List[AudioTrackSegment], bus_name: str, gain: float) -> Optional[str]:
+        def _add_delayed_bus(segs: List[AudioTrackSegment], bus_name: str, gain: float, loop_to_dur: bool = False) -> Optional[str]:
             if not segs:
                 return None
             labels = []
@@ -319,10 +319,20 @@ class LongformAudioProducer:
                 all_inputs.append(seg.audio_path)  # type: ignore[arg-type]
                 delay_ms = max(0, int(round(seg.start_time_s * 1000.0)))
                 lbl = f"s{idx}"
-                filter_parts.append(
-                    f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                    f"volume={gain * seg.volume:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
-                )
+                if loop_to_dur and seg.actual_duration_s > 0.5:
+                    dur_s = round(float(seg.actual_duration_s), 3)
+                    fade_out_st = round(max(0.1, dur_s - 0.6), 3)
+                    filter_parts.append(
+                        f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                        f"aloop=loop=-1:size=2000000000,atrim=duration={dur_s},asetpts=PTS-STARTPTS,"
+                        f"afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_st}:d=0.6,"
+                        f"volume={gain * seg.volume:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
+                    )
+                else:
+                    filter_parts.append(
+                        f"[{idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                        f"volume={gain * seg.volume:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
+                    )
                 labels.append(f"[{lbl}]")
             if len(labels) == 1:
                 filter_parts.append(f"{labels[0]}acopy[{bus_name}]")
@@ -334,7 +344,7 @@ class LongformAudioProducer:
 
         speech_bus = _add_delayed_bus(speech_segs, "speech_bus", 1.0)
         sfx_bus = _add_delayed_bus(sfx_segs, "sfx_bus", 1.0)
-        music_bus = _add_delayed_bus(music_segs, "music_bus", 1.0)
+        music_bus = _add_delayed_bus(music_segs, "music_bus", 1.0, loop_to_dur=True)
 
         mix_inputs: List[str] = []
         if speech_bus and music_bus:

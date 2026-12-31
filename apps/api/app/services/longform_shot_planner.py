@@ -235,6 +235,38 @@ class LongformShotPlanner:
             shots=shots,
         )
 
+    @staticmethod
+    def validate_scene_storyboard(
+        sc: ScreenplayScene,
+        sb_shots: List[_LLMShotItem],
+        expected_count: int,
+    ) -> List[str]:
+        """Validate LLM storyboard has exact shot count, distinct actions, and screenplay grounding."""
+        from difflib import SequenceMatcher
+
+        errors: List[str] = []
+        if len(sb_shots) != expected_count:
+            errors.append(f"Expected {expected_count} shots for Scene {sc.scene_number}, got {len(sb_shots)}.")
+            return errors
+
+        norm_actions = [" ".join(re.findall(r"[a-z0-9]+", s.character_action.lower())) for s in sb_shots]
+        for i in range(len(norm_actions)):
+            if len(norm_actions[i].split()) < 3:
+                errors.append(f"Scene {sc.scene_number} shot {i + 1} action is too vague.")
+            for j in range(i + 1, len(norm_actions)):
+                if SequenceMatcher(None, norm_actions[i], norm_actions[j]).ratio() >= 0.72:
+                    errors.append(
+                        f"Scene {sc.scene_number} shots {i + 1} and {j + 1} repeat the same action instead of advancing the scene."
+                    )
+
+        grounding_tokens = {
+            t for t in re.findall(r"[a-z0-9]+", f"{sc.location} {sc.scene_description}".lower()) if len(t) >= 4
+        }
+        combined_prompts = " ".join(f"{s.character_action} {s.visual_prompt}".lower() for s in sb_shots)
+        if grounding_tokens and not any(tok in combined_prompts for tok in grounding_tokens):
+            errors.append(f"Scene {sc.scene_number} storyboard is not grounded in screenplay scene/location.")
+        return errors
+
     @classmethod
     async def build_shot_plan_with_llm(
         cls,
@@ -242,31 +274,47 @@ class LongformShotPlanner:
         config: LongformConfig,
         screenplay: LongformScreenplay,
         model: Optional[str] = None,
+        strict: bool = False,
+        max_attempts: int = 2,
     ) -> LongformShotPlan:
-        """Use LLM to direct distinct storyboard shots per scene, falling back cleanly if unavailable."""
+        """Use LLM to direct distinct storyboard shots per scene, validating and retrying weak storyboards."""
         llm = LLMService()
         storyboards: Dict[int, List[_LLMShotItem]] = {}
         for sc in sorted(screenplay.scenes, key=lambda s: s.scene_number):
             n_shots = max(1, int(math.ceil(float(sc.estimated_duration_s) / 5.0)))
-            prompt = (
-                f"Break Scene {sc.scene_number} ('{sc.title}', beat={sc.story_beat}, location={sc.location}) "
-                f"into {n_shots} DISTINCT sequential shots.\n"
-                f"Scene description: {sc.scene_description}\n"
-                f"Narration: {sc.narration}\n"
-                f"Dialogue: {[d.model_dump() for d in sc.dialogue]}\n"
-                "Do NOT repeat the same action across shots. Progress visually: wide establishing -> approach -> close-up detail -> reaction -> turn.\n"
-                "Return JSON matching _LLMSceneStoryboard."
-            )
-            try:
-                raw = await llm.generate_structured_output(
-                    prompt=prompt,
-                    response_schema=_LLMSceneStoryboard,
-                    model=model,
+            feedback = ""
+            accepted = False
+            for _ in range(max(1, max_attempts)):
+                prompt = (
+                    f"Break Scene {sc.scene_number} ('{sc.title}', beat={sc.story_beat}, location={sc.location}) "
+                    f"into EXACTLY {n_shots} DISTINCT sequential shots.\n"
+                    f"Scene description: {sc.scene_description}\n"
+                    f"Narration: {sc.narration}\n"
+                    f"Dialogue: {[d.model_dump() for d in sc.dialogue]}\n"
+                    "Do NOT repeat the same action across shots. Progress visually: wide establishing -> approach -> close-up detail -> reaction -> turn.\n"
+                    f"{feedback}"
+                    "Return JSON matching _LLMSceneStoryboard."
                 )
-                sb = raw if isinstance(raw, _LLMSceneStoryboard) else _LLMSceneStoryboard.model_validate(
-                    raw if isinstance(raw, dict) else json.loads(str(raw))
-                )
-                storyboards[sc.scene_number] = sb.shots
-            except Exception:
-                continue
+                try:
+                    raw = await llm.generate(
+                        system_prompt="You are an expert Film Storyboard Director. Return ONLY valid JSON with key 'shots'.",
+                        user_prompt=prompt,
+                        model=model,
+                        json_mode=True,
+                    )
+                    sb = raw if isinstance(raw, _LLMSceneStoryboard) else _LLMSceneStoryboard.model_validate(
+                        raw if isinstance(raw, dict) else json.loads(str(raw))
+                    )
+                    errs = cls.validate_scene_storyboard(sc, sb.shots, n_shots)
+                    if not errs:
+                        storyboards[sc.scene_number] = sb.shots
+                        accepted = True
+                        break
+                    feedback = "PREVIOUS ATTEMPT REJECTED — FIX THESE ISSUES: " + "; ".join(errs) + "\n"
+                except Exception as exc:
+                    feedback = f"PREVIOUS ATTEMPT FAILED ({exc}). Return valid JSON.\n"
+                    if strict:
+                        last_err = exc
+            if strict and not accepted:
+                raise ValueError(f"Weak or invalid storyboard for Scene {sc.scene_number}: {feedback.strip()}")
         return cls.build_shot_plan(project_id, config, screenplay, llm_storyboards=storyboards)

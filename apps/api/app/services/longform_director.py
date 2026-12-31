@@ -199,10 +199,11 @@ class LongformStoryDirector:
             "4. Give each character a clear appearance, motivation, and distinct voice_profile.\n"
             "Return ONLY valid JSON matching LongformScreenplay."
         )
-        raw = await self.llm.generate_structured_output(
-            prompt=prompt,
-            response_schema=LongformScreenplay,
+        raw = await self.llm.generate(
+            system_prompt="You are an expert Long-Form Story Director & Screenwriter. Return ONLY valid JSON matching LongformScreenplay.",
+            user_prompt=prompt,
             model=self.model,
+            json_mode=True,
         )
         if isinstance(raw, LongformScreenplay):
             screenplay = raw

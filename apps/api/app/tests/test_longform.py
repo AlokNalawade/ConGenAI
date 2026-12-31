@@ -289,3 +289,102 @@ async def test_phases_4_to_7_end_to_end_real_signatures_reconciliation_and_retry
         assert state_after_retry["export_package"] is None
         assert state_after_retry["qa_report"] is None
         assert state_after_retry["status"] == "rendering"
+
+
+@pytest.mark.asyncio
+async def test_strict_storyboard_validation_and_three_state_qa(tmp_path, monkeypatch):
+    from app.services.longform_qa import LongformQAService
+    from app.services.longform_renderer import LongformTimeline, TimelineEntry, YouTubeExportPackage
+    from app.services.longform_audio import LongformAudioPlan
+    from app.services.longform_shot_planner import _LLMShotItem
+
+    sp = _sample_screenplay()
+    cfg = LongformConfig(topic="Bronze Age", video_format="longform", target_runtime_value=420, runtime_unit="seconds")
+
+    # Reject wrong count and repetitive action in storyboard
+    bad_shots = [
+        _LLMShotItem(camera_direction="24mm wide", character_action="Kael walks on the harbor dock", character_state="alert", visual_prompt="harbor dock wide"),
+        _LLMShotItem(camera_direction="85mm close", character_action="Kael walks on the harbor dock", character_state="alert", visual_prompt="harbor dock close"),
+    ]
+    errs = LongformShotPlanner.validate_scene_storyboard(sp.scenes[0], bad_shots, expected_count=12)
+    assert any("Expected 12" in e for e in errs)
+    errs2 = LongformShotPlanner.validate_scene_storyboard(sp.scenes[0], bad_shots, expected_count=2)
+    assert any("repeat the same action" in e for e in errs2)
+
+    # Strict mode raises when LLM fails
+    async def broken_llm(*args, **kwargs):
+        raise RuntimeError("LLM offline")
+
+    monkeypatch.setattr("app.services.llm_service.LLMService.generate", broken_llm)
+    with pytest.raises(ValueError, match="Weak or invalid storyboard"):
+        await LongformShotPlanner.build_shot_plan_with_llm("lf_strict", cfg, sp, strict=True, max_attempts=1)
+
+    # 3-state QA: when require_visual_qa=True and vision review fails -> qa_status == "incomplete"
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+    shot_plan = LongformShotPlanner.build_shot_plan("lf_qa", cfg, sp)
+    one_vid = _write_mp4(str(tmp_path / "v.mp4"), duration=1.0)
+    # Give each shot its own file so duplicate_shot_clip doesn't trigger
+    entries = []
+    t = 0.0
+    for idx, sh in enumerate(shot_plan.shots):
+        sh_p = str(tmp_path / f"sh_{idx}.mp4")
+        if idx == 0:
+            sh.video_path = one_vid
+        else:
+            import shutil
+            shutil.copy2(one_vid, sh_p)
+            sh.video_path = sh_p
+        entries.append(TimelineEntry(shot_id=sh.shot_id, scene_number=sh.scene_number, start_s=t, end_s=t + 5.0, duration_s=5.0, video_path=sh.video_path))
+        t += 5.0
+
+    # Patch RenderedSceneReviewService.review_clip to raise -> incomplete QA
+    monkeypatch.setattr("app.services.rendered_scene_review.RenderedSceneReviewService.review_clip", broken_llm)
+    final_mp4 = _write_mp4(str(tmp_path / "final_420.mp4"), duration=1.0)
+    monkeypatch.setattr("app.services.longform_qa.probe_media_duration", lambda p: 420.0)
+    report = await LongformQAService.evaluate_async(
+        cfg, sp, shot_plan, LongformAudioPlan(),
+        LongformTimeline(entries=entries, total_duration_s=420.0),
+        YouTubeExportPackage(video_path=final_mp4, title="T", description="D", total_duration_s=420.0),
+        require_visual_qa=True,
+    )
+    assert report.qa_status == "incomplete"
+    assert report.passed is False
+    assert report.approval_required is True
+    assert report.export_approved is False
+
+
+@pytest.mark.asyncio
+async def test_seven_minute_420s_audio_loop_and_timeline_plan(tmp_path, monkeypatch):
+    from app.services.longform_audio import LongformAudioProducer
+
+    monkeypatch.setattr(type(settings), "ASSETS_DIR", property(lambda self: str(tmp_path)))
+    cfg = LongformConfig(
+        title="Bronze Age 7-Min",
+        topic="Fall of the Bronze Age",
+        video_format="longform",
+        target_runtime_value=7,
+        runtime_unit="minutes",
+        tolerance_seconds=10,
+    )
+    sp = _sample_screenplay()
+    shot_plan = LongformShotPlanner.build_shot_plan("lf_420_prod", cfg, sp)
+    assert len(shot_plan.shots) == 84  # 7*12 shots (~418s)
+
+    async def fake_tts(self, text, voice=None, emotion="auto", pause_before_ms=0, pause_after_ms=0):
+        out = str(tmp_path / "audio" / f"{abs(hash(text)) % 100000}.wav")
+        return _write_wav(out, duration=max(0.8, round(len(text.split()) / 2.45, 2)))
+
+    async def fake_gen_music(self, prompt, duration=12.0, seed=42, comfyui_path=None, cancel_check=None, free_after=True):
+        # Simulate ComfyUI 30s cap; mix_tracks must loop it to cover the 60s scenes
+        p = str(tmp_path / "audio" / f"mus_{seed}.wav")
+        return {"path": _write_wav(p, duration=2.0)}
+
+    monkeypatch.setattr("app.services.tts_service.TTSService.generate_voice", fake_tts)
+    monkeypatch.setattr("app.services.comfyui_service.ComfyUIService.generate_music", fake_gen_music)
+
+    audio_plan = await LongformAudioProducer().produce_audio(sp, shot_plan)
+    assert audio_plan.mixed_audio_path and os.path.isfile(audio_plan.mixed_audio_path)
+    mix_dur = probe_media_duration(audio_plan.mixed_audio_path)
+    # Full 7-minute mix (~418s) within 420s ± 10s
+    assert 410.0 <= mix_dur <= 430.0
+

@@ -154,18 +154,23 @@ def test_wan_step_callback_interrupts_and_unloads(monkeypatch, tmp_path):
     svc._cancel_check = lambda: checks.pop(0) if checks else True
     svc._cancel_event = None
 
-    with patch("torch.Generator") as mock_gen, patch("torch.cuda.empty_cache"):
-        mock_gen.return_value.manual_seed.return_value = MagicMock()
-        with pytest.raises(PipelineCancelledError):
-            svc._generate_sync(
-                prompt="Armored warrior in mist",
-                width=480,
-                height=832,
-                num_frames=81,
-                seed=42,
-                negative_prompt="blurry",
-                output_path=tmp_path / "aborted.mp4",
-            )
+    import contextlib
+    fake_torch = SimpleNamespace(
+        Generator=lambda device="cuda": SimpleNamespace(manual_seed=lambda s: MagicMock()),
+        cuda=SimpleNamespace(empty_cache=lambda: None, is_available=lambda: False),
+        inference_mode=contextlib.nullcontext,
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    with pytest.raises(PipelineCancelledError):
+        svc._generate_sync(
+            prompt="Armored warrior in mist",
+            width=480,
+            height=832,
+            num_frames=81,
+            seed=42,
+            negative_prompt="blurry",
+            output_path=tmp_path / "aborted.mp4",
+        )
 
     assert fake_pipe._interrupt is True
     assert len(unload_calls) == 1

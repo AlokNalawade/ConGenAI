@@ -674,9 +674,31 @@ async def on_worker_shutdown(ctx: dict):
 
 # --- arq WorkerSettings (entrypoint for `python -m app.workflows.task_queue`) ---
 
+async def execute_longform_job(ctx: dict, project_id: str) -> dict:
+    """Durable ARQ worker task for long-form video production."""
+    from app.api.v1.longform import _run_longform_production
+    logger.info("ARQ worker starting long-form production for %s", project_id)
+    return await _run_longform_production(project_id)
+
+
+async def enqueue_longform_job(project_id: str) -> Optional[str]:
+    """Enqueue a long-form production job into Redis/ARQ. Returns job ID or None if Redis is unavailable."""
+    try:
+        pool = await get_redis_pool()
+        job = await pool.enqueue_job(
+            "execute_longform_job",
+            project_id,
+            _job_id=f"lf_{project_id}",
+        )
+        return str(job.job_id) if job else f"lf_{project_id}"
+    except Exception as exc:
+        logger.warning("Redis/ARQ unavailable for long-form job %s (%s); caller may fall back.", project_id, exc)
+        return None
+
+
 class WorkerSettings:
     """arq worker configuration. Run with: arq app.workflows.task_queue.WorkerSettings"""
-    functions = [execute_pipeline_job]
+    functions = [execute_pipeline_job, execute_longform_job]
     on_startup = on_worker_startup
     on_shutdown = on_worker_shutdown
     max_jobs = 1  # Strictly single-pipeline execution; never run pipelines in parallel

@@ -178,6 +178,15 @@ async def produce_longform_project(
         if existing and not existing.done():
             return state
         state["status"] = "queued"
+        from app.workflows.task_queue import enqueue_longform_job
+        arq_job_id = await enqueue_longform_job(project_id)
+        if arq_job_id:
+            state["arq_job_id"] = arq_job_id
+            state["execution_mode"] = "arq_worker"
+            LongformVisualGenerator.save_checkpoint(project_id, state)
+            return state
+
+        state["execution_mode"] = "in_process_fallback"
         LongformVisualGenerator.save_checkpoint(project_id, state)
         _ACTIVE_LONGFORM_TASKS[project_id] = asyncio.create_task(_run_longform_production(project_id))
         return state

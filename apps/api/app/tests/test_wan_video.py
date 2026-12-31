@@ -456,17 +456,22 @@ def test_wan_cpu_offload_auto_and_oom_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr("app.services.wan_service.unload_wan_pipeline", lambda: unload_calls.append(True))
 
     out_path = tmp_path / "recovered.mp4"
-    with patch("torch.Generator") as mock_gen, patch("torch.cuda.empty_cache"):
-        mock_gen.return_value.manual_seed.return_value = MagicMock()
-        result_path = svc._generate_sync(
-            prompt="Armored warrior standing in storm",
-            width=704,
-            height=1280,
-            num_frames=81,
-            seed=42,
-            negative_prompt="blurry",
-            output_path=out_path,
-        )
+    import contextlib
+    fake_torch = SimpleNamespace(
+        Generator=lambda device="cuda": SimpleNamespace(manual_seed=lambda s: MagicMock()),
+        cuda=SimpleNamespace(empty_cache=lambda: None, is_available=lambda: False),
+        inference_mode=contextlib.nullcontext,
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    result_path = svc._generate_sync(
+        prompt="Armored warrior standing in storm",
+        width=704,
+        height=1280,
+        num_frames=81,
+        seed=42,
+        negative_prompt="blurry",
+        output_path=out_path,
+    )
 
     assert result_path == out_path
     assert out_path.read_bytes() == b"RECOVERED_MP4"

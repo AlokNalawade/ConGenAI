@@ -256,9 +256,18 @@ async def test_idempotency_deduplication():
 
 @pytest.mark.asyncio
 async def test_batch_strategy_agent():
-    from app.agents.batch_strategy import BatchStrategyAgent
+    from app.agents.batch_strategy import BatchStrategyAgent, BatchStrategyResult, BatchVariation
     agent = BatchStrategyAgent()
-    plan = await agent.generate_batch_plan(topic="Autonomous AI Agents", count=3)
+    mock_result = BatchStrategyResult(
+        topic="Autonomous AI Agents",
+        variations=[
+            BatchVariation(title="Why Autonomous AI Agents Fail in Prod", angle="Contrarian Hot Take"),
+            BatchVariation(title="Build Your First Agent Loop", angle="Beginner Explainer"),
+            BatchVariation(title="Top 5 Agentic Patterns", angle="Top 5 Practical Tips"),
+        ],
+    )
+    with patch.object(agent, "run", new_callable=AsyncMock, return_value=mock_result):
+        plan = await agent.generate_batch_plan(topic="Autonomous AI Agents", count=3)
 
     assert plan.topic == "Autonomous AI Agents"
     assert len(plan.variations) >= 1
