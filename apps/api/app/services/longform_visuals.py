@@ -1,11 +1,13 @@
 """Phase 5: Long-form reference generation, keyframe generation, video clips (T2V/I2V/R2V), shot retry, and resume."""
 
+import asyncio
 import json
 import os
 from typing import Callable, Dict, List, Optional
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.core.logging import log_manager
 from app.services.comfyui_service import ComfyUIService
 from app.services.longform_planner import LongformConfig
 from app.services.longform_shot_planner import LongformShot, LongformShotPlan, ReferenceAssetSpec
@@ -149,6 +151,23 @@ class LongformVisualGenerator:
             shot.last_error = None
         return shot
 
+    @staticmethod
+    async def _pause_gpu_cooldown(label: str, cooldown_secs: float) -> None:
+        """Pause between consecutive GPU renders to avoid PSU/thermal restarts."""
+        if cooldown_secs <= 0 or os.getenv("TESTING"):
+            return
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        await log_manager.broadcast(
+            f"❄️ {label}: GPU/PSU cooldown pause ({cooldown_secs:.0f}s)...",
+            agent="LongformVisualGenerator",
+        )
+        await asyncio.sleep(float(cooldown_secs))
+
     async def generate_all_shots(
         self,
         config: LongformConfig,
@@ -164,8 +183,12 @@ class LongformVisualGenerator:
             if r.image_path
         }
 
+        raw_cd = getattr(WanVideoService(), "scene_cooldown_seconds", 0)
+        cooldown_secs = float(raw_cd) if isinstance(raw_cd, (int, float)) else 0.0
+
         prev_keyframe: Optional[str] = None
-        for shot in shot_plan.shots:
+        total_shots = len(shot_plan.shots)
+        for idx, shot in enumerate(shot_plan.shots):
             if shot.approved and shot.video_path and os.path.isfile(shot.video_path):
                 prev_keyframe = shot.keyframe_path or prev_keyframe
                 continue
@@ -177,6 +200,8 @@ class LongformVisualGenerator:
                 shot.last_error = str(exc)
             if on_checkpoint:
                 on_checkpoint(shot_plan)
+            if idx < total_shots - 1:
+                await self._pause_gpu_cooldown(f"Long-form {shot.shot_id}", cooldown_secs)
 
         failed = [f"{s.shot_id} ({s.last_error or 'missing video'})" for s in shot_plan.shots if not s.approved or not s.video_path or not os.path.isfile(s.video_path)]
         if failed:
