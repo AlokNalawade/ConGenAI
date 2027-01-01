@@ -2582,125 +2582,138 @@ class ContentPipeline:
                         + (f"Preserve {continuity_suffix}. " if continuity_suffix else "")
                         + "Single continuous shot, clear subject motion, avoid repeating the previous scene."
                     )
-                    dna = VisualDNAService.decorate_prompt(repair_prompt, style_pack_name=style_pack.name)
-                    repaired_prompt = sanitize_video_prompt(
-                        dna["positive_prompt"], aspect_ratio=aspect_ratio,
-                        is_animated=VisualDNAService.is_animated_pack(style_pack.name),
-                    )
                     base_seed = int(data.get("video_seed") or style_pack.default_seed)
-                    retry_seed = base_seed + 7919 * (int(sc_num) + 1)
-                    await _pause_gpu_cooldown(f"Scene {sc_num} retry", rev_pct)
-                    await log_manager.broadcast(
-                        f"♻️ Scene {sc_num}: selective {video_engine_label} retry 1/1 ({repair_prompt[:110]}...)",
-                        agent="RenderedSceneReview",
-                    )
-                    await self._update_job_progress(
-                        db, ctx, rev_pct,
-                        f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
-                    )
-                    retry_cond_img = (
-                        data.get("image_path")
-                        if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
-                        else None
-                    )
-                    if use_comfy_video and comfy_service is not None:
-                        retry_refs = _select_scene_reference_images(
-                            ctx.reference_sheets,
-                            f"{repair_prompt} {data.get('visual_description') or ''} {data.get('narration') or ''}",
+                    max_scene_retries = 3
+                    retry_path = None
+                    retry_review = {}
+                    for retry_attempt in range(1, max_scene_retries + 1):
+                        dna = VisualDNAService.decorate_prompt(repair_prompt, style_pack_name=style_pack.name)
+                        repaired_prompt = sanitize_video_prompt(
+                            dna["positive_prompt"], aspect_ratio=aspect_ratio,
+                            is_animated=VisualDNAService.is_animated_pack(style_pack.name),
                         )
-                        h3_retry_prompt = VisualDNAService.append_minimax_audio_line(
-                            repaired_prompt,
-                            dialogue_line=(data.get("narration") or ""),
-                            allow_spoken=(not ctx.enable_voice and ctx.reel_format != "quote_reel"),
+                        retry_seed = base_seed + 7919 * (int(sc_num) + retry_attempt)
+                        await _pause_gpu_cooldown(f"Scene {sc_num} retry {retry_attempt}/{max_scene_retries}", rev_pct)
+                        await log_manager.broadcast(
+                            f"♻️ Scene {sc_num}: selective {video_engine_label} retry {retry_attempt}/{max_scene_retries} ({repair_prompt[:110]}...)",
+                            agent="RenderedSceneReview",
                         )
-                        retry_result = await comfy_service.generate_video(
-                            prompt=h3_retry_prompt,
-                            negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
-                            width=target_size[0],
-                            height=target_size[1],
-                            duration=min(max(1.0, float(data.get("duration") or 5.0)), 6.0),
-                            seed=retry_seed,
-                            image_path=retry_cond_img,
-                            reference_images=retry_refs or None,
-                            comfyui_path=ctx.comfyui_path,
-                            cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
-                            free_after=True,
+                        await self._update_job_progress(
+                            db, ctx, rev_pct,
+                            f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)} ({retry_attempt}/{max_scene_retries})",
                         )
-                    else:
-                        retry_cb = self._make_wan_step_callback(
-                            ctx,
-                            rev_pct,
-                            min(88, rev_pct + 4),
-                            f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)}",
+                        retry_cond_img = (
+                            data.get("image_path")
+                            if data.get("image_provider") == "comfyui" and data.get("image_path") and os.path.isfile(str(data.get("image_path")))
+                            else None
                         )
-                        retry_gen_kwargs: Dict[str, Any] = {
-                            "prompt": repaired_prompt,
-                            "duration": min(max(1.0, float(data.get("duration") or 5.0)), 5.0),
-                            "aspect_ratio": aspect_ratio,
-                            "seed": retry_seed,
-                            "negative_prompt": dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
-                            "cancel_check": (lambda: is_cancelled_sync(str(ctx.content_id))),
-                            "progress_callback": retry_cb,
-                        }
-                        if retry_cond_img:
-                            retry_gen_kwargs["image_path"] = retry_cond_img
-                        retry_result = await service.generate(**retry_gen_kwargs)
-                        service.unload()
-                    raw_retry_vid = retry_result["path"]
-                    retry_sfx_path = None
-                    if ctx.enable_sfx and not os.getenv("TESTING"):
-                        try:
-                            from app.services.audio_design_service import render_scene_sfx
-                            retry_sfx_path = render_scene_sfx(
-                                sound_effect=data.get("sound_effect") or "",
-                                visual_prompt=repair_prompt,
-                                duration=float(data.get("duration") or 5.0),
-                                seed=retry_seed,
+                        if use_comfy_video and comfy_service is not None:
+                            retry_refs = _select_scene_reference_images(
+                                ctx.reference_sheets,
+                                f"{repair_prompt} {data.get('visual_description') or ''} {data.get('narration') or ''}",
                             )
-                        except Exception:
-                            retry_sfx_path = None
-                    try:
-                        retry_path = await asyncio.to_thread(
-                            video_agent.service.mux_audio,
-                            raw_retry_vid, data.get("audio_path"), data.get("duration"),
-                            self._resolve_scene_display_text(ctx, data, is_first_scene=(idx == 0)),
-                            target_size, caption_style=caption_style,
-                            brand_handle=(ctx.brand_handle or None),
-                            sfx_path=retry_sfx_path,
-                        )
-                    finally:
-                        if retry_sfx_path and os.path.basename(retry_sfx_path).startswith("sfx_sc_") and os.path.exists(retry_sfx_path):
+                            h3_retry_prompt = VisualDNAService.append_minimax_audio_line(
+                                repaired_prompt,
+                                dialogue_line=(data.get("narration") or ""),
+                                allow_spoken=(not ctx.enable_voice and ctx.reel_format != "quote_reel"),
+                            )
+                            retry_result = await comfy_service.generate_video(
+                                prompt=h3_retry_prompt,
+                                negative_prompt=dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
+                                width=target_size[0],
+                                height=target_size[1],
+                                duration=min(max(1.0, float(data.get("duration") or 5.0)), 6.0),
+                                seed=retry_seed,
+                                image_path=retry_cond_img,
+                                reference_images=retry_refs or None,
+                                comfyui_path=ctx.comfyui_path,
+                                cancel_check=lambda: is_cancelled_sync(str(ctx.content_id)),
+                                free_after=True,
+                            )
+                        else:
+                            retry_cb = self._make_wan_step_callback(
+                                ctx,
+                                rev_pct,
+                                min(88, rev_pct + 4),
+                                f"RENDER · Retrying Scene {idx + 1}/{len(sorted_scenes)} ({retry_attempt}/{max_scene_retries})",
+                            )
+                            retry_gen_kwargs: Dict[str, Any] = {
+                                "prompt": repaired_prompt,
+                                "duration": min(max(1.0, float(data.get("duration") or 5.0)), 5.0),
+                                "aspect_ratio": aspect_ratio,
+                                "seed": retry_seed,
+                                "negative_prompt": dna.get("negative_prompt") or DEFAULT_NEGATIVE_PROMPT,
+                                "cancel_check": (lambda: is_cancelled_sync(str(ctx.content_id))),
+                                "progress_callback": retry_cb,
+                            }
+                            if retry_cond_img:
+                                retry_gen_kwargs["image_path"] = retry_cond_img
+                            retry_result = await service.generate(**retry_gen_kwargs)
+                            service.unload()
+                        raw_retry_vid = retry_result["path"]
+                        retry_sfx_path = None
+                        if ctx.enable_sfx and not os.getenv("TESTING"):
                             try:
-                                os.remove(retry_sfx_path)
+                                from app.services.audio_design_service import render_scene_sfx
+                                retry_sfx_path = render_scene_sfx(
+                                    sound_effect=data.get("sound_effect") or "",
+                                    visual_prompt=repair_prompt,
+                                    duration=float(data.get("duration") or 5.0),
+                                    seed=retry_seed,
+                                )
+                            except Exception:
+                                retry_sfx_path = None
+                        try:
+                            retry_path = await asyncio.to_thread(
+                                video_agent.service.mux_audio,
+                                raw_retry_vid, data.get("audio_path"), data.get("duration"),
+                                self._resolve_scene_display_text(ctx, data, is_first_scene=(idx == 0)),
+                                target_size, caption_style=caption_style,
+                                brand_handle=(ctx.brand_handle or None),
+                                sfx_path=retry_sfx_path,
+                            )
+                        finally:
+                            if retry_sfx_path and os.path.basename(retry_sfx_path).startswith("sfx_sc_") and os.path.exists(retry_sfx_path):
+                                try:
+                                    os.remove(retry_sfx_path)
+                                except OSError:
+                                    pass
+                        if retry_path and retry_path != raw_retry_vid and os.path.isfile(retry_path) and os.path.isfile(raw_retry_vid):
+                            try:
+                                os.remove(raw_retry_vid)
                             except OSError:
                                 pass
-                    if retry_path and retry_path != raw_retry_vid and os.path.isfile(retry_path) and os.path.isfile(raw_retry_vid):
-                        try:
-                            os.remove(raw_retry_vid)
-                        except OSError:
-                            pass
-                    retry_review = await reviewer.review_clip(
-                        video_path=retry_path,
-                        scene_number=int(sc_num),
-                        narration=data.get("narration") or "",
-                        visual_prompt=repair_prompt,
-                        previous_video_path=previous_path,
-                        previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
-                        topic=ctx.title or "",
-                        onscreen_text=data.get("onscreen_text") or "",
-                        continuity_contract=continuity_contract_dict,
-                        narrative_beat=scene_beat,
-                        intended_outcome=str(scene_outcome),
-                    )
-                    retry_score = float(retry_review.get("score") or 0.0)
-                    if not retry_review.get("passed"):
+                        retry_review = await reviewer.review_clip(
+                            video_path=retry_path,
+                            scene_number=int(sc_num),
+                            narration=data.get("narration") or "",
+                            visual_prompt=repair_prompt,
+                            previous_video_path=previous_path,
+                            previous_scene_number=(int(sorted_scenes[idx - 1]) if idx > 0 else None),
+                            topic=ctx.title or "",
+                            onscreen_text=data.get("onscreen_text") or "",
+                            continuity_contract=continuity_contract_dict,
+                            narrative_beat=scene_beat,
+                            intended_outcome=str(scene_outcome),
+                        )
+                        if retry_review.get("passed"):
+                            break
                         if retry_path and retry_path != current_path and os.path.isfile(retry_path):
                             try:
                                 os.remove(retry_path)
                             except OSError:
                                 pass
+                        next_corr = (retry_review.get("repair_prompt") or retry_review.get("summary") or correction).strip()
+                        repair_prompt = (
+                            f"{next_corr}. "
+                            + (f"Preserve {continuity_suffix}. " if continuity_suffix else "")
+                            + "Single continuous shot, clear subject motion, avoid repeating the previous scene."
+                        )
+
+                    retry_score = float(retry_review.get("score") or 0.0)
+                    if not retry_review.get("passed"):
                         raise RuntimeError(
-                            f"Scene {sc_num} still fails rendered-scene review after selective retry "
+                            f"Scene {sc_num} still fails rendered-scene review after {max_scene_retries} selective retries "
                             f"({retry_score:.0f}/100): "
                             f"{retry_review.get('summary', 'visual mismatch')}"
                         )

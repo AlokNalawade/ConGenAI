@@ -171,7 +171,7 @@ async def test_wan_render_fails_closed_when_rendered_scene_review_fails(tmp_path
         if second_review is None
         else {"passed": False, "score": 45.0, "summary": "Off-context scene", "issues": ["wrong subject"], "repair_prompt": "Show one warrior in rain"}
     )
-    reviews = [first_review] + ([second_review] if second_review is not None else [])
+    reviews = [first_review] + ([second_review, second_review, second_review] if second_review is not None else [])
 
     pipeline = ContentPipeline(
         model_manager=ModelManager.for_profile("5090"),
@@ -195,9 +195,9 @@ async def test_wan_render_fails_closed_when_rendered_scene_review_fails(tmp_path
     fake_service = MagicMock()
     fake_service.model_id = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     fake_service.scene_cooldown_seconds = 0
-    fake_service.generate = AsyncMock(side_effect=[{"path": str(scene_clip), "width": 704, "height": 1280}, {"path": str(retry_clip), "width": 704, "height": 1280}])
+    fake_service.generate = AsyncMock(side_effect=[{"path": str(scene_clip), "width": 704, "height": 1280}] + [{"path": str(retry_clip), "width": 704, "height": 1280}] * 3)
     fake_video_agent = MagicMock()
-    fake_video_agent.service.mux_audio = MagicMock(side_effect=[str(scene_clip), str(retry_clip)])
+    fake_video_agent.service.mux_audio = MagicMock(side_effect=[str(scene_clip)] + [str(retry_clip)] * 3)
 
     with (
         patch("app.services.wan_service.WanVideoService", return_value=fake_service),

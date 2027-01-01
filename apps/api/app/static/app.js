@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'overlay', 'merge', 'longform', 'series', 'settings'];
+    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'assets', 'overlay', 'merge', 'longform', 'series', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -48,6 +48,8 @@ function switchTab(linkEl, tabName) {
         loadIdeasView();
     } else if (tabName === 'videos') {
         loadVideosView();
+    } else if (tabName === 'assets') {
+        loadAssetsLibraryView();
     } else if (tabName === 'overlay') {
         loadOverlayView();
     } else if (tabName === 'merge') {
@@ -4609,4 +4611,138 @@ async function retryLongformShot(projectId, shotId) {
 async function approveLongformExport(projectId) {
     const res = await fetch(`${API_BASE}/longform/${encodeURIComponent(projectId)}/approve-export`, { method: 'POST' });
     if (res.ok) _renderLongformState(await res.json());
+}
+
+// ======================== ASSETS LIBRARY BROWSER ========================
+let _assetsLibraryData = null;
+let _assetsLibraryScope = 'all';
+
+function setAssetsLibraryScope(btnEl, scope) {
+    _assetsLibraryScope = scope || 'all';
+    document.querySelectorAll('.assets-filter-btn').forEach(b => {
+        const active = b === btnEl;
+        b.style.border = active ? '1px solid rgba(162,155,254,0.5)' : '1px solid rgba(255,255,255,0.12)';
+        b.style.background = active ? 'rgba(162,155,254,0.15)' : 'rgba(255,255,255,0.04)';
+        b.style.color = active ? '#a29bfe' : 'var(--text-muted)';
+        b.style.fontWeight = active ? '600' : '400';
+    });
+    renderAssetsLibrary();
+}
+
+async function loadAssetsLibraryView() {
+    const container = document.getElementById('assetsLibraryContainer');
+    if (container) container.innerHTML = '<div class="glass" style="padding:18px;border-radius:14px;font-size:13px;color:var(--text-muted);">Loading assets library...</div>';
+    try {
+        const res = await fetch(`${API_BASE}/assets/library`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        _assetsLibraryData = await res.json();
+        renderAssetsLibrary();
+    } catch (err) {
+        if (container) container.innerHTML = `<div class="glass" style="padding:18px;border-radius:14px;color:#ff7675;">❌ Failed to load assets: ${escapeHtml(err.message)}</div>`;
+    }
+}
+
+function _assetChipHtml(label, url, typeHint) {
+    const safeUrl = escapeHtml(url);
+    const safeLabel = escapeHtml(label);
+    if (typeHint === 'image') {
+        return `<a href="${safeUrl}" target="_blank" style="display:flex;flex-direction:column;gap:4px;width:110px;text-decoration:none;color:#e2e8f0;font-size:11px;background:rgba(255,255,255,0.04);padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,0.08);">
+            <img src="${safeUrl}" loading="lazy" style="width:100%;height:78px;object-fit:cover;border-radius:6px;background:#111;">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeLabel}</span>
+        </a>`;
+    }
+    if (typeHint === 'audio') {
+        return `<div style="display:flex;flex-direction:column;gap:4px;padding:8px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);min-width:210px;">
+            <span style="font-size:11px;color:#a29bfe;">${safeLabel}</span>
+            <audio controls src="${safeUrl}" style="height:28px;width:100%;"></audio>
+        </div>`;
+    }
+    return `<a href="${safeUrl}" target="_blank" style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:rgba(0,184,148,0.14);border:1px solid rgba(0,184,148,0.35);color:#55efc4;font-size:11px;text-decoration:none;">
+        <i class="ri-video-line"></i> ${safeLabel}
+    </a>`;
+}
+
+function renderAssetsLibrary() {
+    const container = document.getElementById('assetsLibraryContainer');
+    if (!container || !_assetsLibraryData) return;
+    const q = (document.getElementById('assetsSearch')?.value || '').trim().toLowerCase();
+    const scope = _assetsLibraryScope;
+    const sections = [];
+
+    if (scope === 'all' || scope === 'series') {
+        const seriesList = (_assetsLibraryData.series || []).filter(s =>
+            !q || (s.title || '').toLowerCase().includes(q) || (s.episodes || []).some(e => (e.title || '').toLowerCase().includes(q))
+        );
+        seriesList.forEach(s => {
+            const bibleHtml = (s.bible_sheets || []).map(b => _assetChipHtml(`${b.group}: ${b.name}`, b.url, 'image')).join('');
+            const epsHtml = (s.episodes || []).map(ep => {
+                const media = [
+                    ...(ep.final_video_url ? [_assetChipHtml('Final Episode MP4', ep.final_video_url, 'video')] : []),
+                    ...(ep.sheets || []).map(sh => _assetChipHtml(`${sh.group}: ${sh.name}`, sh.url, 'image')),
+                    ...(ep.scene_assets || []).map(sa => _assetChipHtml(`Sc ${sa.scene_number} ${sa.type}`, sa.url, sa.type)),
+                ].join('');
+                return `<details open style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);margin-top:8px;">
+                    <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#e2e8f0;">
+                        S${ep.season_number}E${ep.episode_number}: ${escapeHtml(ep.title)} <span style="font-weight:400;color:var(--text-muted);">(${escapeHtml(ep.status)})</span>
+                    </summary>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">${media || '<span style="font-size:12px;color:var(--text-muted);">No assets yet.</span>'}</div>
+                </details>`;
+            }).join('');
+            sections.push(`<div class="glass" style="padding:16px;border-radius:14px;">
+                <h3 style="margin:0 0 8px 0;font-size:15px;color:#a29bfe;"><i class="ri-film-line"></i> Series: ${escapeHtml(s.title)}</h3>
+                ${bibleHtml ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">${bibleHtml}</div>` : ''}
+                ${epsHtml || '<div style="font-size:12px;color:var(--text-muted);">No episodes yet.</div>'}
+            </div>`);
+        });
+    }
+
+    if (scope === 'all' || scope === 'channels') {
+        const chList = (_assetsLibraryData.channels || []).filter(ch =>
+            !q || (ch.channel_name || '').toLowerCase().includes(q) || (ch.items || []).some(it => (it.title || '').toLowerCase().includes(q))
+        );
+        chList.forEach(ch => {
+            const itemsHtml = (ch.items || []).map(it => {
+                const chips = (it.assets || []).map(a => {
+                    const kind = a.asset_type.includes('image') || a.asset_type.includes('thumb') ? 'image' : (a.asset_type.includes('audio') ? 'audio' : 'video');
+                    return _assetChipHtml(`${a.asset_type}: ${a.filename}`, a.url, kind);
+                }).join('');
+                return `<details style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);margin-top:8px;">
+                    <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#e2e8f0;">
+                        ${escapeHtml(it.title)} <span style="font-weight:400;color:var(--text-muted);">(${escapeHtml(it.status)} · ${(it.assets || []).length} assets)</span>
+                    </summary>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">${chips || '<span style="font-size:12px;color:var(--text-muted);">No assets recorded.</span>'}</div>
+                </details>`;
+            }).join('');
+            sections.push(`<div class="glass" style="padding:16px;border-radius:14px;">
+                <h3 style="margin:0 0 8px 0;font-size:15px;color:#74b9ff;"><i class="ri-tv-2-line"></i> Channel: ${escapeHtml(ch.channel_name)}</h3>
+                ${itemsHtml}
+            </div>`);
+        });
+    }
+
+    if (scope === 'all' || scope === 'longform') {
+        const lfList = (_assetsLibraryData.longform || []).filter(p =>
+            !q || (p.title || '').toLowerCase().includes(q) || (p.project_id || '').toLowerCase().includes(q)
+        );
+        lfList.forEach(p => {
+            const media = [
+                ...(p.final_video_url ? [_assetChipHtml('Final Long-Form MP4', p.final_video_url, 'video')] : []),
+                ...(p.thumbnail_url ? [_assetChipHtml('Thumbnail', p.thumbnail_url, 'image')] : []),
+                ...(p.mixed_audio_url ? [_assetChipHtml('Mixed Audio', p.mixed_audio_url, 'audio')] : []),
+                ...(p.references || []).map(r => _assetChipHtml(`${r.type}: ${r.name}`, r.url, 'image')),
+                ...(p.shots || []).flatMap(sh => [
+                    ...(sh.keyframe_url ? [_assetChipHtml(`${sh.shot_id} keyframe`, sh.keyframe_url, 'image')] : []),
+                    ...(sh.video_url ? [_assetChipHtml(`${sh.shot_id} clip`, sh.video_url, 'video')] : []),
+                ]),
+            ].join('');
+            sections.push(`<div class="glass" style="padding:16px;border-radius:14px;">
+                <h3 style="margin:0 0 8px 0;font-size:15px;color:#55efc4;"><i class="ri-clapperboard-line"></i> Long-Form: ${escapeHtml(p.title)} <span style="font-size:12px;font-weight:400;color:var(--text-muted);">(${escapeHtml(p.status)})</span></h3>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">${media || '<span style="font-size:12px;color:var(--text-muted);">No assets rendered yet.</span>'}</div>
+            </div>`);
+        });
+    }
+
+    container.innerHTML = sections.length
+        ? sections.join('')
+        : '<div class="glass" style="padding:24px;border-radius:14px;text-align:center;color:var(--text-muted);font-size:13px;">No matching assets found.</div>';
 }

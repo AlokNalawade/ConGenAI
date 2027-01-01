@@ -24,6 +24,7 @@
                 <a href="#" id="nav-ideas" onclick="switchTab(this, 'ideas')"><i class="ri-lightbulb-line"></i> Ideas</a>
                 <a href="#" id="nav-pipeline" onclick="switchTab(this, 'pipeline')"><i class="ri-search-eye-line"></i> Inspector</a>
                 <a href="#" id="nav-videos" onclick="switchTab(this, 'videos')"><i class="ri-video-line"></i> Videos</a>
+                <a href="#" id="nav-assets" onclick="switchTab(this, 'assets')"><i class="ri-folder-open-line"></i> Assets</a>
                 <a href="#" id="nav-overlay" onclick="switchTab(this, 'overlay')"><i class="ri-text"></i> Quote Overlay</a>
                 <a href="#" id="nav-merge" onclick="switchTab(this, 'merge')"><i class="ri-stack-line"></i> Merge Videos</a>
                 <a href="#" id="nav-longform" onclick="switchTab(this, 'longform')"><i class="ri-clapperboard-line"></i> Long-Form</a>
@@ -873,6 +874,36 @@
                         <div id="lfShotsBox" style="display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto;"></div>
                     </div>
                 </div>
+            </div>
+
+            <!-- ASSETS BROWSER VIEW (BY SERIES / EPISODE / CHANNEL / LONG-FORM) -->
+            <div class="dashboard-content" id="view-assets" style="display: none;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 class="section-title" style="margin-bottom: 4px;">Assets Library</h2>
+                        <p style="margin: 0; font-size: 13px; color: var(--text-muted);">Browse all generated sheets, keyframes, scene clips, audio tracks, and final videos organized by Series, Episode, Channel, and Long-Form project.</p>
+                    </div>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <input type="text" id="assetsSearch" placeholder="Search series, episode, channel..." oninput="renderAssetsLibrary()"
+                            style="padding: 8px 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; color: #fff; font-size: 13px; width: 230px;">
+                        <button type="button" class="btn btn-primary" onclick="loadAssetsLibraryView()" style="padding: 8px 14px;">
+                            <i class="ri-refresh-line"></i> Refresh
+                        </button>
+                    </div>
+                </div>
+
+                <div style="display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;">
+                    <button type="button" class="assets-filter-btn active" data-scope="all" onclick="setAssetsLibraryScope(this, 'all')"
+                        style="padding: 6px 14px; border-radius: 100px; border: 1px solid rgba(162,155,254,0.5); background: rgba(162,155,254,0.15); color: #a29bfe; font-size: 12px; font-weight: 600; cursor: pointer;">All</button>
+                    <button type="button" class="assets-filter-btn" data-scope="series" onclick="setAssetsLibraryScope(this, 'series')"
+                        style="padding: 6px 14px; border-radius: 100px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.04); color: var(--text-muted); font-size: 12px; cursor: pointer;">Series &amp; Episodes</button>
+                    <button type="button" class="assets-filter-btn" data-scope="channels" onclick="setAssetsLibraryScope(this, 'channels')"
+                        style="padding: 6px 14px; border-radius: 100px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.04); color: var(--text-muted); font-size: 12px; cursor: pointer;">Channels &amp; Reels</button>
+                    <button type="button" class="assets-filter-btn" data-scope="longform" onclick="setAssetsLibraryScope(this, 'longform')"
+                        style="padding: 6px 14px; border-radius: 100px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.04); color: var(--text-muted); font-size: 12px; cursor: pointer;">Long-Form</button>
+                </div>
+
+                <div id="assetsLibraryContainer" style="display: flex; flex-direction: column; gap: 18px;"></div>
             </div>
         </main>
     </div>
