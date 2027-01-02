@@ -6,7 +6,7 @@ and full lineage tracking (parent_run_id, run_type, reason).
 """
 import os
 import uuid
-from typing import Optional, Literal
+from typing import Dict, List, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,6 +94,14 @@ class RegenerateBody(BaseModel):
         default=None,
         description="Scene number to regenerate when mode is 'scene'.",
     )
+    scene_numbers: Optional[List[int]] = Field(
+        default=None,
+        description="Multiple scene numbers to regenerate when mode is 'scene'.",
+    )
+    prompt_overrides: Optional[Dict[int, str]] = Field(
+        default=None,
+        description="Optional map of scene_number -> new visual_prompt.",
+    )
     reason: Optional[str] = Field(
         default=None,
         description="Optional reason or feedback for why this regeneration was requested.",
@@ -142,46 +150,61 @@ async def regenerate_content(
                 status_code=400,
                 detail="No pipeline run found for this content. Run the full pipeline first.",
             )
-        scene_number = body.scene_number if body else None
-        if scene_number is None:
+        target_nums: List[int] = []
+        if body and body.scene_numbers:
+            target_nums = sorted({int(n) for n in body.scene_numbers})
+        elif body and body.scene_number is not None:
+            target_nums = [int(body.scene_number)]
+        if not target_nums:
             raise HTTPException(
                 status_code=400,
-                detail="scene_number is required when mode='scene'.",
+                detail="scene_number or scene_numbers is required when mode='scene'.",
             )
         
         run_id = latest_run.id
 
-        # Find the specific scene record
+        # Find the selected scene records
         sc_res = await db.execute(
             select(DBScene).filter(
                 DBScene.content_id == content_id,
                 DBScene.pipeline_run_id == run_id,
-                DBScene.scene_number == scene_number,
+                DBScene.scene_number.in_(target_nums),
             )
         )
-        target_scene = sc_res.scalars().first()
-        if not target_scene:
+        target_scenes = sc_res.scalars().all()
+        if not target_scenes:
             raise HTTPException(
                 status_code=404,
-                detail=f"Scene {scene_number} not found for this pipeline run.",
+                detail=f"Scenes {target_nums} not found for this pipeline run.",
             )
 
-        # Delete only assets for this specific scene, plus any unattached final composite video
+        overrides = (body.prompt_overrides if body else None) or {}
+        target_ids = []
+        for tsc in target_scenes:
+            target_ids.append(tsc.id)
+            sc_num_int = int(tsc.scene_number)
+            if sc_num_int in overrides and str(overrides[sc_num_int]).strip():
+                new_p = str(overrides[sc_num_int]).strip()
+                tsc.visual_prompt = new_p
+                tsc.visual_description = new_p
+            _bump_seed_offset(content, scene_number=sc_num_int)
+
+        # Delete only assets for these specific scenes, plus any unattached final composite video
         await _delete_assets_and_files(
             db,
             DBAsset.content_id == content_id,
             DBAsset.pipeline_run_id == run_id,
             or_(
-                DBAsset.scene_id == target_scene.id,
+                DBAsset.scene_id.in_(target_ids),
                 and_(DBAsset.asset_type == "video", DBAsset.scene_id.is_(None)),
             ),
         )
-        _bump_seed_offset(content, scene_number=scene_number)
 
+        label = "_".join(str(n) for n in target_nums)
         latest_run.status = "queued"
-        latest_run.current_stage = f"RESUMING_SCENE_{scene_number}"
+        latest_run.current_stage = f"RESUMING_SCENES_{label}"
         latest_run.error = None
-        latest_run.run_type = f"scene_{scene_number}_regeneration"
+        latest_run.run_type = f"scene_{label}_regeneration"
         if reason:
             latest_run.reason = reason
 
@@ -199,11 +222,12 @@ async def regenerate_content(
             "content_id": str(content_id),
             "pipeline_run_id": str(run_id),
             "mode": "scene",
-            "scene_number": scene_number,
-            "run_type": f"scene_{scene_number}_regeneration",
+            "scene_number": target_nums[0],
+            "scene_numbers": target_nums,
+            "run_type": f"scene_{label}_regeneration",
             "reason": reason,
             "status": "202_accepted",
-            "message": f"Scene {scene_number} regeneration queued. Other scenes preserved.",
+            "message": f"Scene(s) {target_nums} regeneration queued. Other scenes preserved.",
         }
 
     elif mode == "visuals":

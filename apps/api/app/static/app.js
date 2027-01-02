@@ -24,7 +24,7 @@ function switchTab(linkEl, tabName) {
         if (navEl) navEl.classList.add('active');
     }
 
-    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'assets', 'overlay', 'merge', 'longform', 'series', 'settings'];
+    const views = ['dashboard', 'qwen', 'channels', 'studio', 'ideas', 'pipeline', 'videos', 'scenes', 'assets', 'overlay', 'merge', 'longform', 'series', 'settings'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) {
@@ -48,6 +48,8 @@ function switchTab(linkEl, tabName) {
         loadIdeasView();
     } else if (tabName === 'videos') {
         loadVideosView();
+    } else if (tabName === 'scenes') {
+        loadSceneEditorView();
     } else if (tabName === 'assets') {
         loadAssetsLibraryView();
     } else if (tabName === 'overlay') {
@@ -4745,4 +4747,166 @@ function renderAssetsLibrary() {
     container.innerHTML = sections.length
         ? sections.join('')
         : '<div class="glass" style="padding:24px;border-radius:14px;text-align:center;color:var(--text-muted);font-size:13px;">No matching assets found.</div>';
+}
+
+// ======================== SCENE EDITOR & SELECTIVE MERGE ========================
+let _sceneEditorContentId = '';
+let _sceneEditorData = null;
+
+async function loadSceneEditorView(preselectId = '') {
+    const listEl = document.getElementById('sceneEditorContentList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">Loading videos...</div>';
+    try {
+        const res = await fetch(`${API_BASE}/content/?limit=60`);
+        const items = res.ok ? await res.json() : [];
+        if (!Array.isArray(items) || !items.length) {
+            listEl.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">No videos found.</div>';
+            return;
+        }
+        listEl.innerHTML = items.map(it => {
+            const active = (preselectId || _sceneEditorContentId) === it.id;
+            return `<button type="button" onclick="selectSceneEditorContent('${escapeHtml(it.id)}')"
+                style="text-align:left;padding:9px 11px;border-radius:10px;border:1px solid ${active ? 'rgba(162,155,254,0.6)' : 'rgba(255,255,255,0.08)'};background:${active ? 'rgba(162,155,254,0.16)' : 'rgba(255,255,255,0.04)'};color:#e2e8f0;font-size:12px;cursor:pointer;">
+                <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.title || 'Untitled')}</div>
+                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(it.status || '')}</div>
+            </button>`;
+        }).join('');
+        const targetId = preselectId || _sceneEditorContentId || items[0].id;
+        if (targetId) await selectSceneEditorContent(targetId);
+    } catch (err) {
+        listEl.innerHTML = `<div style="font-size:12px;color:#ff7675;">Failed to load: ${escapeHtml(err.message)}</div>`;
+    }
+}
+
+async function selectSceneEditorContent(contentId) {
+    _sceneEditorContentId = contentId;
+    const statusEl = document.getElementById('sceneEditorStatus');
+    const titleEl = document.getElementById('sceneEditorTitle');
+    const gridEl = document.getElementById('sceneEditorGrid');
+    const regenBtn = document.getElementById('sceneEditorRegenBtn');
+    const mergeBtn = document.getElementById('sceneEditorMergeBtn');
+    if (statusEl) statusEl.textContent = 'Loading scene breakdown...';
+    try {
+        const res = await fetch(`${API_BASE}/content/${encodeURIComponent(contentId)}/scenes/breakdown`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        _sceneEditorData = data;
+        if (titleEl) titleEl.textContent = data.title || 'Scene Breakdown';
+        if (statusEl) statusEl.textContent = `${(data.scenes || []).length} scenes · Status: ${data.status}`;
+        if (regenBtn) regenBtn.disabled = !(data.scenes || []).length;
+        if (mergeBtn) mergeBtn.disabled = (data.scenes || []).length < 2;
+
+        if (gridEl) {
+            gridEl.innerHTML = (data.scenes || []).map(sc => {
+                const mediaHtml = sc.video_url
+                    ? `<video controls src="${escapeHtml(sc.video_url)}" style="width:100%;max-height:220px;border-radius:10px;background:#000;"></video>`
+                    : (sc.image_url ? `<img src="${escapeHtml(sc.image_url)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px;">` : '<div style="padding:28px;text-align:center;border-radius:10px;background:rgba(255,255,255,0.03);color:var(--text-muted);font-size:12px;">No clip rendered yet</div>');
+                return `<div class="glass" style="padding:14px;border-radius:14px;display:flex;flex-direction:column;gap:10px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#a29bfe;cursor:pointer;">
+                            <input type="checkbox" class="scene-editor-chk" data-scene="${sc.scene_number}" style="accent-color:#a29bfe;">
+                            Scene ${sc.scene_number} ${sc.narrative_beat ? `(${escapeHtml(sc.narrative_beat)})` : ''}
+                        </label>
+                        <span style="font-size:11px;color:var(--text-muted);">${sc.duration || 5}s</span>
+                    </div>
+                    ${mediaHtml}
+                    <div>
+                        <label style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:4px;">Visual Prompt (editable)</label>
+                        <textarea id="scenePrompt_${sc.scene_number}" rows="3" style="width:100%;padding:8px 10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:#fff;font-size:12px;">${escapeHtml(sc.visual_prompt || '')}</textarea>
+                    </div>
+                    ${sc.narration ? `<div style="font-size:11px;color:#dfe6e9;background:rgba(255,255,255,0.03);padding:6px 8px;border-radius:6px;"><strong>Narration:</strong> ${escapeHtml(sc.narration)}</div>` : ''}
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" onclick="saveScenePromptOnly(${sc.scene_number})" class="btn-sm" style="padding:5px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#fff;font-size:11px;cursor:pointer;">Save Prompt</button>
+                        <button type="button" onclick="regenerateSingleEditorScene(${sc.scene_number})" class="btn-sm" style="padding:5px 10px;border-radius:8px;border:1px solid rgba(162,155,254,0.45);background:rgba(162,155,254,0.16);color:#a29bfe;font-size:11px;cursor:pointer;">Regenerate Scene</button>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ ${err.message}`;
+    }
+}
+
+async function saveScenePromptOnly(sceneNumber) {
+    if (!_sceneEditorContentId) return;
+    const statusEl = document.getElementById('sceneEditorStatus');
+    const promptVal = (document.getElementById(`scenePrompt_${sceneNumber}`)?.value || '').trim();
+    if (!promptVal) return;
+    const res = await fetch(`${API_BASE}/content/${encodeURIComponent(_sceneEditorContentId)}/scenes/${sceneNumber}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visual_prompt: promptVal }),
+    });
+    if (res.ok && statusEl) statusEl.textContent = `✅ Saved prompt for Scene ${sceneNumber}.`;
+}
+
+async function regenerateSingleEditorScene(sceneNumber) {
+    await _runSceneRegeneration([sceneNumber]);
+}
+
+async function regenerateSelectedScenes() {
+    const checked = Array.from(document.querySelectorAll('.scene-editor-chk:checked')).map(el => Number(el.dataset.scene));
+    if (!checked.length) {
+        const statusEl = document.getElementById('sceneEditorStatus');
+        if (statusEl) statusEl.textContent = '❌ Check at least one scene to regenerate.';
+        return;
+    }
+    await _runSceneRegeneration(checked);
+}
+
+async function _runSceneRegeneration(sceneNumbers) {
+    if (!_sceneEditorContentId || !sceneNumbers.length) return;
+    const statusEl = document.getElementById('sceneEditorStatus');
+    const overrides = {};
+    sceneNumbers.forEach(num => {
+        const val = (document.getElementById(`scenePrompt_${num}`)?.value || '').trim();
+        if (val) overrides[num] = val;
+    });
+    if (statusEl) statusEl.textContent = `Queueing regeneration for scene(s) ${sceneNumbers.join(', ')}...`;
+    try {
+        const res = await fetch(`${API_BASE}/content/${encodeURIComponent(_sceneEditorContentId)}/regenerate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                mode: 'scene',
+                scene_numbers: sceneNumbers,
+                prompt_overrides: overrides,
+                reason: 'Edited scene prompt in Scene Editor',
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (statusEl) statusEl.textContent = `✅ Queued job ${data.job_id} for scene(s) ${sceneNumbers.join(', ')}.`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Regeneration failed: ${err.message}`;
+    }
+}
+
+async function mergeEditorScenes() {
+    if (!_sceneEditorContentId) return;
+    const statusEl = document.getElementById('sceneEditorStatus');
+    const checked = Array.from(document.querySelectorAll('.scene-editor-chk:checked')).map(el => Number(el.dataset.scene));
+    if (statusEl) statusEl.textContent = checked.length ? `Merging selected scenes (${checked.join(', ')})...` : 'Merging all rendered scenes...';
+    try {
+        const res = await fetch(`${API_BASE}/content/${encodeURIComponent(_sceneEditorContentId)}/scenes/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scene_numbers: checked.length ? checked : null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const box = document.getElementById('sceneEditorMergeBox');
+        const vid = document.getElementById('sceneEditorMergeVideo');
+        const dl = document.getElementById('sceneEditorMergeDl');
+        if (vid) vid.src = data.url;
+        if (dl) {
+            dl.href = data.url;
+            dl.setAttribute('download', data.filename || 'merged_scenes.mp4');
+        }
+        if (box) box.style.display = 'block';
+        if (statusEl) statusEl.textContent = `✅ Merged ${data.merged_scene_count} scenes (${data.duration}s).`;
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Merge failed: ${err.message}`;
+    }
 }
