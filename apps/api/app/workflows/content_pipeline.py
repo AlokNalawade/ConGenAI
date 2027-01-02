@@ -1750,40 +1750,131 @@ class ContentPipeline:
                     async with AgentTracker(db, ctx.content_id, "ASSETS_VOICE", "VoiceAgent", provider=compute_config.tts.provider, model=compute_config.tts.model, pipeline_run_id=ctx.pipeline_run_id):
                         import re as _re
                         raw_narration = (narration or "").strip()
-                        inferred_voice = ctx.voice_name
-                        if not inferred_voice:
-                            dir_speaker = str(sc_dir.get("speaker") or "").lower()
-                            voice_map = (ctx.strategy_dna or {}).get("voice_map") if isinstance(ctx.strategy_dna, dict) else None
-                            if isinstance(voice_map, dict) and dir_speaker and voice_map.get(dir_speaker):
-                                inferred_voice = str(voice_map[dir_speaker])
-                            elif dir_speaker == "she" or _re.match(r"^\s*(?:\[(?:she|her|woman|girl|female)[^\]]*\]|(?:she|her|woman|girl|female)\s*:)", raw_narration, _re.IGNORECASE):
-                                inferred_voice = "af_heart"
-                            elif dir_speaker == "he" or _re.match(r"^\s*(?:\[(?:he|him|man|boy|male)[^\]]*\]|(?:he|him|man|boy|male)\s*:)", raw_narration, _re.IGNORECASE):
-                                inferred_voice = "am_michael"
-                        clean_narration = _re.sub(
-                            r"^\s*(?:she|her|he|him|woman|man|girl|boy|female|male)\s*:\s*",
-                            "",
-                            _re.sub(r"\[[^\]]{1,40}\]", "", raw_narration),
-                            flags=_re.IGNORECASE,
-                        ).strip()
-                        if not clean_narration:
+                        dir_speaker = str(sc_dir.get("speaker") or "").strip()
+                        dir_speaker_l = dir_speaker.lower()
+                        dir_speech_type = str(sc_dir.get("speech_type") or "").strip().lower()
+                        voice_map = (ctx.strategy_dna or {}).get("voice_map") if isinstance(ctx.strategy_dna, dict) else None
+                        _CHAR_VOICES = ("af_bella", "am_michael", "af_sky", "am_adam", "bf_emma", "bm_george")
+
+                        def _pick_character_voice(sp_name: str, text_hint: str = "") -> str:
+                            sp_l = (sp_name or "").strip().lower()
+                            if isinstance(voice_map, dict) and sp_l and voice_map.get(sp_l):
+                                return str(voice_map[sp_l])
+                            if sp_l in {"she", "her", "woman", "girl", "female"} or _re.match(
+                                r"^\s*(?:\[(?:she|her|woman|girl|female)[^\]]*\]|(?:she|her|woman|girl|female)\s*:)",
+                                text_hint,
+                                _re.IGNORECASE,
+                            ):
+                                return "af_heart"
+                            if sp_l in {"he", "him", "man", "boy", "male"} or _re.match(
+                                r"^\s*(?:\[(?:he|him|man|boy|male)[^\]]*\]|(?:he|him|man|boy|male)\s*:)",
+                                text_hint,
+                                _re.IGNORECASE,
+                            ):
+                                return "am_michael"
+                            if sp_l and sp_l not in {"narrator", "none"}:
+                                idx_v = sum(ord(ch) for ch in sp_l) % len(_CHAR_VOICES)
+                                chosen = _CHAR_VOICES[idx_v]
+                                if ctx.voice_name and chosen == ctx.voice_name:
+                                    chosen = _CHAR_VOICES[(idx_v + 1) % len(_CHAR_VOICES)]
+                                return chosen
+                            return ctx.voice_name or "af_heart"
+
+                        cleaned_base = _re.sub(r"\[[^\]]{1,40}\]", "", raw_narration).strip()
+                        cleaned_base = _re.sub(r"^\s*[A-Za-z][A-Za-z0-9 _-]{0,24}\s*:\s*", "", cleaned_base).strip()
+
+                        # Strip narrated attribution ("Pip screams from below, You're doing it!") when this beat is character dialogue
+                        if (dir_speech_type == "dialogue" or (dir_speaker_l and dir_speaker_l not in {"none", "narrator"})):
+                            m_attr = _re.match(
+                                r"^[A-Z][A-Za-z0-9 _-]{0,24}\s+(?:says|said|whispers|whispered|screams|screamed|shouts|shouted|asks|asked|replies|replied|mutters|muttered|calls|called)[^,\":]{0,40}[,:]\s*(.+)$",
+                                cleaned_base,
+                                _re.IGNORECASE,
+                            )
+                            if m_attr and m_attr.group(1).strip():
+                                cleaned_base = m_attr.group(1).strip().strip('"“”')
+
+                        # Split mixed narrator + quoted dialogue into separate voices so characters aren't read by the narrator
+                        speech_segments: list[tuple[str, Optional[str]]] = []
+                        is_char_beat = bool(dir_speaker_l and dir_speaker_l not in {"none", "narrator"})
+                        if not is_char_beat and _re.search(r'["“][^"”]{3,}["”]', cleaned_base):
+                            parts = _re.split(r'(["“][^"”]{3,}["”])', cleaned_base)
+                            for part in parts:
+                                p_clean = part.strip()
+                                if not p_clean:
+                                    continue
+                                if (p_clean.startswith('"') and p_clean.endswith('"')) or (p_clean.startswith("“") and p_clean.endswith("”")):
+                                    quote_inner = p_clean[1:-1].strip()
+                                    if quote_inner:
+                                        speech_segments.append((quote_inner, _pick_character_voice("character", quote_inner)))
+                                else:
+                                    # Drop trailing attribution verb before quote (e.g. "Pip screams from below,")
+                                    narr_part = _re.sub(
+                                        r"\b(?:says|said|whispers|whispered|screams|screamed|shouts|shouted|asks|asked|replies|replied)\b[^,.]*[,:]?\s*$",
+                                        "",
+                                        p_clean,
+                                        flags=_re.IGNORECASE,
+                                    ).strip(" ,:")
+                                    if narr_part:
+                                        speech_segments.append((narr_part, ctx.voice_name))
+                        elif cleaned_base:
+                            v_chosen = _pick_character_voice(dir_speaker_l, raw_narration) if is_char_beat else ctx.voice_name
+                            speech_segments.append((cleaned_base, v_chosen))
+
+                        if not speech_segments:
                             audio_path = None
                         else:
                             delivery = str(sc_dir.get("delivery") or "auto")
                             pause_pre = int(sc_dir.get("pause_before_ms") or 0)
                             pause_post = int(sc_dir.get("pause_after_ms") or 0)
-                            if _is_verbose_dev_logs():
-                                await log_manager.broadcast(
-                                    f"🗣️ Scene {scene_num} TTS ({inferred_voice or 'default'}, {delivery}): {clean_narration}",
-                                    agent="VoiceAgent",
+                            if len(speech_segments) == 1:
+                                seg_text, seg_voice = speech_segments[0]
+                                if _is_verbose_dev_logs():
+                                    await log_manager.broadcast(
+                                        f"🗣️ Scene {scene_num} TTS ({seg_voice or 'default'}, {delivery}): {seg_text}",
+                                        agent="VoiceAgent",
+                                    )
+                                audio_path = await voice_agent.generate_voice(
+                                    text=seg_text,
+                                    voice=seg_voice,
+                                    emotion=delivery,
+                                    pause_before_ms=pause_pre,
+                                    pause_after_ms=pause_post,
                                 )
-                            audio_path = await voice_agent.generate_voice(
-                                text=clean_narration,
-                                voice=inferred_voice,
-                                emotion=delivery,
-                                pause_before_ms=pause_pre,
-                                pause_after_ms=pause_post,
-                            )
+                            else:
+                                seg_paths: list[str] = []
+                                for s_idx, (seg_text, seg_voice) in enumerate(speech_segments):
+                                    if _is_verbose_dev_logs():
+                                        await log_manager.broadcast(
+                                            f"🗣️ Scene {scene_num}.{s_idx + 1} TTS ({seg_voice or 'default'}, {delivery}): {seg_text}",
+                                            agent="VoiceAgent",
+                                        )
+                                    sp_path = await voice_agent.generate_voice(
+                                        text=seg_text,
+                                        voice=seg_voice,
+                                        emotion=delivery,
+                                        pause_before_ms=(pause_pre if s_idx == 0 else 120),
+                                        pause_after_ms=(pause_post if s_idx == len(speech_segments) - 1 else 120),
+                                    )
+                                    if sp_path and os.path.isfile(sp_path):
+                                        seg_paths.append(sp_path)
+                                if len(seg_paths) == 1:
+                                    audio_path = seg_paths[0]
+                                elif len(seg_paths) > 1:
+                                    import subprocess as _sp
+                                    from app.services.video_service import resolve_ffmpeg_exe
+                                    from app.core.config import settings as _cfg
+                                    out_mix = os.path.join(_cfg.ASSETS_DIR, "audio", f"sc{scene_num}_multi_{uuid.uuid4().hex[:8]}.wav")
+                                    os.makedirs(os.path.dirname(out_mix), exist_ok=True)
+                                    ff_cmd = [resolve_ffmpeg_exe(), "-y"]
+                                    for p in seg_paths:
+                                        ff_cmd.extend(["-i", p])
+                                    fc = "".join(f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];" for i in range(len(seg_paths)))
+                                    fc += "".join(f"[a{i}]" for i in range(len(seg_paths))) + f"concat=n={len(seg_paths)}:v=0:a=1[outa]"
+                                    ff_cmd.extend(["-filter_complex", fc, "-map", "[outa]", "-c:a", "pcm_s16le", out_mix])
+                                    _sp.run(ff_cmd, check=True, stdout=_sp.PIPE, stderr=_sp.PIPE, timeout=30)
+                                    audio_path = out_mix
+                                else:
+                                    audio_path = None
 
                 actual_duration = scene_dur
                 if audio_path and os.path.exists(audio_path):
