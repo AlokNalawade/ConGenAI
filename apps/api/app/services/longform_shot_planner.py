@@ -293,7 +293,10 @@ class LongformShotPlanner:
                     f"Dialogue: {[d.model_dump() for d in sc.dialogue]}\n"
                     "Do NOT repeat the same action across shots. Progress visually: wide establishing -> approach -> close-up detail -> reaction -> turn.\n"
                     f"{feedback}"
-                    "Return JSON matching _LLMSceneStoryboard."
+                    'Return ONLY valid JSON matching:\n'
+                    '{"shots": [{"camera_direction": "24mm wide shot", "character_action": "distinct action", '
+                    '"character_state": "emotional/physical state", "visual_prompt": "detailed visual prompt", '
+                    '"sfx_prompt": "sound effect cue", "sfx_trigger_offset_s": 0.2}]}'
                 )
                 try:
                     raw = await llm.generate(
@@ -302,9 +305,14 @@ class LongformShotPlanner:
                         model=model,
                         json_mode=True,
                     )
-                    sb = raw if isinstance(raw, _LLMSceneStoryboard) else _LLMSceneStoryboard.model_validate(
-                        raw if isinstance(raw, dict) else json.loads(str(raw))
-                    )
+                    if isinstance(raw, _LLMSceneStoryboard):
+                        sb = raw
+                    elif isinstance(raw, dict):
+                        sb = _LLMSceneStoryboard.model_validate(raw)
+                    else:
+                        txt = str(raw or "").strip()
+                        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+                        sb = _LLMSceneStoryboard.model_validate(json.loads(m.group(0) if m else txt))
                     errs = cls.validate_scene_storyboard(sc, sb.shots, n_shots)
                     if not errs:
                         storyboards[sc.scene_number] = sb.shots

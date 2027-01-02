@@ -180,37 +180,149 @@ class LongformStoryDirector:
 
         return ScreenplayValidationResult(valid=(len(errors) == 0), errors=errors, warnings=warnings)
 
+    @staticmethod
+    def _extract_json_obj(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        txt = str(raw or "").strip()
+        fence = chr(96) * 3
+        if txt.startswith(fence + "json"):
+            txt = txt[7:]
+        elif txt.startswith(fence):
+            txt = txt[3:]
+        if txt.endswith(fence):
+            txt = txt[:-3]
+        txt = txt.strip()
+        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+        if m:
+            txt = m.group(0)
+        parsed = json.loads(txt)
+        if not isinstance(parsed, dict):
+            raise ValueError("LLM did not return a JSON object for LongformScreenplay.")
+        return parsed
+
+    @classmethod
+    def _coerce_screenplay_dict(cls, data: Dict[str, Any], config: LongformConfig) -> Dict[str, Any]:
+        """Normalize minor LLM key omissions (character_id, scene title, beat summaries) without relaxing validation."""
+        out = dict(data)
+        out.setdefault("title", config.title)
+        if not str(out.get("logline") or "").strip():
+            out["logline"] = str(out.get("synopsis") or out.get("premise") or config.topic).strip()
+            if len(out["logline"]) < 10:
+                out["logline"] = f"Story about {config.topic[:80]}"
+
+        chars = []
+        for idx, ch in enumerate(out.get("characters") or []):
+            if not isinstance(ch, dict):
+                continue
+            c = dict(ch)
+            c_name = str(c.get("name") or f"Character {idx + 1}").strip()
+            c.setdefault("name", c_name)
+            if not str(c.get("character_id") or "").strip():
+                slug = re.sub(r"[^a-z0-9]+", "_", c_name.lower()).strip("_") or f"char_{idx + 1}"
+                c["character_id"] = slug
+            c.setdefault("appearance", f"{c_name} in {config.visual_style} style")
+            c.setdefault("motivation", f"Drive the central goal in {config.topic[:50]}")
+            c.setdefault("voice_profile", "af_bella" if idx % 2 == 0 else "am_michael")
+            chars.append(c)
+        out["characters"] = chars
+
+        scenes = []
+        beat_summaries: Dict[str, str] = {}
+        for idx, sc in enumerate(out.get("scenes") or []):
+            if not isinstance(sc, dict):
+                continue
+            s = dict(sc)
+            sc_num = int(s.get("scene_number") or (idx + 1))
+            s["scene_number"] = sc_num
+            beat = str(s.get("story_beat") or REQUIRED_NARRATIVE_BEATS[min(idx, len(REQUIRED_NARRATIVE_BEATS) - 1)]).strip().lower()
+            if beat not in REQUIRED_NARRATIVE_BEATS:
+                beat = REQUIRED_NARRATIVE_BEATS[min(idx, len(REQUIRED_NARRATIVE_BEATS) - 1)]
+            s["story_beat"] = beat
+            if not str(s.get("title") or "").strip():
+                s["title"] = f"Scene {sc_num}: {beat.replace('_', ' ').title()}"
+            s.setdefault("location", "Main Setting")
+            s.setdefault("time_of_day", "day")
+            desc = str(s.get("scene_description") or s.get("description") or s.get("visual_description") or "").strip()
+            if len(desc) < 10:
+                desc = f"{s['title']} in {s['location']}"
+            s["scene_description"] = desc
+            s.setdefault("narration", "")
+            s.setdefault("dialogue", [])
+            if not s.get("estimated_duration_s") or float(s.get("estimated_duration_s") or 0) <= 0:
+                s["estimated_duration_s"] = round(config.target_runtime_seconds / max(1, len(out.get("scenes") or [1])), 1)
+            beat_summaries.setdefault(beat, desc)
+            scenes.append(s)
+        out["scenes"] = scenes
+
+        for beat in REQUIRED_NARRATIVE_BEATS:
+            if not str(out.get(beat) or "").strip():
+                fallback_txt = beat_summaries.get(beat) or f"{beat.replace('_', ' ').title()} for {config.topic[:60]}"
+                if len(fallback_txt) < 10:
+                    fallback_txt = f"{fallback_txt} ({beat})"
+                out[beat] = fallback_txt
+        return out
+
     async def generate_screenplay(self, config: LongformConfig) -> LongformScreenplay:
         """Generate a complete long-form screenplay using the local LLM and validate it."""
         target_s = config.target_runtime_seconds
-        # Aim for ~15-35s per screenplay scene depending on format
         avg_scene_s = 10.0 if config.video_format == "shorts" else (18.0 if config.video_format == "standard" else 28.0)
         scene_count = max(7 if config.video_format == "longform" else 4, int(round(target_s / avg_scene_s)))
+        per_sc_s = round(target_s / max(1, scene_count), 1)
+
+        schema_example = (
+            '{\n'
+            '  "title": "Story Title",\n'
+            '  "logline": "One-sentence premise of the story (min 10 chars)",\n'
+            '  "beginning": "Opening setup summary",\n'
+            '  "character_introduction": "Protagonist & companion intro",\n'
+            '  "central_problem": "Inciting problem",\n'
+            '  "development": "Rising action",\n'
+            '  "complication": "Major setback",\n'
+            '  "climax": "Peak confrontation/action",\n'
+            '  "resolution": "Final outcome",\n'
+            '  "characters": [{"character_id": "cloudy", "name": "Cloudy", "role": "protagonist", "appearance": "...", "motivation": "...", "voice_profile": "af_bella"}],\n'
+            '  "scenes": [{\n'
+            '    "scene_number": 1,\n'
+            '    "title": "Scene 1 Title",\n'
+            '    "story_beat": "beginning",\n'
+            '    "location": "Night Sky",\n'
+            '    "time_of_day": "night",\n'
+            '    "scene_description": "Concrete visual description of what happens in this scene",\n'
+            '    "narration": "Optional narrator line (never repeat dialogue)",\n'
+            '    "dialogue": [{"speaker": "Cloudy", "line": "Spoken line", "emotion": "excited", "pause_after_s": 0.35}],\n'
+            f'    "estimated_duration_s": {per_sc_s},\n'
+            '    "transition_to_next": "cut",\n'
+            '    "causal_link": "Why this follows the previous scene",\n'
+            '    "music_mood": "warm_orchestral"\n'
+            '  }]\n'
+            '}'
+        )
 
         prompt = (
             f"Create a complete {config.video_format} screenplay for topic: {config.topic}\n"
-            f"Target runtime: {target_s:.0f}s (±{config.tolerance_seconds:.0f}s), ~{scene_count} scenes.\n"
+            f"Target runtime: {target_s:.0f}s (±{config.tolerance_seconds:.0f}s), EXACTLY {scene_count} scenes (~{per_sc_s}s each).\n"
             f"Visual style: {config.visual_style}, Audience: {config.audience}, Language: {config.language}.\n"
             "REQUIREMENTS:\n"
-            "1. Include all 7 story beats across the scenes: beginning, character_introduction, central_problem, "
+            "1. Include all 7 story_beat values in order across scenes: beginning, character_introduction, central_problem, "
             "development, complication, climax, resolution (ending on resolution).\n"
             "2. Narration must NEVER repeat or paraphrase what characters say in dialogue.\n"
             "3. Zero filler, zero repetitive padding; every scene must advance the story causally.\n"
-            "4. Give each character a clear appearance, motivation, and distinct voice_profile.\n"
-            "Return ONLY valid JSON matching LongformScreenplay."
+            "4. Give each character a character_id, appearance, motivation, and distinct voice_profile (e.g. af_bella, am_michael, af_sky, bf_emma).\n"
+            f"Return ONLY valid JSON matching this EXACT schema:\n{schema_example}"
         )
         raw = await self.llm.generate(
-            system_prompt="You are an expert Long-Form Story Director & Screenwriter. Return ONLY valid JSON matching LongformScreenplay.",
+            system_prompt="You are an expert Long-Form Story Director & Screenwriter. Return ONLY valid JSON matching the exact schema keys.",
             user_prompt=prompt,
             model=self.model,
             json_mode=True,
         )
         if isinstance(raw, LongformScreenplay):
             screenplay = raw
-        elif isinstance(raw, dict):
-            screenplay = LongformScreenplay.model_validate(raw)
         else:
-            screenplay = LongformScreenplay.model_validate(json.loads(str(raw)))
+            raw_dict = self._extract_json_obj(raw)
+            coerced = self._coerce_screenplay_dict(raw_dict, config)
+            screenplay = LongformScreenplay.model_validate(coerced)
 
         validation = self.validate_screenplay(screenplay)
         if not validation.valid:

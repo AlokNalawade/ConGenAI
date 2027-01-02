@@ -721,3 +721,52 @@ async def test_seven_minute_420s_audio_loop_and_timeline_plan(tmp_path, monkeypa
     # Full 7-minute mix (~418s) within 420s ± 10s
     assert 410.0 <= mix_dur <= 430.0
 
+
+def test_director_coerces_omitted_screenplay_keys():
+    from app.services.longform_director import REQUIRED_NARRATIVE_BEATS, LongformScreenplay
+
+    cfg = LongformConfig(
+        title="The Little Star",
+        topic="Cloudy and Pip help a fallen little star return to the sky",
+        video_format="shorts",
+        target_runtime_value=45,
+        runtime_unit="seconds",
+    )
+    distinct_descs = [
+        "Sunlight fades across the silver pine ridge as distant thunder rumbles.",
+        "Cloudy floats over the mossy canyon while Pip hops onto a branch.",
+        "A tiny cracked lantern star lies dimming inside a shallow creek bed.",
+        "They weave a basket from willow reeds to lift the fragile ember.",
+        "Sudden crosswinds scatter dry leaves and tip their woven sling.",
+        "Pip dives beneath the gust while Cloudy cushions the falling spark.",
+        "Warm moonlight lifts the healed star back into the quiet constellation.",
+    ]
+    raw_qwen_like = {
+        "title": "The Little Star",
+        "characters": [
+            {"name": "Cloudy", "appearance": "fluffy little cloud", "voice_profile": "af_bella"},
+            {"name": "Pip", "appearance": "small golden bird", "voice_profile": "am_michael"},
+        ],
+        "scenes": [
+            {
+                "scene_number": i + 1,
+                "story_beat": beat,
+                "location": f"Spot {i + 1}",
+                "scene_description": distinct_descs[i],
+                "narration": f"Chapter {i + 1}: {distinct_descs[i]}",
+                "dialogue": [],
+                "estimated_duration_s": 6.5,
+            }
+            for i, beat in enumerate(REQUIRED_NARRATIVE_BEATS)
+        ],
+    }
+    coerced = LongformStoryDirector._coerce_screenplay_dict(raw_qwen_like, cfg)
+    sp = LongformScreenplay.model_validate(coerced)
+    assert sp.logline
+    assert sp.beginning and sp.resolution
+    assert sp.characters[0].character_id == "cloudy"
+    assert sp.characters[1].character_id == "pip"
+    assert all(sc.title for sc in sp.scenes)
+    assert LongformStoryDirector.validate_screenplay(sp).valid is True
+
+
